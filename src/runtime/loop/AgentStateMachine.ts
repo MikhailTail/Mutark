@@ -1,0 +1,446 @@
+/**
+ * Agent loop 状态机 —— 自研核心
+ *
+ * 一次 agent 回合的生命周期：
+ *   idle → building_context → model_streaming → dispatching_tools → (回到 model_streaming)
+ *                                            ↘ awaiting_permission（写工具前）
+ *                                            ↘ compacting（上下文压力大时）
+ *   终态：done | failed | interrupted
+ *
+ * 设计要点：
+ *   - 以 async generator 形式流式产出事件（参考 cc-haha query.ts 的生成器式状态机）
+ *   - 每进入一个新状态就 emit 一个 status 事件，便于 UI 实时显示
+ *   - 工具执行委托给 orchestrator（只读并行/写入串行）
+ *   - 权限检查通过 ToolContext.requestPermission 注入，等待用户响应时状态切到 awaiting_permission
+ *   - 上下文压缩由 compact.ts 提供，超过阈值时进入 compacting
+ *
+ * 注意：状态机只负责"编排一次回合"，不负责持久化与 WS 传输；这些由外层
+ * SessionRunner / Server 处理（见 server/）。
+ */
+
+import { z } from 'zod'
+import type { ChatMessage, ContentBlock, ModelClient, ModelRequest } from '../proxy/types.js'
+import type { Tool, ToolContext } from '../tools/Tool.js'
+import { orchestrateTools, type ToolCall } from '../tools/orchestrator.js'
+import { resolveToolPool, type AgentToolSpec } from '../tools/pool.js'
+import type { RunStatus } from '../shared/events.js'
+import { decidePermission, type PermissionMode } from '../permissions/mode.js'
+
+export interface AgentLoopDeps {
+  modelClient: ModelClient
+  allTools: Tool<any>[]
+  /** agent 的工具规格（决定工具池） */
+  toolSpec: AgentToolSpec
+  isSubAgent: boolean
+  cwd: string
+  /** 额外允许访问的根目录（放宽工具默认只限 cwd 的约束；见 ToolContext.allowedRoots） */
+  allowedRoots?: string[]
+  agentId: string
+  systemPrompt: string
+  model: string
+  maxTokens: number
+  /** 访问/写入内部消息历史的方式（由外层持有，状态机读取并追加） */
+  getMessages: () => ChatMessage[]
+  appendMessages: (msgs: ChatMessage[]) => void
+  /** 估算当前 token 数，用于压缩阈值判断 */
+  estimateTokens: () => number
+  /** 执行压缩，返回压缩结果（未压缩/失败返回 null；成功返回统计） */
+  compact?: () => Promise<{ savedChars: number; summaryChars: number } | null>
+  /** 等待用户权限响应 */
+  requestPermission: NonNullable<ToolContext['requestPermission']>
+  /** 向用户提问并等待回答（AskUserQuestion 用） */
+  askUser?: NonNullable<ToolContext['askUser']>
+  /** 提交计划待审批（计划模式用） */
+  requestPlanApproval?: NonNullable<ToolContext['requestPlanApproval']>
+  /** 待办清单更新（TodoWrite 用） */
+  emitTodo?: NonNullable<ToolContext['emitTodo']>
+  /** 执行权限模式（照搬 cc-haha），默认 default */
+  permissionMode?: PermissionMode
+  /** 实时读取权限模式（批准计划后同回合内即可生效）；优先于 permissionMode */
+  getPermissionMode?: () => PermissionMode
+  /** 事件接收器 */
+  emit: (event: AgentLoopEvent) => void
+  /** 信号：外部中断 */
+  signal: AbortSignal
+  /** 压缩阈值（token），默认 40k */
+  compactThreshold?: number
+  /** 本回合最大迭代步数；缺省读 MUTARK_MAX_STEPS，0/未设置表示不限制 */
+  maxSteps?: number
+}
+
+export type AgentLoopEvent =
+  | { type: 'status'; status: RunStatus; detail?: string }
+  | { type: 'assistant_message'; message: ChatMessage }
+  | { type: 'tool_result'; toolUseId: string; name: string; content: string; isError: boolean }
+  | {
+      type: 'model_request'
+      model: string
+      durationMs: number
+      status: 'ok' | 'error' | 'interrupted'
+      usage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+      error?: string
+    }
+  | { type: 'context_compacted'; savedChars: number; summaryChars: number; durationMs: number }
+  /** 流式增量（仅供实时 UI，不落盘；以随后的 assistant_message 为准） */
+  | { type: 'content_start'; blockIndex: number; blockType: 'text' | 'thinking' | 'tool_use' }
+  | { type: 'content_delta'; blockIndex: number; blockType: 'text' | 'thinking'; delta: string }
+
+/**
+ * 一次回合的最大迭代步数（每步 = 一次模型请求 + 一批工具调用）。
+ *
+ * 默认**不限制**（0 / 未设置 = Infinity），大任务不会被 50 步截断；
+ * 如需防止模型死循环，可设置环境变量 MUTARK_MAX_STEPS（例如 500），
+ * 或通过 AgentLoopDeps.maxSteps 覆盖（0 表示不限制）。
+ */
+export function resolveMaxSteps(explicit?: number): number {
+  const raw = explicit ?? Number(process.env.MUTARK_MAX_STEPS ?? 0)
+  if (!Number.isFinite(raw) || raw <= 0) return Number.POSITIVE_INFINITY
+  return Math.floor(raw)
+}
+
+/** 回合终态（terminal 为工具主动结束回合的标记，如 swarm_wait park） */
+export interface AgentTurnOutcome {
+  kind: 'done' | 'idle' | 'failed' | 'interrupted'
+  detail?: string
+  terminal?: { kind: 'wait' | 'stop'; since?: number; reason?: string }
+}
+
+/**
+ * 跑一次完整回合（用户发一条消息 → assistant 可能多次调用工具 → 直到无工具调用）
+ *
+ * 返回回合终态；terminal 结果会让回合在工具批结束后立即停止（不再请求模型）。
+ */
+/**
+ * 修复历史消息里的「悬空 tool_use」：Anthropic 要求每条 assistant 的 tool_use
+ * 必须在其后紧跟对应的 tool_result（同一轮的两个 tool_use 要在同一条 user 消息里）。
+ * 中断 / 崩溃 / restore 可能留下悬空 tool_use，直接发给 API 会 400。
+ *
+ * 本函数扫描全量消息，为每个没有对应 tool_result 的 tool_use 补一条中断结果
+ * （追加到紧随其后的 user 消息里；若下一条不是 user，则新建一条）。
+ * 返回**新数组**，不修改入参。
+ */
+export function sanitizeToolPairs(messages: ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = []
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!
+    out.push(m)
+    if (m.role !== 'assistant') continue
+    const toolUses = m.content.filter(
+      (b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use',
+    )
+    if (toolUses.length === 0) continue
+    const next = messages[i + 1]
+    const answered = new Set<string>()
+    if (next && next.role === 'user') {
+      for (const b of next.content) if (b.type === 'tool_result') answered.add(b.tool_use_id)
+    }
+    const missing = toolUses.filter(tu => !answered.has(tu.id))
+    if (missing.length === 0) continue
+    const synthetic: ContentBlock[] = missing.map(tu => ({
+      type: 'tool_result' as const,
+      tool_use_id: tu.id,
+      content: '会话在工具执行中被中断（未产生结果）',
+      is_error: true,
+    }))
+    if (next && next.role === 'user') {
+      // 把缺失的 result 并进下一条 user 消息的最前面（保持 tool_use 后紧跟 tool_result）
+      out.push({ role: 'user', content: [...synthetic, ...next.content] })
+      i++ // 已消费原来的 next
+    } else {
+      out.push({ role: 'user', content: synthetic })
+    }
+  }
+  return out
+}
+
+export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcome> {
+  const emitStatus = (status: RunStatus, detail?: string) =>
+    deps.emit({ type: 'status', status, detail })
+
+  const toolPool = resolveToolPool(deps.allTools, deps.toolSpec, deps.isSubAgent)
+  const toolSchemas = toolPool.map(t => ({
+    name: t.name,
+    description: t.description,
+    inputSchema: zodToJsonSchema(t),
+  }))
+
+  const compactThreshold = deps.compactThreshold ?? 40_000
+  const maxSteps = resolveMaxSteps(deps.maxSteps)
+  let compactedThisTurn = false
+
+  // 判断初始状态
+  emitStatus('building_context')
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (deps.signal.aborted) {
+      emitStatus('interrupted')
+      return { kind: 'interrupted' }
+    }
+
+    // --- 压缩检查（同一回合最多压缩一次，避免反复摘要震荡） ---
+    if (deps.compact && !compactedThisTurn && deps.estimateTokens() > compactThreshold) {
+      compactedThisTurn = true
+      emitStatus('compacting')
+      const startTs = Date.now()
+      const res = await deps.compact()
+      if (res) {
+        deps.emit({ type: 'context_compacted', savedChars: res.savedChars, summaryChars: res.summaryChars, durationMs: Date.now() - startTs })
+      }
+      // 压缩失败不致命，继续
+    }
+
+    // --- 调模型 ---
+    emitStatus('model_streaming')
+    const assistantBlocks: ContentBlock[] = []
+    const toolCalls: ToolCall[] = []
+
+    const req: ModelRequest = {
+      model: deps.model,
+      system: deps.systemPrompt,
+      messages: sanitizeToolPairs(deps.getMessages()),
+      tools: toolSchemas,
+      maxTokens: deps.maxTokens,
+      signal: deps.signal,
+    }
+
+    const reqStart = Date.now()
+    let reqUsage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } | undefined
+    // 记录已发过 content_start 的块，避免重复
+    const startedBlocks = new Set<string>()
+    const ensureStart = (blockIndex: number, blockType: 'text' | 'thinking' | 'tool_use') => {
+      const k = `${blockIndex}`
+      if (!startedBlocks.has(k)) {
+        startedBlocks.add(k)
+        deps.emit({ type: 'content_start', blockIndex, blockType })
+      }
+    }
+    try {
+      for await (const ev of deps.modelClient.stream(req)) {
+        switch (ev.type) {
+          case 'text_delta':
+            ensureStart(ev.blockIndex, 'text')
+            appendTextDelta(assistantBlocks, ev.blockIndex, ev.delta)
+            deps.emit({ type: 'content_delta', blockIndex: ev.blockIndex, blockType: 'text', delta: ev.delta })
+            break
+          case 'thinking_delta':
+            ensureStart(ev.blockIndex, 'thinking')
+            appendThinkingDelta(assistantBlocks, ev.blockIndex, ev.delta)
+            deps.emit({ type: 'content_delta', blockIndex: ev.blockIndex, blockType: 'thinking', delta: ev.delta })
+            break
+          case 'tool_use_complete': {
+            assistantBlocks[ev.blockIndex] = {
+              type: 'tool_use',
+              id: ev.id,
+              name: ev.name,
+              input: ev.input,
+            }
+            toolCalls.push({ toolUseId: ev.id, name: ev.name, input: ev.input })
+            break
+          }
+          case 'signature_delta': {
+            const b = assistantBlocks[ev.blockIndex]
+            if (b && b.type === 'thinking') b.signature = ev.signature
+            break
+          }
+          case 'message_complete':
+            reqUsage = ev.usage
+            break
+        }
+      }
+      deps.emit({
+        type: 'model_request',
+        model: deps.model,
+        durationMs: Date.now() - reqStart,
+        status: 'ok',
+        usage: reqUsage,
+      })
+    } catch (err) {
+      // 用户主动中止时 signal 已 abort，不应报 failed
+      if (deps.signal.aborted) {
+        deps.emit({
+          type: 'model_request',
+          model: deps.model,
+          durationMs: Date.now() - reqStart,
+          status: 'interrupted',
+        })
+        emitStatus('interrupted')
+        return { kind: 'interrupted' }
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      deps.emit({
+        type: 'model_request',
+        model: deps.model,
+        durationMs: Date.now() - reqStart,
+        status: 'error',
+        error: msg,
+      })
+      emitStatus('failed', msg)
+      return { kind: 'failed', detail: msg }
+    }
+
+    // 记录 assistant 消息（压缩掉稀疏数组中的空槽）
+    const compactedBlocks = assistantBlocks.filter((b): b is ContentBlock => Boolean(b))
+    const assistantMsg: ChatMessage = { role: 'assistant', content: compactedBlocks }
+    deps.appendMessages([assistantMsg])
+    deps.emit({ type: 'assistant_message', message: assistantMsg })
+
+    // 无工具调用 → 回合结束
+    if (toolCalls.length === 0) {
+      emitStatus('done')
+      return { kind: 'done' }
+    }
+
+    // --- 权限检查 + 工具执行 ---
+    // 写/shell 工具先请求权限；只读工具直接放行
+    const toolMap = new Map(toolPool.map(t => [t.name, t]))
+    const approvedCalls: ToolCall[] = []
+    const toolResults: ContentBlock[] = []
+
+    for (const call of toolCalls) {
+      const tool = toolMap.get(call.name)
+      if (!tool) {
+        const content = `未知工具: ${call.name}`
+        toolResults.push({ type: 'tool_result', tool_use_id: call.toolUseId, content, is_error: true })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true })
+        continue
+      }
+
+      // 按权限模式裁定（照搬 cc-haha：default/plan/acceptEdits/bypassPermissions/dontAsk）
+      const currentMode = deps.getPermissionMode ? deps.getPermissionMode() : deps.permissionMode ?? 'default'
+      const decision = decidePermission(currentMode, {
+        name: call.name,
+        isReadOnly: tool.isReadOnly,
+        category: tool.category,
+      })
+
+      if (decision.kind === 'deny') {
+        toolResults.push({
+          type: 'tool_result',
+          tool_use_id: call.toolUseId,
+          content: decision.reason,
+          is_error: true,
+        })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content: decision.reason, isError: true })
+        continue
+      }
+
+      if (decision.kind === 'ask') {
+        emitStatus('awaiting_permission')
+        const display = tool.displayName ? tool.displayName(call.input as never) : `${call.name}`
+        const resp = await deps.requestPermission({
+          toolName: call.name,
+          displayName: display,
+          input: call.input,
+        })
+        if (!resp.allowed) {
+          toolResults.push({
+            type: 'tool_result',
+            tool_use_id: call.toolUseId,
+            content: resp.denyMessage ?? '用户拒绝了该操作',
+            is_error: true,
+          })
+          deps.emit({
+            type: 'tool_result',
+            toolUseId: call.toolUseId,
+            name: call.name,
+            content: resp.denyMessage ?? '用户拒绝了该操作',
+            isError: true,
+          })
+          continue
+        }
+        if (resp.updatedInput) call.input = resp.updatedInput
+      }
+      approvedCalls.push(call)
+    }
+
+    emitStatus('dispatching_tools')
+    const outcomes = await orchestrateTools(approvedCalls, toolPool, {
+      cwd: deps.cwd,
+      allowedRoots: deps.allowedRoots,
+      agentId: deps.agentId,
+      signal: deps.signal,
+      requestPermission: deps.requestPermission,
+      askUser: deps.askUser,
+      requestPlanApproval: deps.requestPlanApproval,
+      emitTodo: deps.emitTodo,
+    })
+
+    for (const o of outcomes) {
+      toolResults.push({
+        type: 'tool_result',
+        tool_use_id: o.toolUseId,
+        content: o.result.content,
+        is_error: o.result.isError,
+      })
+      deps.emit({
+        type: 'tool_result',
+        toolUseId: o.toolUseId,
+        name: o.name,
+        content: o.result.content,
+        isError: o.result.isError,
+      })
+    }
+
+    // 工具结果作为 user 消息喂回模型
+    deps.appendMessages([{ role: 'user', content: toolResults }])
+
+    // 工具附带图片（AskUserQuestion 的图片回答）：作为紧随其后的 user 消息注入。
+    // 图片只在运行时内存中保留，不写入 jsonl。
+    const toolImages = outcomes.flatMap(o => o.result.images ?? [])
+    if (toolImages.length > 0) {
+      const blocks: ContentBlock[] = [
+        { type: 'text', text: '用户随上面的回答上传了以下图片：' },
+        ...toolImages.map(img => ({
+          type: 'image' as const,
+          source: { type: 'base64' as const, media_type: img.mediaType, data: img.data },
+        })),
+      ]
+      deps.appendMessages([{ role: 'user', content: blocks }])
+    }
+
+    // --- 终局工具（terminal）检查 ---
+    // 先按协议完整回填本批全部 tool_result，再决定是否提前结束回合。
+    // swarm_wait 无新帖时返回 terminal:wait，成员进入等待（park），不再请求模型。
+    const terminal = outcomes.find(o => o.result.terminal)?.result.terminal
+    if (terminal) {
+      emitStatus(terminal.kind === 'wait' ? 'idle' : 'done', terminal.reason)
+      return { kind: terminal.kind === 'wait' ? 'idle' : 'done', terminal }
+    }
+  }
+
+  // 仅当显式设置了有限上限时才会到达这里。对齐 cc-haha 的 maxTurns 语义：
+  // 达到轮数上限是“安全停止”，不是失败——保留已完成的结果，用户可继续发消息让模型接着做。
+  emitStatus('done', `已达到本回合最大轮数 ${maxSteps}，已安全停止；发送新消息可继续`)
+  return { kind: 'done', detail: `已达到本回合最大轮数 ${maxSteps}` }
+}
+
+// ---------------------------------------------------------------------------
+// 辅助：把流式增量拼进 assistant 块
+// ---------------------------------------------------------------------------
+
+function appendTextDelta(blocks: ContentBlock[], idx: number, delta: string): void {
+  let block = blocks[idx]
+  if (!block || block.type !== 'text') {
+    block = { type: 'text', text: '' }
+    blocks[idx] = block
+  }
+  block.text += delta
+}
+
+function appendThinkingDelta(blocks: ContentBlock[], idx: number, delta: string): void {
+  let block = blocks[idx]
+  if (!block || block.type !== 'thinking') {
+    block = { type: 'thinking', thinking: '' }
+    blocks[idx] = block
+  }
+  block.thinking += delta
+}
+
+function zodToJsonSchema(tool: Tool<any>): Record<string, unknown> {
+  // zod v4 内置 toJSONSchema
+  try {
+    return z.toJSONSchema(tool.inputSchema) as Record<string, unknown>
+  } catch {
+    return { type: 'object', additionalProperties: true }
+  }
+}

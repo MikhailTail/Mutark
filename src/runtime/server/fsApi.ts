@@ -1,0 +1,118 @@
+/**
+ * 文件系统读取 —— 供工作区文件树与文件预览使用
+ *
+ * 安全：所有路径必须落在会话的 workDir 之内，拒绝目录穿越（../）与绝对路径越界。
+ * 符号链接按真实路径校验（realpath 后再比较），防止借道逃逸。
+ */
+
+import { readdir, readFile, stat, realpath } from 'node:fs/promises'
+import { join, relative, isAbsolute, resolve, extname, basename } from 'node:path'
+
+export interface TreeNode {
+  name: string
+  path: string // 相对 workDir
+  type: 'file' | 'dir'
+  children?: TreeNode[]
+}
+
+const IGNORED = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '.turbo'])
+
+/** 校验 path 是否在 root 内，返回绝对路径；越界抛错 */
+export async function safeResolve(root: string, rel: string): Promise<string> {
+  const rootReal = await realpath(root).catch(() => resolve(root))
+  const abs = isAbsolute(rel) ? rel : resolve(rootReal, rel)
+  const relToRoot = relative(rootReal, abs)
+  if (relToRoot.startsWith('..') || isAbsolute(relToRoot)) {
+    throw new Error('路径越界，禁止访问工作目录之外')
+  }
+  // 对已存在的目标再做一次 realpath 校验（防符号链接逃逸）
+  const absReal = await realpath(abs).catch(() => abs)
+  const relReal = relative(rootReal, absReal)
+  if (relReal.startsWith('..') || isAbsolute(relReal)) {
+    throw new Error('路径越界（符号链接），禁止访问')
+  }
+  return absReal
+}
+
+/** 读取目录树（默认深度限制，避免巨大的树） */
+export async function readTree(root: string, rel = '.', maxDepth = 2): Promise<TreeNode[]> {
+  const base = await safeResolve(root, rel)
+  const entries = await readdir(base, { withFileTypes: true })
+  const nodes: TreeNode[] = []
+  for (const e of entries) {
+    if (IGNORED.has(e.name)) continue
+    const childRel = rel === '.' ? e.name : join(rel, e.name)
+    if (e.isDirectory()) {
+      const node: TreeNode = { name: e.name, path: childRel, type: 'dir' }
+      if (maxDepth > 1) {
+        try {
+          node.children = await readTree(root, childRel, maxDepth - 1)
+        } catch {
+          node.children = []
+        }
+      }
+      nodes.push(node)
+    } else {
+      nodes.push({ name: e.name, path: childRel, type: 'file' })
+    }
+  }
+  // 目录在前，文件在后，各自按名排序
+  nodes.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
+  return nodes
+}
+
+export interface FileContent {
+  path: string
+  name: string
+  ext: string
+  size: number
+  /** 文本文件返回内容；二进制文件为 null */
+  text: string | null
+  /** 二进制文件返回 base64 data URL（图片等） */
+  dataUrl: string | null
+  isBinary: boolean
+}
+
+const TEXT_EXTS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.txt', '.css', '.scss', '.less',
+  '.html', '.htm', '.xml', '.yaml', '.yml', '.toml', '.ini', '.sh', '.bash', '.py', '.rs', '.go',
+  '.java', '.c', '.cpp', '.h', '.hpp', '.rb', '.php', '.sql', '.env', '.gitignore', '.lock', '.svg',
+])
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'])
+
+function mimeFor(ext: string): string {
+  const map: Record<string, string> = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+    '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml',
+    '.pdf': 'application/pdf',
+  }
+  return map[ext] ?? 'application/octet-stream'
+}
+
+/** 读取文件内容 */
+export async function readFileContent(root: string, rel: string): Promise<FileContent> {
+  const abs = await safeResolve(root, rel)
+  const st = await stat(abs)
+  if (!st.isFile()) throw new Error('不是文件')
+  if (st.size > 5 * 1024 * 1024) throw new Error('文件过大（>5MB），暂不支持预览')
+  const ext = extname(abs).toLowerCase()
+  const name = basename(abs)
+
+  if (TEXT_EXTS.has(ext) || ext === '') {
+    const text = await readFile(abs, 'utf-8')
+    return { path: rel, name, ext, size: st.size, text, dataUrl: null, isBinary: false }
+  }
+  if (IMAGE_EXTS.has(ext) || ext === '.pdf') {
+    const buf = await readFile(abs)
+    const dataUrl = `data:${mimeFor(ext)};base64,${buf.toString('base64')}`
+    return { path: rel, name, ext, size: st.size, text: null, dataUrl, isBinary: true }
+  }
+  // 未知类型：尝试按文本读，失败则视为二进制
+  try {
+    const text = await readFile(abs, 'utf-8')
+    if (text.includes('\u0000')) throw new Error('binary')
+    return { path: rel, name, ext, size: st.size, text, dataUrl: null, isBinary: false }
+  } catch {
+    return { path: rel, name, ext, size: st.size, text: null, dataUrl: null, isBinary: true }
+  }
+}

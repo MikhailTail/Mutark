@@ -1,0 +1,230 @@
+/**
+ * WelcomeScreen —— 无任何会话时的欢迎空状态（对齐 cc-haha）
+ *
+ * 居中插画/标题 + 输入框（含附件 / 权限 / 模型工具栏，提交即新建会话）+ 快捷建议 + 最近会话。
+ */
+
+import { useRef, useState } from 'react'
+import type { SessionRow } from '../../api/client'
+import { RichSelect, type RichOption } from './RichSelect'
+import { IconChip, IconShield, IconBolt, IconPlay, IconBan, IconPick } from '../../components/icons'
+
+/** 权限模式选项（与主对话工具栏一致） */
+const PERMISSION_OPTIONS: RichOption[] = [
+  { value: 'default', icon: <IconShield />, label: '询问权限', description: '写文件 / 执行命令前先确认' },
+  { value: 'acceptEdits', icon: <IconBolt />, label: '自动接受编辑', description: '写文件无需询问，命令仍需确认' },
+  { value: 'plan', icon: <IconPlay />, label: '计划模式', description: '只读探索，所有改动需审批', badge: '只读', badgeTone: 'warn' },
+  { value: 'dontAsk', icon: <IconBan />, label: '拒绝未批准', description: '拒绝所有未预批准的写 / 执行操作' },
+  { value: 'bypassPermissions', icon: <IconPick />, label: '跳过权限', description: '对 Shell 和文件系统的完整访问', danger: true, badge: '高风险', badgeTone: 'danger' },
+]
+const PERMISSION_LABEL: Record<string, string> = {
+  default: '询问权限',
+  acceptEdits: '自动接受编辑',
+  plan: '计划模式',
+  dontAsk: '拒绝未批准',
+  bypassPermissions: '跳过权限',
+}
+
+interface Attachment {
+  name: string
+  mimeType: string
+  dataUrl: string
+}
+
+const SUGGESTIONS = [
+  { icon: '🔍', text: '解释这个仓库的结构' },
+  { icon: '✕', text: '修复失败的测试' },
+  { icon: '◉', text: '审查未提交的改动' },
+  { icon: '✎', text: '写一个新功能' },
+]
+
+function relTime(ts?: number): string {
+  if (!ts) return ''
+  const m = Math.floor((Date.now() - ts) / 60000)
+  if (m < 1) return '刚刚'
+  if (m < 60) return `${m}分钟前`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}小时前`
+  const d = Math.floor(h / 24)
+  return `${d}天前`
+}
+
+export function WelcomeScreen({
+  recentSessions,
+  onOpenSession,
+  onNewChat,
+  modelOptions,
+  activeModel,
+  onChangeModel,
+  permissionMode,
+  onChangePermissionMode,
+}: {
+  recentSessions: SessionRow[]
+  onOpenSession: (id: string) => void
+  onNewChat: (payload: { text: string; attachments?: Attachment[] }) => void
+  modelOptions: string[]
+  activeModel: string
+  onChangeModel: (model: string) => void
+  permissionMode: string
+  onChangePermissionMode: (mode: string) => void
+}) {
+  const [text, setText] = useState('')
+  const [files, setFiles] = useState<Attachment[]>([])
+  const fileRef = useRef<HTMLInputElement | null>(null)
+
+  const submit = () => {
+    const t = text.trim()
+    if (!t && files.length === 0) return
+    onNewChat({ text: t, ...(files.length > 0 ? { attachments: files } : {}) })
+    setText('')
+    setFiles([])
+  }
+
+  /** 读取文件为 data URL 附件 */
+  const addFiles = (list: FileList | File[] | null) => {
+    if (!list) return
+    const MAX_FILES = 8
+    const MAX_BYTES = 20 * 1024 * 1024
+    const accepted = Array.from(list)
+      .slice(0, MAX_FILES - files.length)
+      .filter(f => f.size <= MAX_BYTES)
+    void Promise.all(
+      accepted.map(
+        f =>
+          new Promise<Attachment | null>(resolve => {
+            const reader = new FileReader()
+            reader.onload = () =>
+              resolve({ name: f.name, mimeType: f.type || 'application/octet-stream', dataUrl: String(reader.result ?? '') })
+            reader.onerror = () => resolve(null)
+            reader.readAsDataURL(f)
+          }),
+      ),
+    ).then(loaded => {
+      const ok = loaded.filter((x): x is Attachment => !!x && x.dataUrl.startsWith('data:'))
+      if (ok.length > 0) setFiles(prev => [...prev, ...ok].slice(0, MAX_FILES))
+    })
+  }
+
+  const modelOpts: RichOption[] = (modelOptions.includes(activeModel) ? modelOptions : [activeModel, ...modelOptions])
+    .filter(Boolean)
+    .map(m => ({ value: m, label: m, icon: <IconChip /> }))
+
+  return (
+    <div className="welcome">
+      <div className="welcome-inner">
+        <div className="welcome-hero">
+          <img className="welcome-mascot" src="./welcome-mascot.png" alt="Mutark" />
+          <h1 className="welcome-title">今天想做点什么？</h1>
+          <p className="welcome-sub">Mutark 可以读取项目、修改代码并运行命令。</p>
+        </div>
+
+        <div
+          className="welcome-composer"
+          onDragOver={e => {
+            if (Array.from(e.dataTransfer.items).some(i => i.kind === 'file')) e.preventDefault()
+          }}
+          onDrop={e => {
+            if (e.dataTransfer.files.length > 0) {
+              e.preventDefault()
+              addFiles(e.dataTransfer.files)
+            }
+          }}
+        >
+          {files.length > 0 && (
+            <div className="composer-files">
+              {files.map((f, i) => (
+                <span key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
+                  <span className="cfc-name">
+                    {f.mimeType.startsWith('image/') ? '🖼' : f.mimeType === 'application/pdf' ? '📄' : '📎'} {f.name}
+                  </span>
+                  <button type="button" className="cfc-del" title="移除" onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}>
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <textarea
+            className="welcome-input"
+            placeholder="随便问点什么…"
+            value={text}
+            onChange={e => setText(e.target.value)}
+            onPaste={e => {
+              const pasted = Array.from(e.clipboardData.files)
+              if (pasted.length > 0) {
+                e.preventDefault()
+                addFiles(pasted)
+              }
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                submit()
+              }
+            }}
+            rows={3}
+          />
+          <div className="welcome-composer-foot">
+            <div className="welcome-tools">
+              <button type="button" className="composer-icon-btn" title="添加文件" onClick={() => fileRef.current?.click()}>
+                +
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                className="composer-file-input"
+                onChange={e => {
+                  addFiles(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+              <RichSelect
+                direction="down"
+                value={permissionMode}
+                options={PERMISSION_OPTIONS}
+                onChange={onChangePermissionMode}
+                triggerIcon={PERMISSION_OPTIONS.find(o => o.value === permissionMode)?.icon}
+                triggerLabel={PERMISSION_LABEL[permissionMode] ?? '权限'}
+                title="执行权限策略"
+              />
+              <RichSelect
+                direction="down"
+                value={activeModel}
+                options={modelOpts}
+                onChange={onChangeModel}
+                triggerIcon={<IconChip />}
+                triggerLabel={activeModel}
+                title="选择模型"
+              />
+            </div>
+            <button className="welcome-send" onClick={submit} disabled={!text.trim() && files.length === 0} title="开始新对话">
+              ↑
+            </button>
+          </div>
+        </div>
+
+        <div className="welcome-suggestions">
+          {SUGGESTIONS.map(s => (
+            <button key={s.text} className="welcome-chip" onClick={() => onNewChat({ text: s.text })}>
+              <span className="welcome-chip-icon">{s.icon}</span>
+              {s.text}
+            </button>
+          ))}
+        </div>
+
+        {recentSessions.length > 0 && (
+          <div className="welcome-recent">
+            <div className="welcome-recent-title">最近会话</div>
+            {recentSessions.map(s => (
+              <button key={s.id} className="welcome-recent-row" onClick={() => onOpenSession(s.id)} title={s.title || s.id}>
+                <span className="welcome-recent-name">{s.title || '新对话'}</span>
+                <span className="welcome-recent-time">{relTime(s.updatedAt)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

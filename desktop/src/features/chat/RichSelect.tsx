@@ -1,0 +1,117 @@
+/**
+ * RichSelect —— cc-haha 风格的自定义下拉（替代原生 select）
+ *
+ * 触发按钮为一个胶囊；点开后浮出面板，每项含：图标 + 标题 + 副标题 + 选中打勾。
+ * 支持高风险项（红色）与徽标（badge），用于「执行权限」这类需要解释的选项。
+ * 点击外部 / Esc 关闭。
+ */
+
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+
+export interface RichOption {
+  value: string
+  label: string
+  description?: string
+  /** 图标：矢量组件（优先）或短字符串 */
+  icon?: ReactNode
+  /** 高风险：标题与图标染红 */
+  danger?: boolean
+  /** 右侧徽标文案，如「需开启一次」「高风险」 */
+  badge?: string
+  /** 徽标的语义色 */
+  badgeTone?: 'warn' | 'danger'
+}
+
+export function RichSelect({
+  value,
+  options,
+  onChange,
+  /** 触发按钮左侧图标（ReactNode） */
+  triggerIcon,
+  /** 触发按钮显示的文本（缺省用当前项 label） */
+  triggerLabel,
+  title,
+  disabled,
+  /** 触发按钮占满父容器宽度（设置页用） */
+  fullWidth,
+  /** 菜单展开方向：up（默认，输入框工具栏）或 down（设置页） */
+  direction = 'up',
+  placeholder,
+}: {
+  value: string
+  options: RichOption[]
+  onChange: (v: string) => void
+  triggerIcon?: ReactNode
+  triggerLabel?: string
+  title?: string
+  disabled?: boolean
+  fullWidth?: boolean
+  direction?: 'up' | 'down'
+  placeholder?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+
+  const current = options.find(o => o.value === value)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const pick = (v: string) => {
+    onChange(v)
+    setOpen(false)
+  }
+
+  return (
+    <div className={`rich-select ${fullWidth ? 'full' : ''}`} ref={rootRef}>
+      <button
+        type="button"
+        className={`composer-pill rich-trigger ${open ? 'active' : ''} ${fullWidth ? 'full' : ''}`}
+        title={title}
+        disabled={disabled}
+        onClick={() => setOpen(v => !v)}
+      >
+        {triggerIcon && <span className="rich-trigger-icon">{triggerIcon}</span>}
+        <span className="rich-trigger-label">{triggerLabel ?? current?.label ?? placeholder ?? value}</span>
+        <span className="composer-pill-caret">▾</span>
+      </button>
+      {open && (
+        <div className={`rich-menu ${direction === 'down' ? 'down' : 'up'}`} role="menu">
+          {options.map(o => (
+            <button
+              type="button"
+              key={o.value}
+              role="menuitemradio"
+              aria-checked={o.value === value}
+              className={`rich-item ${o.value === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`}
+              onClick={() => pick(o.value)}
+            >
+              {o.icon && <span className="rich-item-icon">{o.icon}</span>}
+              <span className="rich-item-main">
+                <span className="rich-item-title">
+                  {o.label}
+                  {o.badge && <span className={`rich-badge ${o.badgeTone ?? ''}`}>{o.badge}</span>}
+                </span>
+                {o.description && <span className="rich-item-desc">{o.description}</span>}
+              </span>
+              {o.value === value && <span className="rich-item-check">✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

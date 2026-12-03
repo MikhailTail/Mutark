@@ -1,0 +1,1300 @@
+/**
+ * Mutark 桌面 UI 主组件
+ *
+ * 结构：
+ *   顶部：连接状态 + provider 配置
+ *   左列：会话聊天（消息、工具调用、结果）+ 输入框 + 权限审批弹窗
+ *   右列：多 Agent 可视化（画布 / 通信流 / 任务看板）
+ */
+
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import {
+  createSession,
+  type ProviderInput,
+  listSessions,
+  restoreSession,
+} from './api/client'
+import { SessionSocket } from './api/websocket'
+import { createWsHandler } from './api/wsDispatcher'
+import { useMutarkSettings } from './hooks/useMutarkSettings'
+import { useTheme } from './hooks/useTheme'
+import { useSessionStore, useActiveBucket } from './stores/sessionStore'
+import { useTeamStore, useTeamAgents, useTeamTasks } from './stores/teamStore'
+import { usePlanStore, useActivePlans } from './stores/planStore'
+import { useSwarmStore, useSwarmBucket } from './stores/swarmStore'
+import { SwarmPage } from './features/swarm/SwarmPage'
+import { ActivityDialog } from './features/teams/ActivityDialog'
+import { AskUserCard } from './features/chat/AskUserCard'
+import { PlanApprovalDialog } from './features/chat/PlanApprovalDialog'
+import { RichSelect, type RichOption } from './features/chat/RichSelect'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconChip, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor } from './components/icons'
+import { SplitPane } from './components/SplitPane'
+import { ToolCallRow } from './features/chat/ToolCallRow'
+import { TurnChangeSummary } from './features/chat/TurnChangeSummary'
+import { RunningIndicator } from './features/chat/RunningIndicator'
+import { ContextUsageBar } from './features/chat/ContextUsageBar'
+import { TodoBar } from './features/chat/TodoBar'
+import { WelcomeScreen } from './features/chat/WelcomeScreen'
+import { ProjectSidebar } from './features/sidebar/ProjectSidebar'
+import { MarkdownContent } from './features/chat/MarkdownContent'
+import { FilesPanel } from './features/workspace/FilesPanel'
+import { PreviewPanel } from './features/workspace/PreviewPanel'
+import { TrajectoryView } from './features/workspace/TrajectoryView'
+import { RequestTrace } from './features/workspace/RequestTrace'
+import { SettingsDialog } from './features/settings/SettingsDialog'
+import { TurnMinimap } from './features/chat/TurnMinimap'
+
+declare global {
+  interface Window {
+    mutarkHost?: {
+      getRuntimeUrl: () => Promise<string>
+      getHome?: () => Promise<string>
+      pickDir?: () => Promise<string | null>
+      openDir?: (dir: string) => Promise<boolean>
+      openExternal?: (url: string) => Promise<boolean>
+      getVersion?: () => Promise<string>
+      getCloseAction?: () => Promise<'tray' | 'quit'>
+      setCloseAction?: (action: 'tray' | 'quit') => Promise<boolean>
+      winMinimize?: () => Promise<void>
+      winToggleMaximize?: () => Promise<boolean>
+      winClose?: () => Promise<void>
+      winIsMaximized?: () => Promise<boolean>
+      onMaximizeChange?: (cb: (maximized: boolean) => void) => () => void
+    }
+  }
+}
+
+function fmtChars(n: number): string {
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k 字符`
+  return `${n} 字符`
+}
+
+export function App() {
+  const [baseUrl, setBaseUrl] = useState('')
+  const [connected, setConnected] = useState(false)
+  const [input, setInput] = useState('')
+  /** 待发送附件（图片 / PDF / 文本文件），读取为 data URL 暂存 */
+  const [files, setFiles] = useState<Array<{ name: string; mimeType: string; dataUrl: string }>>([])
+  /** 上下文用量明细面板开关（点击工具栏上下文胶囊切换） */
+  const [ctxOpen, setCtxOpen] = useState(false)
+  /** 右侧面板（文件/预览/请求）折叠状态 */
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.right.collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.right.collapsed', rightCollapsed ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [rightCollapsed])
+  /** 左侧栏宽度（可拖拽调整，持久化） */
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('mutark.sidebar.width'))
+      if (Number.isFinite(v) && v >= 200 && v <= 560) return v
+    } catch {
+      /* ignore */
+    }
+    return 240
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.sidebar.width', String(sidebarWidth))
+    } catch {
+      /* ignore */
+    }
+  }, [sidebarWidth])
+  /** 侧边栏折叠状态（持久化到 localStorage） */
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.sidebar.collapsed') === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.sidebar.collapsed', sidebarCollapsed ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [sidebarCollapsed])
+  /** 应用版本号（侧栏底部展示） */
+  const [appVersion, setAppVersion] = useState('')
+  useEffect(() => {
+    void window.mutarkHost?.getVersion?.().then(setAppVersion).catch(() => {})
+  }, [])
+  /** 明暗主题（浅色 / 深色 / 跟随系统） */
+  const { theme, setTheme } = useTheme()
+  const {
+    initialSaved: saved,
+    provider,
+    setProvider,
+    providers,
+    defaultProviderId,
+    setDefaultProvider,
+    addProvider,
+    updateProvider,
+    deleteProvider,
+    reorderProviders,
+    testProviderById,
+    baseURL,
+    setProviderBaseURL,
+    cwd,
+    setCwd,
+    permissionMode,
+    setPermissionMode,
+    contextWindow,
+    setContextWindow,
+    presets,
+    presetId,
+    selectPreset,
+    modelOptions,
+    modelLimit,
+    busy,
+    probeMsg,
+    doFetchModels,
+    doTestConnection,
+  } = useMutarkSettings(baseUrl)
+
+  /** 设置 tab 是否存在于 tab 条（持久，直到点 ✕） */
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  /** 当前是否正在显示设置内容（点会话 tab 时切走但保留设置 tab） */
+  const [settingsActive, setSettingsActive] = useState(false)
+  /** 打开/切到设置（保留设置 tab 存在，并显示其内容） */
+  const openSettings = () => {
+    setSettingsOpen(true)
+    setSettingsActive(true)
+  }
+  /** 窗口是否最大化（自绘顶栏按钮图标切换） */
+  const [isMax, setIsMax] = useState(false)
+  const isElectron = typeof window !== 'undefined' && !!window.mutarkHost?.winMinimize
+  useEffect(() => {
+    if (!isElectron) return
+    void window.mutarkHost?.winIsMaximized?.().then(setIsMax)
+    const off = window.mutarkHost?.onMaximizeChange?.(setIsMax)
+    return () => off?.()
+  }, [isElectron])
+  /** 选中的 agent（团队页内点开其对话抽屉） */
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null)
+  /** 主内容区视图：对话 / 团队独立页 */
+  const [view, setView] = useState<'chat' | 'team'>('chat')
+  /** 主对话区视图：对话 / 轨迹 */
+  const [mainMode, setMainMode] = useState<'chat' | 'trajectory'>('chat')
+  /** 正在拖拽的对话 tab（用于拖拽排序） */
+  const [dragTabId, setDragTabId] = useState<string | null>(null)
+  /** 欢迎页发起、待新会话创建后自动发送的首条消息 */
+  const pendingFirstMessage = useRef<{ text: string; attachments?: Array<{ name: string; mimeType: string; dataUrl: string }> } | null>(null)
+  /** 活动弹窗（任务列表与进度） */
+  const [activityOpen, setActivityOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.activity.open') === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.activity.open', activityOpen ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [activityOpen])
+  // 恢复的持久化状态需保持互斥：活动面板打开时右侧栏必须收起
+  useEffect(() => {
+    if (activityOpen) setRightCollapsed(true)
+    // 仅启动时校正一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // 活动面板与右侧栏互斥：打开其一自动收起另一个
+  const toggleActivity = () =>
+    setActivityOpen(v => {
+      const next = !v
+      if (next) setRightCollapsed(true)
+      return next
+    })
+  const toggleRightPanel = () =>
+    setRightCollapsed(v => {
+      const next = !v
+      if (!next) setActivityOpen(false)
+      return next
+    })
+  /** 右侧标签页 */
+  const [rightTab, setRightTab] = useState<'files' | 'preview' | 'requests'>('files')
+  const [previewPath, setPreviewPath] = useState<string | null>(null)
+  /** 左侧栏：历史会话列表（按项目分组） */
+  const [sessions, setSessions] = useState<import('./api/client').SessionRow[]>([])
+  /** 每个会话一个 socket */
+  const socketsRef = useRef<Map<string, SessionSocket>>(new Map())
+
+  // 当前激活会话的数据（均已按 activeId 隔离，后台 Tab 变更不触发前台重渲染）
+  const session = useActiveBucket()
+  const activeId = useSessionStore(s => s.activeId)
+  const tabs = useSessionStore(s => s.tabs)
+  /** 设置作为一个伪 tab，参与统一拖拽排序 */
+  const SETTINGS_TAB = '__settings__'
+  /** tab 显示顺序（sessionId 或 '__settings__'），持久化 */
+  const [tabOrder, setTabOrder] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('mutark.tab.order')
+      return raw ? (JSON.parse(raw) as string[]) : []
+    } catch {
+      return []
+    }
+  })
+  // 与会话 tabs / 设置开关对齐：保留仍存在的，移除已关闭的，追加新出现的
+  useEffect(() => {
+    setTabOrder(prev => {
+      const alive = new Set(tabs.map(t => t.sessionId))
+      if (settingsOpen) alive.add(SETTINGS_TAB)
+      const kept = prev.filter(k => alive.has(k))
+      const added: string[] = []
+      for (const t of tabs) if (!kept.includes(t.sessionId)) added.push(t.sessionId)
+      if (settingsOpen && !kept.includes(SETTINGS_TAB) && !added.includes(SETTINGS_TAB)) added.push(SETTINGS_TAB)
+      const next = [...kept, ...added]
+      // 无变化则不更新，避免死循环
+      if (next.length === prev.length && next.every((v, i) => v === prev[i])) return prev
+      try {
+        localStorage.setItem('mutark.tab.order', JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [tabs, settingsOpen])
+
+  // 记录"退出时是否停在欢迎页"（无任何会话 tab），供下次启动决定是否自动恢复会话。
+  // 用 ref 保证首次（tabs 尚未恢复）不被误写为欢迎页。
+  const resumeInited = useRef(false)
+  useEffect(() => {
+    if (!resumeInited.current) {
+      // 启动阶段 tabs 可能暂时为空，等历史加载完再开始记录
+      if (!sessionsLoaded.current) return
+      resumeInited.current = true
+    }
+    try {
+      localStorage.setItem('mutark.resume.welcome', tabs.length === 0 ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [tabs])
+
+  const teamAgents = useTeamAgents()
+  const teamTasks = useTeamTasks()
+  const planViews = useActivePlans()
+  const swarmBucket = useSwarmBucket()
+  const swarmMemberCount = Object.keys(swarmBucket.members).length
+  const swarmWorkingCount = Object.values(swarmBucket.members).filter(m => m.state === 'working').length
+  const pendingPlans = useMemo(
+    () => Object.values(planViews).filter(p => p.state === 'review_pending'),
+    [planViews],
+  )
+  const pendingPlan = pendingPlans[0]
+  const taskCount = useMemo(() => Object.keys(teamTasks).length, [teamTasks])
+  const subAgentCount = useMemo(
+    () => Object.keys(teamAgents).filter(id => id !== 'main').length,
+    [teamAgents],
+  )
+  /** 当前 tab 实际使用的模型（历史会话可能与全局默认不同） */
+  const activeModel = tabs.find(t => t.sessionId === activeId)?.model || provider.defaultModel
+
+  // 获取 runtime 基址（Electron 下从 preload；浏览器开发下用默认，也可手动改）
+  useEffect(() => {
+    if (window.mutarkHost) {
+      void window.mutarkHost.getRuntimeUrl().then(setBaseUrl)
+      // 首次无保存的工作目录时，用真实的家目录（而非相对路径 '.'）
+      if (!saved.cwd && window.mutarkHost.getHome) {
+        void window.mutarkHost.getHome().then(h => setCwd(h))
+      }
+    } else {
+      const envUrl = (window as any).__MUTARK_RUNTIME_URL__
+      setBaseUrl(envUrl || 'http://127.0.0.1:39999')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // 加载历史会话列表（左侧栏）；baseUrl 就绪后拉一次，之后按需刷新
+  const sessionsLoaded = useRef(false)
+  const filePickerRef = useRef<HTMLInputElement | null>(null)
+  const refreshSessions = useCallback(async () => {
+    if (!baseUrl) return
+    try {
+      setSessions(await listSessions(baseUrl))
+      sessionsLoaded.current = true
+    } catch {
+      /* runtime 未起时忽略 */
+    }
+  }, [baseUrl])
+  useEffect(() => {
+    void refreshSessions()
+  }, [refreshSessions])
+  useEffect(() => {
+    const h = () => void refreshSessions()
+    window.addEventListener('mutark:refresh-sessions', h)
+    return () => window.removeEventListener('mutark:refresh-sessions', h)
+  }, [refreshSessions])
+
+  /** 为某个 sessionId 建立 WS（从头全量回放一次）并激活其 tab */
+  const attachSocket = (sessionId: string, title?: string, model?: string) => {
+    useSessionStore.getState().setBaseUrl(baseUrl)
+    useSessionStore.getState().closeSession(sessionId)
+    useSessionStore.getState().openSession(sessionId, title, model)
+    const old = socketsRef.current.get(sessionId)
+    if (old) old.close()
+    useTeamStore.getState().resetSession(sessionId)
+    usePlanStore.getState().resetSession(sessionId)
+    useSwarmStore.getState().resetSession(sessionId)
+    useTeamStore.getState().upsertAgent(sessionId, {
+      agentId: 'main',
+      name: 'main',
+      agentType: 'leader',
+      status: 'running',
+      color: '#61afef',
+    })
+    const sock = new SessionSocket(baseUrl, sessionId, createWsHandler(sessionId))
+    sock.connect()
+    socketsRef.current.set(sessionId, sock)
+    setView('chat')
+    setSelectedAgent(null)
+    setConnected(true)
+  }
+
+  /** 新建一个对话（tab）。cwdOverride 用于"新建项目"指定目录 */
+  const connect = async (cwdOverride?: string) => {
+    if (!baseUrl) return
+    // 作为 onClick 直接传入时会拿到 MouseEvent，忽略非字符串
+    const workDir = typeof cwdOverride === 'string' ? cwdOverride : cwd
+    try {
+      // 上下文一律用模型 API 返回的最大值（不传自定义窗口）
+      const prov: ProviderInput = {
+        ...(baseURL.trim() ? { ...provider, baseURL: baseURL.trim() } : provider),
+      }
+      const sessionId = await createSession(baseUrl, { cwd: workDir, provider: prov, permissionMode })
+      attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel)
+      // 欢迎页发起的首条消息：连接完成后自动发送
+      const first = pendingFirstMessage.current
+      if (first) {
+        pendingFirstMessage.current = null
+        socketsRef.current.get(sessionId)?.send({
+          type: 'user_message',
+          text: first.text,
+          ...(first.attachments && first.attachments.length > 0 ? { attachments: first.attachments } : {}),
+        })
+      }
+      setSettingsOpen(false)
+      void refreshSessions()
+    } catch (err) {
+      alert('创建会话失败: ' + (err as Error).message)
+    }
+  }
+
+  /** 调整上下文窗口：更新状态并即时推送到当前会话（null = 自动） */
+  const changeContextWindow = (n: number | null) => {
+    setContextWindow(n)
+    const sock = activeId ? socketsRef.current.get(activeId) : undefined
+    // 传 0 表示恢复自动（清除用户覆盖并重新探测）
+    sock?.send({ type: 'set_context_limit', contextWindow: n ?? 0 })
+  }
+
+  /** 新建项目：弹出文件夹选择，选中后在该目录新建会话 */
+  const newProject = async () => {
+    // 仅在「真正缺少配置」时引导去设置；已配置好但当前没有活跃 tab（connected=false）时
+    // 不应跳设置，直接选文件夹新建。
+    if (!baseUrl || !provider.apiKey) {
+      openSettings()
+      return
+    }
+    let dir: string | null = null
+    if (window.mutarkHost?.pickDir) {
+      dir = await window.mutarkHost.pickDir()
+    } else {
+      // 浏览器模式退化为输入路径
+      dir = window.prompt('输入项目文件夹路径', cwd) || null
+    }
+    if (!dir) return
+    if (dir !== cwd) setCwd(dir)
+    void connect(dir)
+  }
+
+  /** 从左侧栏打开历史会话：恢复后端 runner 并接入（续上一次对话） */
+  const openHistorySession = async (sessionId: string, silent = false) => {
+    if (!baseUrl) return
+    try {
+      const ok = await restoreSession(baseUrl, sessionId)
+      if (!ok) {
+        if (!silent) alert('该会话无法恢复（可能缺少供应商配置）')
+        return
+      }
+      const row = sessions.find(s => s.id === sessionId)
+      attachSocket(sessionId, row?.title || undefined, row?.model || undefined)
+      // 只切走内容，保留设置 tab（点设置 tab 的 ✕ 才真正关闭）
+      setSettingsActive(false)
+    } catch (err) {
+      if (!silent) alert('恢复会话失败: ' + (err as Error).message)
+    }
+  }
+
+  // 自动连接：应用启动时若上一次有完整配置，自动继续上次的对话（有历史恢复最近会话，
+  // 没有才新建）。只尝试一次。
+  const autoConnected = useRef(false)
+  useEffect(() => {
+    if (autoConnected.current) return
+    if (!baseUrl) return
+    if (connected || tabs.length > 0) return
+    const key = saved.provider?.apiKey
+    const model = saved.provider?.defaultModel
+    if (!key || !model) return // 没有完整配置则不自动连
+    if (!sessionsLoaded.current) return // 等历史会话加载完再决定"恢复 or 新建"
+    // 上次退出时停在欢迎页（无会话）→ 本次也停在欢迎页，不自动恢复会话
+    try {
+      if (localStorage.getItem('mutark.resume.welcome') === '1') {
+        autoConnected.current = true
+        return
+      }
+    } catch {
+      /* ignore */
+    }
+    autoConnected.current = true
+    // 优先恢复上次打开的 tab 及其顺序（过滤掉已不存在的会话）
+    let savedOrder: string[] = []
+    try {
+      const raw = localStorage.getItem('mutark.tab.order')
+      if (raw) savedOrder = JSON.parse(raw)
+    } catch {
+      /* ignore */
+    }
+    const exists = new Set(sessions.map(s => s.id))
+    const restoreIds = savedOrder.filter(id => exists.has(id))
+    if (restoreIds.length > 0) {
+      void (async () => {
+        for (const id of restoreIds) {
+          // 顺序逐个恢复（openHistorySession 会按调用顺序建 tab）
+          await openHistorySession(id, true)
+        }
+      })()
+      return
+    }
+    // 没有保存的顺序：恢复最近的历史会话；没有历史则新建
+    const latest = [...sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+    if (latest) void openHistorySession(latest.id)
+    else void connect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseUrl, sessions])
+
+  /** 关闭某个对话（tab） */
+  const closeTab = (sessionId: string) => {
+    socketsRef.current.get(sessionId)?.close()
+    socketsRef.current.delete(sessionId)
+    useSessionStore.getState().closeSession(sessionId)
+    useTeamStore.getState().removeSession(sessionId)
+    usePlanStore.getState().removeSession(sessionId)
+    useSwarmStore.getState().removeSession(sessionId)
+    if (useSessionStore.getState().tabs.length === 0) {
+      setConnected(false)
+      setView('chat')
+      setSelectedAgent(null)
+    }
+  }
+
+  /** 切换对话：直接激活并复用已有 socket（不重连/不丢流式态），仅在缺失 socket 时重建 */
+  const switchTab = (sessionId: string) => {
+    if (socketsRef.current.has(sessionId)) {
+      useSessionStore.getState().setActive(sessionId)
+      setSelectedAgent(null)
+      return
+    }
+    const tab = useSessionStore.getState().tabs.find(t => t.sessionId === sessionId)
+    attachSocket(sessionId, tab?.title)
+  }
+
+  /** 切换模型：更新配置并热推送到当前会话（不新建 session） */
+  const changeModel = (model: string) => {
+    setProvider(prev => ({ ...prev, defaultModel: model }))
+    if (activeId) useSessionStore.getState().setTabModel(activeId, model)
+    const sock = activeId ? socketsRef.current.get(activeId) : undefined
+    sock?.send({ type: 'set_model', model })
+  }
+
+  /** 权限模式选项（对齐 cc-haha 的图标 + 说明 + 风险标注） */
+  const permissionOptions: RichOption[] = [
+    { value: 'default', icon: <IconShield />, label: '询问权限', description: '写文件 / 执行命令前先确认' },
+    { value: 'acceptEdits', icon: <IconBolt />, label: '自动接受编辑', description: '写文件无需询问，命令仍需确认' },
+    { value: 'plan', icon: <IconPlay />, label: '计划模式', description: '只读探索，所有改动需审批', badge: '只读', badgeTone: 'warn' },
+    { value: 'dontAsk', icon: <IconBan />, label: '拒绝未批准', description: '拒绝所有未预批准的写 / 执行操作' },
+    {
+      value: 'bypassPermissions',
+      icon: <IconPick />,
+      label: '跳过权限',
+      description: '对 Shell 和文件系统的完整访问',
+      danger: true,
+      badge: '高风险',
+      badgeTone: 'danger',
+    },
+  ]
+
+  /** 切换权限模式：更新状态并即时推送到当前会话（若已连接） */
+  const changePermissionMode = (mode: string) => {
+    setPermissionMode(mode)
+    const sock = activeId ? socketsRef.current.get(activeId) : undefined
+    sock?.send({ type: 'set_permission_mode', mode })
+  }
+
+  const disconnect = () => {
+    for (const s of socketsRef.current.values()) s.close()
+    socketsRef.current.clear()
+    setConnected(false)
+    // 清空所有 tabs
+    for (const t of useSessionStore.getState().tabs) useSessionStore.getState().closeSession(t.sessionId)
+    useTeamStore.getState().resetAll()
+    usePlanStore.getState().resetAll()
+    useSwarmStore.getState().resetAll()
+    setView('chat')
+    setSelectedAgent(null)
+  }
+
+  // 运行中状态
+  const RUNNING_STATUSES = ['building_context', 'model_streaming', 'dispatching_tools', 'compacting', 'awaiting_permission']
+  const isRunning = RUNNING_STATUSES.includes(session.runStatus)
+  const activeSock = () => (activeId ? socketsRef.current.get(activeId) : undefined)
+
+  /** 读取文件为 data URL 附件：图片/PDF 保留原 MIME，其余按文本处理（后端归并进文本） */
+  const addFiles = useCallback((list: FileList | File[] | null) => {
+    if (!list || list.length === 0) return
+    const MAX_FILES = 8
+    const MAX_BYTES = 20 * 1024 * 1024
+    const incoming = Array.from(list)
+    const st = useSessionStore.getState()
+    setFiles(prev => {
+      const room = MAX_FILES - prev.length
+      if (room <= 0) return prev
+      const accepted = incoming.slice(0, room).filter(f => {
+        if (f.size > MAX_BYTES) {
+          if (activeId) st.addSystem(activeId, `附件「${f.name}」超过 20MB，已跳过`)
+          return false
+        }
+        return true
+      })
+      void Promise.all(
+        accepted.map(
+          f =>
+            new Promise<{ name: string; mimeType: string; dataUrl: string } | null>(resolve => {
+              const reader = new FileReader()
+              // 文本文件用 utf-8 读成 data:text/...;base64，后端解码；二进制保持原样
+              reader.onload = () =>
+                resolve({
+                  name: f.name,
+                  mimeType: f.type || 'application/octet-stream',
+                  dataUrl: String(reader.result ?? ''),
+                })
+              reader.onerror = () => resolve(null)
+              reader.readAsDataURL(f)
+            }),
+        ),
+      ).then(loaded => {
+        const ok = loaded.filter((x): x is { name: string; mimeType: string; dataUrl: string } => !!x && x.dataUrl.startsWith('data:'))
+        if (ok.length > 0) setFiles(prev2 => [...prev2, ...ok].slice(0, MAX_FILES))
+      })
+      return prev
+    })
+  }, [activeId])
+
+  const send = () => {
+    const sock = activeSock()
+    const raw = input.trim()
+    const atts = files
+    if (!activeId || !sock) return
+    if (!raw && atts.length === 0) return
+
+    // legacy 运行中禁止并发；swarm 模式允许排队（后端入队）
+    if (isRunning && swarmBucket.mode !== 'swarm') return
+    // 用户消息由后端落盘为 user_message 事件后再回显（单一真相源，重开历史也不丢）
+    // 首条消息用作 tab 标题
+    const st = useSessionStore.getState()
+    const tab = st.tabs.find(t => t.sessionId === activeId)
+    if (tab && /^对话 \d+$/.test(tab.title)) {
+      const title = (raw || atts[0]?.name || '附件').split('\n')[0].slice(0, 30)
+      st.renameTab(activeId, title)
+    }
+    sock.send({
+      type: 'user_message',
+      text: raw,
+      ...(atts.length > 0 ? { attachments: atts.map(a => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })) } : {}),
+    })
+    setInput('')
+    setFiles([])
+  }
+
+  const stop = () => {
+    activeSock()?.send({ type: 'interrupt' })
+    // 立即把在途工具标记为中止，避免等待后端回报期间一直转圈
+    if (activeId) useSessionStore.getState().cancelRunningTools(activeId)
+  }
+
+  const respondPermission = (allowed: boolean) => {
+    const req = session.pendingPermission
+    const sock = activeSock()
+    if (!req || !activeId || !sock) return
+    sock.send({
+      type: 'permission_response',
+      payload: { requestId: req.requestId, allowed },
+    })
+    useSessionStore.getState().setPermission(activeId, null)
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <img className="brand-logo" src="./icon-64.png" alt="" />
+        <span className="brand">Mutark</span>
+        <span className={`dot ${connected ? 'on' : 'off'}`} />
+        <span className="status-text">{connected ? session.runStatus : '未连接'}</span>
+        {/* 主题三合一：默认只显示当前主题图标；悬停顶栏时展开全部三个 */}
+        <div className="theme-switch-3" title="主题：浅色 / 深色 / 跟随系统">
+          {(
+            [
+              ['light', <IconSun size={14} />, '浅色'],
+              ['dark', <IconMoon size={14} />, '深色'],
+              ['system', <IconMonitor size={14} />, '跟随系统'],
+            ] as const
+          ).map(([val, icon, label]) => (
+            <button
+              key={val}
+              className={`theme-switch-3-btn ${theme === val ? 'active' : ''} ${theme !== val ? 'collapsed-hide' : ''}`}
+              onClick={() => setTheme(val)}
+              title={label}
+              aria-label={label}
+            >
+              {icon}
+            </button>
+          ))}
+        </div>
+        <div className="spacer" />
+        {!settingsActive && (
+        <div className="top-icon-group">
+          <button
+            className={`top-icon-btn ${activityOpen ? 'active' : ''}`}
+            onClick={toggleActivity}
+            title="活动（任务列表与进度）"
+          >
+            <IconList />
+            {taskCount > 0 && <span className="top-icon-badge">{taskCount}</span>}
+          </button>
+          <button
+            className={`top-icon-btn ${!sidebarCollapsed ? 'active' : ''}`}
+            onClick={() => setSidebarCollapsed(v => !v)}
+            title={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
+          >
+            <IconPanelLeft />
+          </button>
+          <button
+            className={`top-icon-btn ${!rightCollapsed ? 'active' : ''}`}
+            onClick={toggleRightPanel}
+            title={rightCollapsed ? '展开右侧栏' : '收起右侧栏'}
+          >
+            <IconPanelRight />
+          </button>
+        </div>
+        )}
+        {!settingsActive && (
+        <button
+          className={`team-entry-btn ${view === 'team' ? 'active' : ''}`}
+          onClick={() => setView(v => (v === 'team' ? 'chat' : 'team'))}
+          disabled={!activeId || (swarmMemberCount === 0 && subAgentCount === 0)}
+          title={swarmMemberCount === 0 && subAgentCount === 0 ? '当前会话没有子 Agent 或团队' : 'Swarm / 团队'}
+        >
+          {swarmBucket.mode === 'swarm' ? <IconSwarm /> : <IconUsers />}
+          <span>{swarmBucket.mode === 'swarm' ? 'Swarm' : '团队'}</span>
+          {swarmBucket.mode === 'swarm' ? (
+            swarmMemberCount > 0 && (
+              <span className="team-entry-badge" title="成员数">
+                {swarmWorkingCount > 0 ? `${swarmWorkingCount}/${swarmMemberCount}` : swarmMemberCount}
+              </span>
+            )
+          ) : pendingPlans.length > 0 ? (
+            <span className="team-entry-badge pending" title="有待审阅的团队计划">{pendingPlans.length}</span>
+          ) : subAgentCount > 0 && (
+            <span className="team-entry-badge">{subAgentCount}</span>
+          )}
+        </button>
+        )}
+        {isElectron && (
+          <div className="win-controls">
+            <button
+              className="win-btn"
+              onClick={() => void window.mutarkHost?.winMinimize?.()}
+              title="最小化"
+              aria-label="最小化"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1" y="4.5" width="8" height="1" fill="currentColor" /></svg>
+            </button>
+            <button
+              className="win-btn"
+              onClick={async () => setIsMax(!!(await window.mutarkHost?.winToggleMaximize?.()))}
+              title={isMax ? '还原' : '最大化'}
+              aria-label={isMax ? '还原' : '最大化'}
+            >
+              {isMax ? (
+                <svg width="10" height="10" viewBox="0 0 10 10">
+                  <rect x="1.5" y="3" width="5.5" height="5.5" fill="none" stroke="currentColor" strokeWidth="1" />
+                  <path d="M3.5 3 V1.5 H8.5 V6.5 H7" fill="none" stroke="currentColor" strokeWidth="1" />
+                </svg>
+              ) : (
+                <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1" /></svg>
+              )}
+            </button>
+            <button
+              className="win-btn win-close"
+              onClick={() => void window.mutarkHost?.winClose?.()}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5" stroke="currentColor" strokeWidth="1.1" fill="none" /></svg>
+            </button>
+          </div>
+        )}
+      </header>
+
+      {session.pendingPlan && activeId && (
+        <PlanApprovalDialog
+          plan={session.pendingPlan.plan}
+          onApprove={() => {
+            activeSock()?.send({
+              type: 'plan_approval_response',
+              payload: { requestId: session.pendingPlan!.requestId, approved: true },
+            })
+            useSessionStore.getState().setPlan(activeId, null)
+          }}
+          onReject={feedback => {
+            activeSock()?.send({
+              type: 'plan_approval_response',
+              payload: { requestId: session.pendingPlan!.requestId, approved: false, feedback },
+            })
+            useSessionStore.getState().setPlan(activeId, null)
+          }}
+        />
+      )}
+
+      <div className={`main ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${activityOpen ? 'activity-open' : ''}`}>
+        {!sidebarCollapsed && (
+        <ProjectSidebar
+          onCollapse={() => setSidebarCollapsed(true)}
+          onOpenSettings={openSettings}
+          version={appVersion}
+          width={sidebarWidth}
+          onResizeWidth={setSidebarWidth}
+          onNewChatInProject={cwd => void connect(cwd)}
+          sessions={sessions}
+          activeSessionId={activeId}
+          baseUrl={baseUrl}
+          onOpenSession={openHistorySession}
+          onNewProject={newProject}
+          onSessionsChanged={() => void refreshSessions()}
+          onSessionDeleted={sessionId => {
+            socketsRef.current.get(sessionId)?.close()
+            socketsRef.current.delete(sessionId)
+            useSessionStore.getState().closeSession(sessionId)
+            useTeamStore.getState().removeSession(sessionId)
+            usePlanStore.getState().removeSession(sessionId)
+            useSwarmStore.getState().removeSession(sessionId)
+            setSessions(prev => prev.filter(s => s.id !== sessionId))
+          }}
+        />
+        )}
+        {sidebarCollapsed && (
+          <div className="sidebar-rail">
+            <button className="sidebar-expand" onClick={() => setSidebarCollapsed(false)} title="展开侧边栏">
+              ›
+            </button>
+            <button className="sidebar-rail-btn" onClick={() => void connect()} title="新建对话" disabled={!baseUrl || !provider.apiKey}>
+              ＋
+            </button>
+            <button className="sidebar-rail-btn" onClick={openSettings} title="设置">
+              ⚙
+            </button>
+          </div>
+        )}
+        <div className="content-col">
+        {(tabs.length > 0 || settingsOpen) && (
+          <div className="chat-tabs">
+            {(settingsOpen && !tabOrder.includes(SETTINGS_TAB) ? [...tabOrder, SETTINGS_TAB] : tabOrder).map(key => {
+              const isSettings = key === SETTINGS_TAB
+              if (isSettings && !settingsOpen) return null
+              const t = isSettings ? null : tabs.find(x => x.sessionId === key)
+              if (!isSettings && !t) return null
+              const isActive = isSettings ? settingsActive : !settingsActive && activeId === key
+              const title = isSettings ? '⚙ 设置' : t!.title
+              return (
+                <div
+                  key={key}
+                  className={`chat-tab ${isActive ? 'active' : ''} ${dragTabId === key ? 'dragging' : ''}`}
+                  onClick={() => {
+                    if (isSettings) setSettingsActive(true)
+                    else {
+                      setSettingsActive(false)
+                      switchTab(key)
+                    }
+                  }}
+                  title={title}
+                  draggable
+                  onDragStart={e => {
+                    setDragTabId(key)
+                    e.dataTransfer.effectAllowed = 'move'
+                    e.dataTransfer.setData('text/plain', key)
+                  }}
+                  onDragOver={e => {
+                    if (dragTabId && dragTabId !== key) e.preventDefault()
+                  }}
+                  onDrop={e => {
+                    e.preventDefault()
+                    if (dragTabId && dragTabId !== key) {
+                      setTabOrder(prev => {
+                        const next = prev.slice()
+                        const f = next.indexOf(dragTabId)
+                        const to = next.indexOf(key)
+                        if (f < 0 || to < 0) return prev
+                        next.splice(f, 1)
+                        next.splice(to, 0, dragTabId)
+                        try {
+                          localStorage.setItem('mutark.tab.order', JSON.stringify(next))
+                        } catch {
+                          /* ignore */
+                        }
+                        return next
+                      })
+                    }
+                    setDragTabId(null)
+                  }}
+                  onDragEnd={() => setDragTabId(null)}
+                >
+                  <span className="chat-tab-title">{title}</span>
+                  <button
+                    className="chat-tab-close"
+                    onClick={e => {
+                      e.stopPropagation()
+                      if (isSettings) {
+                        setSettingsOpen(false)
+                        setSettingsActive(false)
+                      } else closeTab(key)
+                    }}
+                    title="关闭"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+        {settingsActive ? (
+          <SettingsDialog
+            open
+            onClose={() => {
+              setSettingsOpen(false)
+              setSettingsActive(false)
+            }}
+            theme={theme}
+            setTheme={setTheme}
+            connected={connected}
+            baseUrl={baseUrl}
+            setBaseUrl={setBaseUrl}
+            cwd={cwd}
+            setCwd={setCwd}
+            permissionMode={permissionMode}
+            setPermissionMode={changePermissionMode}
+            provider={provider}
+            setProvider={setProvider}
+            providers={providers}
+            defaultProviderId={defaultProviderId}
+            setDefaultProvider={setDefaultProvider}
+            addProvider={addProvider}
+            updateProvider={updateProvider}
+            deleteProvider={deleteProvider}
+            reorderProviders={reorderProviders}
+            testProviderById={testProviderById}
+            baseURL={baseURL}
+            setProviderBaseURL={setProviderBaseURL}
+            presets={presets}
+            presetId={presetId}
+            selectPreset={selectPreset}
+            modelOptions={modelOptions}
+            busy={busy}
+            probeMsg={probeMsg}
+            doFetchModels={doFetchModels}
+            doTestConnection={doTestConnection}
+            connect={() => {
+              void connect()
+              setSettingsOpen(false)
+              setSettingsActive(false)
+            }}
+            disconnect={disconnect}
+            contextWindow={contextWindow}
+            setContextWindow={changeContextWindow}
+            modelLimit={modelLimit}
+          />
+        ) : view === 'team' && activeId ? (
+          <SwarmPage
+            key={activeId}
+            sessionId={activeId}
+            baseUrl={baseUrl}
+            onBack={() => setView('chat')}
+            send={msg => activeSock()?.send(msg as never)}
+            legacy={{
+              leaderBusy: ['building_context', 'model_streaming', 'dispatching_tools', 'compacting', 'awaiting_permission'].includes(session.runStatus),
+              selectedAgent,
+              onSelectAgent: setSelectedAgent,
+              onSendAgent: text => selectedAgent && activeSock()?.send({ type: 'agent_reply', agentId: selectedAgent, text }),
+              onStopAgent: agentId => activeSock()?.send({ type: 'stop_agent', agentId }),
+              onStopTask: taskId => activeSock()?.send({ type: 'stop_task', taskId }),
+              onApprovePlan: planId => activeSock()?.send({ type: 'plan_approve', planId }),
+              onRejectPlan: (planId, feedback) => activeSock()?.send({ type: 'plan_reject', planId, feedback }),
+            }}
+          />
+        ) : (
+        <SplitPane
+          direction="horizontal"
+          defaultSize="75%"
+          minSize={360}
+          storageKey="mutark.main.split.v5"
+          secondCollapsed={rightCollapsed}
+          first={
+            <section className="chat-pane">
+          {!activeId ? (
+            <WelcomeScreen
+              recentSessions={[...sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 4)}
+              onOpenSession={id => void openHistorySession(id)}
+              onNewChat={(payload) => {
+                if (payload.text.trim() || (payload.attachments && payload.attachments.length > 0)) {
+                  pendingFirstMessage.current = payload
+                }
+                void (baseUrl && provider.apiKey ? connect() : Promise.resolve(openSettings()))
+              }}
+              modelOptions={modelOptions}
+              activeModel={provider.defaultModel}
+              onChangeModel={model => setProvider(prev => ({ ...prev, defaultModel: model }))}
+              permissionMode={permissionMode}
+              onChangePermissionMode={changePermissionMode}
+            />
+          ) : (
+          <>
+          <div className="chat-mode-toggle">
+            <button
+              className={`cmt-btn ${mainMode === 'chat' ? 'active' : ''}`}
+              onClick={() => setMainMode('chat')}
+              title="对话视图"
+            >
+              <IconChat /> 对话
+            </button>
+            <button
+              className={`cmt-btn ${mainMode === 'trajectory' ? 'active' : ''}`}
+              onClick={() => setMainMode('trajectory')}
+              title="轨迹视图"
+            >
+              <IconTrajectory /> 轨迹
+            </button>
+          </div>
+          <div className="chat-body" style={{ display: mainMode === 'chat' ? undefined : 'none' }}>
+          <div className="messages-shell">
+          <div className="messages">
+            <div className="messages-inner">
+              {session.items.map(item =>
+                item.kind === 'tool_call' ? (
+                  <ToolCallRow key={item.id} item={item} />
+                ) : item.kind === 'context_compacted' ? (
+                  <div key={item.id} className="ctx-divider">
+                    <span className="ctx-divider-icon">📋</span>
+                    <span>上下文已自动压缩</span>
+                    {item.savedChars ? <span className="ctx-divider-meta">· 释放 {fmtChars(item.savedChars)}</span> : null}
+                  </div>
+                ) : item.kind === 'assistant_text' ? (
+                  <div key={item.id} className="msg msg-assistant_text">
+                    <MarkdownContent content={item.text ?? ''} />
+                  </div>
+                ) : (
+                  <div
+                    key={item.id}
+                    className={`msg msg-${item.kind}`}
+                    data-turn-id={item.kind === 'user' ? item.id : undefined}
+                  >
+                    {item.attachments && item.attachments.length > 0 && (
+                      <div className="msg-attachments">
+                        {item.attachments.map((n, i) => (
+                          <span key={`${n}-${i}`} className="msg-attachment-chip" title={n}>
+                            📎 {n}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {item.text ? <div className="text">{item.text}</div> : null}
+                  </div>
+                ),
+              )}
+              {/* 思考占位：仅在有思考增量、尚无正文时显示，避免长思考时界面像卡住 */}
+              {session.streamingThinking > 0 && !session.streamingText && (
+                <div className="msg msg-thinking-streaming">💭 思考中…（{session.streamingThinking} 字）</div>
+              )}
+              {/* 流式输出中的临时气泡（content_delta 累积，定稿后由 assistant_message 取代） */}
+              {session.streamingText && (
+                <div className="msg msg-assistant_text streaming">
+                  <MarkdownContent content={session.streamingText} />
+                  <span className="stream-caret" />
+                </div>
+              )}
+            </div>
+          </div>
+            <TurnMinimap items={session.items} />
+          </div>
+
+          <RunningIndicator bucket={session} />
+          {/* 上下文窗口固定用 API 最大值，不允许手动更改：明细面板仅展示 */}
+          {ctxOpen && <ContextUsageBar bucket={session} />}
+          <TurnChangeSummary items={session.items} />
+
+          {session.pendingPermission && (
+            <div className="permission-bar">
+              <span>
+                需要批准
+                {session.pendingPermission.agentId && session.pendingPermission.agentId !== 'main'
+                  ? `（成员 ${teamAgents[session.pendingPermission.agentId]?.name ?? session.pendingPermission.agentId}）`
+                  : ''}
+                ：{session.pendingPermission.displayName}
+              </span>
+              <pre>{JSON.stringify(session.pendingPermission.input, null, 2).slice(0, 400)}</pre>
+              <div className="perm-actions">
+                <button className="approve" onClick={() => respondPermission(true)}>
+                  批准
+                </button>
+                <button className="deny" onClick={() => respondPermission(false)}>
+                  拒绝
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pendingPlan && (
+            <div className="plan-pending-bar">
+              <span>
+                团队计划「{pendingPlan.teamName}」待审阅（{pendingPlan.members.length} 名成员 / {pendingPlan.tasks.length} 个任务）
+              </span>
+              <button className="plan-pending-go" onClick={() => setView('team')}>
+                去团队页审阅 →
+              </button>
+            </div>
+          )}
+
+          <TodoBar />
+          {/* 提问卡片：停靠在输入框上方常驻，避免被滚动/裁剪看不到 */}
+          {session.pendingQuestion && activeId && (
+            <div className="ask-dock">
+              <AskUserCard
+                prompt={session.pendingQuestion}
+                onSubmit={(answers, attachments) => {
+                  activeSock()?.send({
+                    type: 'ask_user_response',
+                    payload: {
+                      requestId: session.pendingQuestion!.requestId,
+                      answers,
+                      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+                    },
+                  })
+                  useSessionStore.getState().setQuestion(activeId, null)
+                }}
+                onCancel={() => {
+                  activeSock()?.send({
+                    type: 'ask_user_response',
+                    payload: { requestId: session.pendingQuestion!.requestId, answers: [], cancelled: true },
+                  })
+                  useSessionStore.getState().setQuestion(activeId, null)
+                }}
+              />
+            </div>
+          )}
+          <div
+            className="composer"
+            onDragOver={e => {
+              if (Array.from(e.dataTransfer.items).some(i => i.kind === 'file')) e.preventDefault()
+            }}
+            onDrop={e => {
+              if (e.dataTransfer.files.length > 0) {
+                e.preventDefault()
+                addFiles(e.dataTransfer.files)
+              }
+            }}
+          >
+            <div className="composer-box">
+              {/* 附件 chip：置于框内顶部 */}
+              {files.length > 0 && (
+                <div className="composer-files">
+                  {files.map((f, i) => (
+                    <span key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
+                      <span className="cfc-name">
+                        {f.mimeType.startsWith('image/') ? '🖼' : f.mimeType === 'application/pdf' ? '📄' : '📎'} {f.name}
+                      </span>
+                      <button
+                        type="button"
+                        className="cfc-del"
+                        title="移除"
+                        onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <textarea
+                className="composer-input"
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                onPaste={e => {
+                  const pasted = Array.from(e.clipboardData.files)
+                  if (pasted.length > 0) {
+                    e.preventDefault()
+                    addFiles(pasted)
+                  }
+                }}
+                onKeyDown={e => {
+                  // Enter 发送；Shift+Enter 换行
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    if (!isRunning) send()
+                  }
+                }}
+                placeholder="描述你要做的事…（Enter 发送，Shift+Enter 换行；可拖入/粘贴文件）"
+                disabled={!connected}
+              />
+              {/* 底部工具栏：左 + 附件，右侧状态胶囊 + 圆形发送 */}
+              <div className="composer-toolbar">
+                <button
+                  type="button"
+                  className="composer-icon-btn"
+                  title="添加文件（图片 / PDF / 文本代码）"
+                  disabled={!connected}
+                  onClick={() => filePickerRef.current?.click()}
+                >
+                  +
+                </button>
+                <input
+                  ref={filePickerRef}
+                  type="file"
+                  multiple
+                  className="composer-file-input"
+                  onChange={e => {
+                    addFiles(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+                <div className="composer-spacer" />
+                {/* 权限模式胶囊（cc-haha 风格自定义下拉） */}
+                <RichSelect
+                  value={permissionMode}
+                  options={permissionOptions}
+                  onChange={changePermissionMode}
+                  triggerIcon={permissionOptions.find(o => o.value === permissionMode)?.icon}
+                  triggerLabel={permissionOptions.find(o => o.value === permissionMode)?.label ?? '权限'}
+                  title="执行权限策略"
+                />
+                {/* 上下文用量胶囊（点击展开/收起明细） */}
+                {session.contextWindow > 0 && (() => {
+                  const remPct = Math.round(
+                    (Math.max(0, session.contextWindow - session.contextUsed) / session.contextWindow) * 100,
+                  )
+                  const tone = remPct > 25 ? 'ok' : remPct > 10 ? 'warn' : 'danger'
+                  return (
+                    <button
+                      type="button"
+                      className={`composer-pill ${ctxOpen ? 'active' : ''}`}
+                      title="上下文用量（点击查看明细）"
+                      onClick={() => setCtxOpen(v => !v)}
+                    >
+                      <span className={`composer-ctx-ring ${tone}`}>{remPct}%</span>
+                    </button>
+                  )
+                })()}
+                {/* 模型胶囊（cc-haha 风格自定义下拉） */}
+                {connected && (activeModel || provider.defaultModel) && (
+                  <RichSelect
+                    value={activeModel}
+                    options={(modelOptions.includes(activeModel) ? modelOptions : [activeModel, ...modelOptions]).map(
+                      m => ({ value: m, label: m, icon: <IconChip /> }),
+                    )}
+                    onChange={changeModel}
+                    triggerIcon={<IconChip />}
+                    triggerLabel={activeModel}
+                    title="切换模型（当前会话即时生效）"
+                  />
+                )}
+                <button
+                  className={`composer-send ${isRunning ? 'stop' : 'send'}`}
+                  onClick={isRunning ? stop : send}
+                  disabled={!connected || (!isRunning && !input.trim() && files.length === 0)}
+                  title={isRunning ? '停止当前任务' : '发送'}
+                  aria-label={isRunning ? '停止' : '发送'}
+                >
+                  {isRunning ? <span className="stop-square" /> : '↑'}
+                </button>
+              </div>
+            </div>
+          </div>
+          </div>
+          {mainMode === 'trajectory' && activeId && (
+            <TrajectoryView baseUrl={baseUrl} sessionId={activeId} refreshKey={session.items.length} />
+          )}
+          </>
+          )}
+            </section>
+          }
+          second={
+        <section className="team-pane">
+          <div className="team-tabs">
+            <div className="right-tabs">
+              {([
+                ['files', '文件'],
+                ['preview', '预览'],
+                ['requests', '请求'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  className={`right-tab ${rightTab === key ? 'active' : ''}`}
+                  onClick={() => setRightTab(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {rightTab === 'files' ? (
+            <FilesPanel
+              baseUrl={baseUrl}
+              sessionId={activeId}
+              onOpenFile={p => {
+                setPreviewPath(p)
+                setRightTab('preview')
+              }}
+            />
+          ) : rightTab === 'preview' ? (
+            <PreviewPanel
+              baseUrl={baseUrl}
+              sessionId={activeId}
+              path={previewPath}
+              onOpenFile={p => setPreviewPath(p)}
+            />
+          ) : activeId ? (
+            <RequestTrace baseUrl={baseUrl} sessionId={activeId} refreshKey={session.items.length} />
+          ) : (
+            <div className="empty">连接后查看请求</div>
+          )}
+        </section>
+          }
+        />
+        )}
+        </div>
+      </div>
+      <ActivityDialog open={activityOpen} onClose={() => setActivityOpen(false)} />
+    </div>
+  )
+}

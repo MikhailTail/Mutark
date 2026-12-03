@@ -1,0 +1,556 @@
+/**
+ * 内置工具集 —— Read / Write / Edit / Glob / Grep / Bash / TodoWrite / WebFetch / WebSearch
+ *
+ * 自研实现，只依赖 node/bun 的基础能力，不绑定任何 agent 框架。
+ * 所有路径都相对 ToolContext.cwd 解析（worktree 隔离时即 worktree 根）。
+ * 写类工具（Write/Edit/Bash）由 runtime 在执行前触发权限检查。
+ */
+
+import { z } from 'zod'
+import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises'
+import { dirname, resolve, isAbsolute, relative, sep } from 'node:path'
+import { Glob } from 'bun'
+import type { Tool, ToolResult } from './Tool.js'
+
+function toAbs(cwd: string, p: string): string {
+  return isAbsolute(p) ? p : resolve(cwd, p)
+}
+
+function isRelativeEscape(rel: string): boolean {
+  return rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)
+}
+
+/**
+ * 允许访问的根目录集合：cwd + 用户额外授权的根（ToolContext.allowedRoots）。
+ * 默认（不配置额外根）时等价于「仅 cwd」，行为与历史一致。
+ */
+function allowedRootsOf(cwd: string, extra?: string[]): string[] {
+  const roots = [resolve(cwd)]
+  if (extra) for (const r of extra) if (r) roots.push(resolve(r))
+  return roots
+}
+
+/** 路径是否落在任一根目录内（root 本身或其后代） */
+function withinAnyRoot(rootsReal: string[], targetReal: string): boolean {
+  for (const root of rootsReal) {
+    const rel = relative(root, targetReal)
+    if (!isRelativeEscape(rel)) return true
+  }
+  return false
+}
+
+/** 同步词法校验：防止越出工作目录（及额外授权的根目录） */
+function assertInside(cwd: string, abs: string, extraRoots?: string[]): void {
+  const roots = allowedRootsOf(cwd, extraRoots).map(r => resolve(r))
+  const target = resolve(abs)
+  if (!withinAnyRoot(roots, target)) {
+    throw new Error(`路径越界，禁止访问工作目录之外: ${abs}`)
+  }
+}
+
+/**
+ * 异步真实路径校验（解析符号链接，对尚不存在的新文件向上查找最近存在的祖先目录）。
+ * 同时校验词法路径与真实路径都在允许根目录内。
+ */
+async function assertInsideReal(cwd: string, abs: string, extraRoots?: string[]): Promise<string> {
+  assertInside(cwd, abs, extraRoots)
+  const rootReals = await Promise.all(allowedRootsOf(cwd, extraRoots).map(r => realpath(r).catch(() => resolve(r))))
+  let probe = resolve(abs)
+  const tail: string[] = []
+  while (true) {
+    try {
+      const real = await realpath(probe)
+      if (!withinAnyRoot(rootReals, real)) {
+        throw new Error(`路径越界（符号链接），禁止访问工作目录之外: ${abs}`)
+      }
+      return tail.length ? resolve(real, ...tail.reverse()) : real
+    } catch (err: any) {
+      if (err?.message?.includes('路径越界')) throw err
+      const parent = dirname(probe)
+      if (parent === probe) break
+      tail.push(probe.slice(parent.length).replace(/^[\\/]+/, ''))
+      probe = parent
+    }
+  }
+  return resolve(abs)
+}
+
+// ---------------------------------------------------------------------------
+// Read
+// ---------------------------------------------------------------------------
+
+export const ReadTool: Tool<{ path: string; offset?: number; limit?: number }> = {
+  name: 'Read',
+  description: '读取文本文件内容，返回带行号的文本。可选 offset/limit 读取片段。',
+  category: 'read',
+  isReadOnly: true,
+  inputSchema: z.object({
+    path: z.string().describe('相对或绝对路径'),
+    offset: z.number().int().nonnegative().optional(),
+    limit: z.number().int().positive().optional(),
+  }),
+  displayName: i => `Read ${i.path}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    const raw = await readFile(abs, 'utf-8')
+    const lines = raw.split('\n')
+    const start = input.offset ?? 0
+    const end = input.limit ? start + input.limit : lines.length
+    const slice = lines.slice(start, end)
+    const numbered = slice
+      .map((line, i) => `${String(start + i + 1).padStart(5, ' ')}\t${line}`)
+      .join('\n')
+    return { content: numbered, isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// Write
+// ---------------------------------------------------------------------------
+
+export const WriteTool: Tool<{ path: string; content: string }> = {
+  name: 'Write',
+  description: '将内容完整写入文件（覆盖）。父目录不存在时自动创建。',
+  category: 'write',
+  isReadOnly: false,
+  inputSchema: z.object({
+    path: z.string(),
+    content: z.string(),
+  }),
+  displayName: i => `Write ${i.path}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    await mkdir(dirname(abs), { recursive: true })
+    await writeFile(abs, input.content, 'utf-8')
+    return { content: `已写入 ${input.path}（${input.content.length} 字符）`, isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// Edit —— 精确字符串替换
+// ---------------------------------------------------------------------------
+
+export const EditTool: Tool<{ path: string; oldString: string; newString: string; replaceAll?: boolean }> = {
+  name: 'Edit',
+  description: '在文件中把 oldString 替换为 newString。要求 oldString 在文件中唯一（除非 replaceAll）。',
+  category: 'write',
+  isReadOnly: false,
+  inputSchema: z.object({
+    path: z.string(),
+    oldString: z.string(),
+    newString: z.string(),
+    replaceAll: z.boolean().optional(),
+  }),
+  displayName: i => `Edit ${i.path}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    const raw = await readFile(abs, 'utf-8')
+    const count = raw.split(input.oldString).length - 1
+    if (count === 0) {
+      return { content: `未找到待替换内容: ${JSON.stringify(input.oldString.slice(0, 60))}`, isError: true }
+    }
+    if (count > 1 && !input.replaceAll) {
+      return { content: `oldString 出现了 ${count} 次，不唯一。请提供更长的上下文或设置 replaceAll。`, isError: true }
+    }
+    // 不用 String.replace(old, new)：避免 newString 中的 $& / $$ / $1 被当作特殊替换符
+    let next: string
+    if (input.replaceAll) {
+      next = raw.split(input.oldString).join(input.newString)
+    } else {
+      const idx = raw.indexOf(input.oldString)
+      next = raw.slice(0, idx) + input.newString + raw.slice(idx + input.oldString.length)
+    }
+    await writeFile(abs, next, 'utf-8')
+    return { content: `已修改 ${input.path}（替换 ${input.replaceAll ? count : 1} 处）`, isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// Glob
+// ---------------------------------------------------------------------------
+
+export const GlobTool: Tool<{ pattern: string }> = {
+  name: 'Glob',
+  description: '按 glob 模式匹配文件路径，返回匹配列表。例如 "**/*.ts"。',
+  category: 'read',
+  isReadOnly: true,
+  inputSchema: z.object({ pattern: z.string() }),
+  displayName: i => `Glob ${i.pattern}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    if (isAbsolute(input.pattern) || /(^|[\\/])\.\.([\\/]|$)/.test(input.pattern)) {
+      throw new Error(`路径越界，Glob pattern 不可超出工作目录: ${input.pattern}`)
+    }
+    const matches: string[] = []
+    const g = new Glob(input.pattern)
+    for await (const p of g.scan({ cwd: ctx.cwd })) {
+      matches.push(p)
+      if (matches.length >= 1000) break
+    }
+    return { content: matches.length ? matches.join('\n') : '（无匹配）', isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// Grep —— 基于 ripgrep（bun 自带 grep 能力有限，这里用系统 rg，回退到简单扫描）
+// ---------------------------------------------------------------------------
+
+export const GrepTool: Tool<{ pattern: string; path?: string }> = {
+  name: 'Grep',
+  description: '在文件内容中搜索正则匹配的行，返回 file:line:text。',
+  category: 'read',
+  isReadOnly: true,
+  inputSchema: z.object({
+    pattern: z.string(),
+    path: z.string().optional(),
+  }),
+  displayName: i => `Grep ${i.pattern}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const target = await assertInsideReal(ctx.cwd, input.path ? toAbs(ctx.cwd, input.path) : ctx.cwd, ctx.allowedRoots)
+    try {
+      // 优先用系统 rg
+      const proc = Bun.spawn(['rg', '--line-number', '--no-heading', '-e', input.pattern, target], {
+        cwd: ctx.cwd,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const out = await new Response(proc.stdout).text()
+      const code = await proc.exited
+      if (code === 1) return { content: '（无匹配）', isError: false }
+      if (code !== 0) {
+        const err = await new Response(proc.stderr).text()
+        return { content: `rg 失败: ${err}`, isError: true }
+      }
+      return { content: out.trim() || '（无匹配）', isError: false }
+    } catch {
+      return { content: 'grep 不可用（未找到 rg）', isError: true }
+    }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// Bash —— shell 命令（独占执行，写类）
+// ---------------------------------------------------------------------------
+
+/**
+ * 尽力检测「命令位置」的 cd 是否切出 cwd。
+ *
+ * 只检查每段命令（以 ; && || | 换行 分割）的**开头**是否是 cd，避免误判：
+ *   - `git commit -m "fix cd .."`  → cd 在引号里，不是命令，放行
+ *   - `rg "cd \.\." src`           → 同上，放行
+ * 能拦：`cd ..`、`cd /etc`、`cd ~`、`cd ../x && rm -rf .` 等。
+ *
+ * 说明：这只是防误操作的提示性拦截，**不构成安全边界**——`cat ../x`、`git -C ..` 等
+ * 仍可越界读写。真正的路径约束依赖平台级沙箱；请用 Read/Write 的路径校验。
+ */
+export function detectCwdEscape(command: string, cwd: string): string | null {
+  // 粗切命令段（不处理引号内的分隔符——但 cd 只在段首才认，引号内 cd 不会在段首）
+  const segments = command.split(/&&|\|\||[;|\n]/)
+  for (const seg of segments) {
+    const trimmed = seg.trim()
+    // 段首必须是 cd 命令（允许前置 cd 后接参数）
+    const m = trimmed.match(/^cd\s+("([^"]+)"|'([^']+)'|(\S+))/i)
+    if (!m) continue
+    const target = (m[2] ?? m[3] ?? m[4] ?? '').trim()
+    if (!target) continue
+    if (target === '-' || target === '~' || /^~[\\/]/.test(target)) return `cd ${target}`
+    const abs = isAbsolute(target) ? target : resolve(cwd, target)
+    const rel = relative(cwd, abs)
+    if (rel.startsWith('..') || isAbsolute(rel)) return `cd 到工作目录之外：${target}`
+  }
+  return null
+}
+
+export const BashTool: Tool<{ command: string; timeout?: number }> = {
+  name: 'Bash',
+  description:
+    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。注意：Bash 仅拦截 cd 越界的常见误操作，不构成安全沙箱——读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
+  category: 'shell',
+  isReadOnly: false,
+  inputSchema: z.object({
+    command: z.string(),
+    timeout: z.number().int().positive().optional(),
+  }),
+  displayName: i => `Bash: ${i.command.slice(0, 80)}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    // 简化沙箱：拒绝明显的越界指令（cd 到工作目录之外、切到根/家目录）。
+    // 注意：这是"尽力而为"的静态检查，无法完全约束任意 shell，真正的强隔离需 OS 级沙箱。
+    const escape = detectCwdEscape(input.command, ctx.cwd)
+    if (escape) {
+      return {
+        content: `已拒绝：命令试图离开工作目录（${escape}）。Bash 仅允许在 ${ctx.cwd} 内操作。`,
+        isError: true,
+      }
+    }
+    // 平台感知：Windows 用原生 PowerShell（避免误用 WSL/git-bash 导致路径变 /mnt/...、环境变 Linux）；
+    // 非 Windows 用 bash。这样 agent 看到的就是真实的 Windows 工作目录。
+    const isWin = process.platform === 'win32'
+    const argv = isWin
+      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', input.command]
+      : ['bash', '-lc', input.command]
+    const proc = Bun.spawn(argv, {
+      cwd: ctx.cwd,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const timeoutMs = input.timeout ?? 120_000
+    const timer = setTimeout(() => {
+      try {
+        proc.kill()
+      } catch {
+        /* ignore */
+      }
+    }, timeoutMs)
+
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    clearTimeout(timer)
+
+    // 截断超大输出（一条 git log 可能几 MB，会撑爆上下文）：保留头尾
+    const MAX_OUT = 30_000
+    const HEAD = 20_000
+    const truncate = (s: string): string => {
+      if (s.length <= MAX_OUT) return s
+      const omitted = s.length - MAX_OUT
+      return `${s.slice(0, HEAD)}\n\n... [输出过长，已省略 ${omitted} 字符] ...\n\n${s.slice(-(MAX_OUT - HEAD))}`
+    }
+    const combined = truncate([truncate(stdout), truncate(stderr)].filter(Boolean).join('\n--- stderr ---\n'))
+    return {
+      content: `exit ${code}\n${combined}`.trim(),
+      isError: code !== 0,
+    }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// TodoWrite —— 结构化待办清单（写入 .mutark-todos.json）
+// ---------------------------------------------------------------------------
+
+/** 单个待办项 */
+export interface TodoItem {
+  id: string
+  content: string
+  status: 'pending' | 'in_progress' | 'completed'
+  priority: 'high' | 'medium' | 'low'
+}
+
+const TODO_FILE = '.mutark-todos.json'
+
+/** 读取 todo 文件（文件不存在时返回空列表） */
+async function readTodos(cwd: string): Promise<TodoItem[]> {
+  const abs = resolve(cwd, TODO_FILE)
+  try {
+    const raw = await readFile(abs, 'utf-8')
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+async function writeTodos(cwd: string, todos: TodoItem[]): Promise<void> {
+  await writeFile(resolve(cwd, TODO_FILE), JSON.stringify(todos, null, 2) + '\n', 'utf-8')
+}
+
+type TodoInput = { todos: TodoItem[] }
+
+export const TodoWriteTool: Tool<TodoInput> = {
+  name: 'TodoWrite',
+  description:
+    '写入结构化待办清单（覆盖式，每次传入完整列表）。用于跟踪任务进度，避免 agent 遗忘未完成的子任务。待办写在工作目录的 .mutark-todos.json 中，可被其他工具（如 Read）读取。',
+  category: 'write',
+  isReadOnly: false,
+  inputSchema: z.object({
+    todos: z.array(
+      z.object({
+        id: z.string(),
+        content: z.string(),
+        status: z.enum(['pending', 'in_progress', 'completed']),
+        priority: z.enum(['high', 'medium', 'low']),
+      }),
+    ),
+  }),
+  displayName: i => `TodoWrite (${i.todos.length} 项)`,
+  async execute(input, ctx): Promise<ToolResult> {
+    await writeTodos(ctx.cwd, input.todos)
+    // 推给 UI 活动面板（最佳努力，失败不影响工具结果）
+    try {
+      ctx.emitTodo?.(input.todos)
+    } catch {
+      /* ignore */
+    }
+    const counts = { pending: 0, in_progress: 0, completed: 0 }
+    for (const t of input.todos) counts[t.status]++
+    const summary = `待办已更新（${input.todos.length} 项）：待处理 ${counts.pending}，进行中 ${counts.in_progress}，已完成 ${counts.completed}`
+    return { content: summary, isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// WebFetch —— 获取网页正文（转为 Markdown/纯文本）
+// ---------------------------------------------------------------------------
+
+/** 粗略地把 HTML 转为可读纯文本（去标签、折叠空白、截断） */
+function htmlToText(html: string): string {
+  // 去掉 script/style/head 块及其内容
+  let text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+  // 块级元素换行
+  text = text.replace(/<\/?(p|div|h[1-6]|li|tr|br|hr)[^>]*>/gi, '\n')
+  // 去掉其余标签
+  text = text.replace(/<[^>]+>/g, '')
+  // 解码基础 HTML 实体
+  text = text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  // 折叠多余空白行与尾行空格
+  text = text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+  return text
+}
+
+type WebFetchInput = { url: string; maxChars?: number }
+
+export const WebFetchTool: Tool<WebFetchInput> = {
+  name: 'WebFetch',
+  description:
+    '获取指定 URL 的网页内容，将 HTML 转换为可读纯文本后返回。适合获取文档、API 参考、代码示例等。maxChars 默认 20000，最大 100000。',
+  category: 'read',
+  isReadOnly: true,
+  inputSchema: z.object({
+    url: z.string().url(),
+    maxChars: z.number().int().positive().max(100_000).optional(),
+  }),
+  displayName: i => `WebFetch ${i.url}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const maxChars = Math.min(input.maxChars ?? 20_000, 100_000)
+    let resp: Response
+    try {
+      resp = await fetch(input.url, {
+        signal: ctx.signal,
+        headers: { 'User-Agent': 'Mutark/1.0 (+https://github.com/mutark/mutark)' },
+        redirect: 'follow',
+      })
+    } catch (err: any) {
+      return { content: `请求失败: ${err?.message ?? err}`, isError: true }
+    }
+    if (!resp.ok) {
+      return { content: `HTTP ${resp.status} ${resp.statusText}`, isError: true }
+    }
+    const contentType = resp.headers.get('content-type') ?? ''
+    let body: string
+    if (contentType.includes('text/html')) {
+      const html = await resp.text()
+      body = htmlToText(html)
+    } else {
+      body = await resp.text()
+    }
+    if (body.length > maxChars) {
+      body = body.slice(0, maxChars) + `\n\n... [内容过长，已截断 ${body.length - maxChars} 字符]`
+    }
+    return { content: `URL: ${input.url}\n\n${body}`, isError: false }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// WebSearch —— 调用 DuckDuckGo Instant Answer API 进行网页搜索
+// ---------------------------------------------------------------------------
+
+/** DDG HTML 搜索结果条目 */
+interface DdgResult {
+  title: string
+  url: string
+  snippet: string
+}
+
+/** 从 DuckDuckGo HTML 搜索页面解析前 N 条结果 */
+function parseDdgHtml(html: string, maxResults: number): DdgResult[] {
+  const results: DdgResult[] = []
+  // 匹配 <a class="result__a" href="...">标题</a> 与其后的 snippet
+  const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
+  const snippetRe = /<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi
+  const links: { url: string; title: string }[] = []
+  let m: RegExpExecArray | null
+  while ((m = linkRe.exec(html)) !== null) {
+    const url = m[1] ?? ''
+    const rawTitle = m[2] ?? ''
+    const title = rawTitle.replace(/<[^>]+>/g, '').trim()
+    if (url && title) links.push({ url, title })
+    if (links.length >= maxResults * 2) break
+  }
+  const snippets: string[] = []
+  while ((m = snippetRe.exec(html)) !== null) {
+    const raw = m[1] ?? ''
+    snippets.push(raw.replace(/<[^>]+>/g, '').trim())
+  }
+  for (let i = 0; i < Math.min(links.length, maxResults); i++) {
+    const link = links[i]
+    if (!link) continue
+    results.push({ title: link.title, url: link.url, snippet: snippets[i] ?? '' })
+  }
+  return results
+}
+
+type WebSearchInput = { query: string; maxResults?: number }
+
+export const WebSearchTool: Tool<WebSearchInput> = {
+  name: 'WebSearch',
+  description:
+    '使用 DuckDuckGo 搜索网络，返回前 N 条结果（标题、URL、摘要）。适合查询最新信息、版本号、错误解决方案等。',
+  category: 'read',
+  isReadOnly: true,
+  inputSchema: z.object({
+    query: z.string().min(1),
+    maxResults: z.number().int().positive().max(20).optional(),
+  }),
+  displayName: i => `WebSearch: ${i.query}`,
+  async execute(input, ctx): Promise<ToolResult> {
+    const n = Math.min(input.maxResults ?? 5, 20)
+    // DuckDuckGo HTML 搜索端点（无需 API key）
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(input.query)}`
+    let resp: Response
+    try {
+      resp = await fetch(url, {
+        signal: ctx.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; Mutark/1.0)',
+          Accept: 'text/html',
+        },
+        redirect: 'follow',
+      })
+    } catch (err: any) {
+      return { content: `搜索请求失败: ${err?.message ?? err}`, isError: true }
+    }
+    if (!resp.ok) {
+      return { content: `搜索失败: HTTP ${resp.status}`, isError: true }
+    }
+    const html = await resp.text()
+    const results = parseDdgHtml(html, n)
+    if (results.length === 0) {
+      return { content: `未找到与「${input.query}」相关的结果。`, isError: false }
+    }
+    const lines = results.map(
+      (r, i) => `${i + 1}. **${r.title}**\n   ${r.url}\n   ${r.snippet || '（无摘要）'}`,
+    )
+    return {
+      content: `搜索「${input.query}」共返回 ${results.length} 条结果：\n\n${lines.join('\n\n')}`,
+      isError: false,
+    }
+  },
+}
+
+// ---------------------------------------------------------------------------
+// 导出工厂：返回全部内置工具
+// ---------------------------------------------------------------------------
+
+export function getBuiltinTools(): Tool<any>[] {
+  return [ReadTool, WriteTool, EditTool, GlobTool, GrepTool, BashTool, TodoWriteTool, WebFetchTool, WebSearchTool] as Tool<any>[]
+}

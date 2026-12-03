@@ -1,0 +1,69 @@
+{
+  "name": "mutark",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Mutark - 自研桌面端 AI Agent 应用",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "runtime": "bun run src/runtime/server/index.ts",
+    "build:icon": "bun run scripts/build-icon.ts",
+    "build:electron": "bun run scripts/build-electron.ts",
+    "build:desktop": "cd desktop && bun run build",
+    "build:runtime": "bun run scripts/build-runtime.ts",
+    "build": "bun run build:icon && bun run build:electron && bun run build:desktop",
+    "start": "bun run build && electron .",
+    "dev:desktop": "cd desktop && bun run dev",
+    "typecheck": "tsc --noEmit && cd desktop && ./node_modules/.bin/tsc --noEmit",
+    "test": "bun test",
+    "dist:win": "bun run build && bun run build:runtime && electron-builder --win --config"
+  },
+  "build": {
+    "appId": "com.mutark.app",
+    "productName": "Mutark",
+    "copyright": "Copyright © 2026 Mutark",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "desktop/dist/**/*",
+      "electron/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist-runtime",
+        "to": ".",
+        "filter": ["mutark-runtime.exe"]
+      }
+    ],
+    "win": {
+      "target": ["nsis"],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mutark",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    }
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.128.0",
+    "@types/bun": "latest",
+    "@types/node": "^24.0.0",
+    "electron": "42.7.0",
+    "electron-builder": "^26.0.0",
+    "sharp": "^0.35.5",
+    "typescript": "^5.7.0",
+    "zod": "^4.1.12"
+  }
+}

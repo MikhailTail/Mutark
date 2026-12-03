@@ -1,0 +1,846 @@
+/**
+ * SessionManager —— 会话生命周期 + 事件广播
+ *
+ * 负责：
+ *   - 创建/加载会话（SessionRunner + EventLog + SQLite 记录）
+ *   - 把每个会话的事件广播给所有订阅该 session 的 WS 客户端
+ *   - 处理重连：客户端带 lastSeq，从 EventLog 回放增量
+ *
+ * 单进程模型：所有会话在同一 Server 进程内，agent loop 以 async 方式运行。
+ * （P1 阶段如需隔离可把每个 SessionRunner 迁到 worker_threads，接口不变。）
+ */
+
+import { join, delimiter as pathDelimiter } from 'node:path'
+import { homedir } from 'node:os'
+import { rm } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import type { MutarkEvent, Seq } from '../shared/events.js'
+import { EventLog } from '../persist/jsonl.js'
+import { IndexDb } from '../persist/sqlite.js'
+import { encryptSecret, decryptSecret } from '../persist/secret.js'
+import { SessionRunner, type SessionRunnerOptions } from '../loop/SessionRunner.js'
+import { createModelClient, type ProviderConfig } from '../proxy/provider.js'
+import {
+  resolveContextWindow,
+  modelKey,
+  presetContextWindow,
+  rememberMeasuredWindow,
+  loadMeasuredWindows,
+  snapshotMeasuredWindows,
+} from '../proxy/contextWindow.js'
+import { getPreset } from '../proxy/presets.js'
+import { fetchModels, discoverContextWindow } from '../proxy/probe.js'
+import type { ChatMessage } from '../proxy/types.js'
+import { getBuiltinTools } from '../tools/builtin.js'
+import { AgentOrchestrator } from '../orchestrator/AgentOrchestrator.js'
+import { createOrchestratorTools } from '../orchestrator/orchestratorTools.js'
+import { AskUserQuestionTool } from '../tools/askUser.js'
+import { ExitPlanModeTool } from '../tools/planMode.js'
+import { SwarmManager } from '../swarm/SwarmManager.js'
+import { swarmEnabled } from '../swarm/flags.js'
+
+type Subscriber = (event: MutarkEvent) => void
+
+/**
+ * 解析额外允许的工具访问根目录：provider.allowedRoots 与环境变量 MUTARK_ALLOWED_ROOTS
+ * （按系统路径分隔符分隔）合并去重。默认返回空数组 → 工具只能访问 cwd。
+ */
+function resolveAllowedRoots(provider: ProviderConfig): string[] {
+  const out: string[] = []
+  const push = (p?: string | null) => {
+    const v = (p ?? '').trim()
+    if (v && !out.includes(v)) out.push(v)
+  }
+  for (const r of provider.allowedRoots ?? []) push(r)
+  const env = process.env.MUTARK_ALLOWED_ROOTS
+  if (env) for (const r of env.split(pathDelimiter)) push(r)
+  return out
+}
+
+export interface CreateSessionParams {
+  sessionId?: string
+  cwd: string
+  provider: ProviderConfig
+  systemPrompt?: string
+  model?: string
+  /** 执行权限模式（照搬 cc-haha） */
+  permissionMode?: import('../permissions/mode.js').PermissionMode
+  /** 测试/扩展：覆盖默认 modelClient 创建 */
+  modelClientFactory?: (p: ProviderConfig) => import('../proxy/types.js').ModelClient
+  /** 内部：从历史会话恢复。此时 provider 里的 contextWindow 若是自动快照则不应视为用户覆盖 */
+  restoring?: boolean
+}
+
+export class SessionManager {
+  private sessions = new Map<string, SessionRunner>()
+  private orchestrators = new Map<string, AgentOrchestrator>()
+  private swarms = new Map<string, SwarmManager>()
+  private eventLogs = new Map<string, EventLog>()
+  private subscribers = new Map<string, Set<Subscriber>>()
+  private sessionCwd = new Map<string, string>()
+  private baseDir: string
+  private db: IndexDb
+  private closed = false
+
+  constructor(baseDir = join(homedir(), '.mutark')) {
+    this.baseDir = baseDir
+    this.db = new IndexDb(join(baseDir, 'index.sqlite'))
+    // 恢复上次探测到的上下文窗口（例如 1M）。否则应用重启后会退回默认 200k。
+    try {
+      const file = join(baseDir, 'context-windows.json')
+      if (existsSync(file)) loadMeasuredWindows(JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>)
+    } catch {
+      /* 缓存损坏时忽略，后续探测会覆盖 */
+    }
+  }
+
+  /** 持久化探测到的上下文窗口缓存 */
+  private persistMeasuredWindows(): void {
+    try {
+      mkdirSync(this.baseDir, { recursive: true })
+      writeFileSync(
+        join(this.baseDir, 'context-windows.json'),
+        JSON.stringify(snapshotMeasuredWindows(), null, 2) + '\n',
+        'utf-8',
+      )
+    } catch {
+      /* 写失败不影响运行 */
+    }
+  }
+
+  async createSession(params: CreateSessionParams): Promise<string> {
+    const sessionId = params.sessionId ?? crypto.randomUUID()
+    const sessionDir = join(this.baseDir, 'sessions', sessionId)
+    const eventLog = new EventLog(sessionDir, sessionId)
+    await eventLog.init()
+    this.eventLogs.set(sessionId, eventLog)
+
+    const modelClient = params.modelClientFactory
+      ? params.modelClientFactory(params.provider)
+      : createModelClient(params.provider)
+
+    // 解析上下文窗口：用户显式设置 > measured（已持久化）> known > preset > 默认。
+    // 恢复历史会话时，旧 providerJson 里的 contextWindow 可能只是上次自动探测的快照，
+    // 只有带 contextWindowExplicit 标记时才当作真正的用户覆盖。
+    const model = params.model ?? params.provider.defaultModel
+    const explicitWindow =
+      params.provider.contextWindowExplicit === true ||
+      (!params.restoring &&
+        typeof params.provider.contextWindow === 'number' &&
+        params.provider.contextWindow > 0)
+        ? params.provider.contextWindow
+        : undefined
+    // 旧数据没有 contextWindowExplicit 标记：恢复时把 contextWindow 当“上次探测值”使用，
+    // 避免曾经显示 1M 的会话重开后立刻退回默认 200k；随后仍会重新探测校正。
+    const legacyHint = explicitWindow
+      ? undefined
+      : typeof params.provider.contextWindowHint === 'number' && params.provider.contextWindowHint > 0
+        ? params.provider.contextWindowHint
+        : params.restoring &&
+            typeof params.provider.contextWindow === 'number' &&
+            params.provider.contextWindow > 0
+          ? params.provider.contextWindow
+          : undefined
+    const resolved = resolveContextWindow(
+      model,
+      undefined,
+      modelKey(params.provider.apiFormat, params.provider.baseURL, model),
+      presetContextWindow(getPreset(params.provider.providerId), model),
+      legacyHint,
+    )
+    const contextWindow = explicitWindow ?? resolved.value
+    const contextSource = explicitWindow ? 'api' : resolved.source
+    if (explicitWindow && explicitWindow > resolved.value) {
+      const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`)
+      throw new Error(`上下文长度 ${fmt(explicitWindow)} 超过模型 ${model} 的上限 ${fmt(resolved.value)}`)
+    }
+
+    // 摘要器：用当前模型把早期对话压成一段 markdown 摘要
+    const summarize = makeSummarizer(modelClient, model)
+
+    // 会话级 abort 控制器（供编排器与主 loop 共享中断信号）
+    const sessionAbort = new AbortController()
+
+    // runner 在编排器之后创建；子 agent 的权限审批要复用 runner 的同一套机制，
+    // 因此用可变持有者延迟解引用（编排器真正执行工具时 runner 已就绪）。
+    let runnerRef: SessionRunner | null = null
+
+    // 编排器事件 → 落盘 + 同步 lastSeq + 广播
+    const emitAndTrack = (event: MutarkEvent) => {
+      try {
+        this.db.updateSessionSeq(sessionId, event.seq)
+      } catch {
+        /* 会话记录可能尚未插入或已删除 */
+      }
+      this.broadcast(sessionId, event)
+    }
+
+    const emitOrch = async (type: MutarkEvent['type'], payload: unknown): Promise<void> => {
+      const event = await eventLog.append(type, payload)
+      emitAndTrack(event)
+    }
+
+    const orchestrator = new AgentOrchestrator({
+      sessionId,
+      cwd: params.cwd,
+      allowedRoots: resolveAllowedRoots(params.provider),
+      modelClient,
+      tools: getBuiltinTools(),
+      systemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+      model: params.model ?? params.provider.defaultModel,
+      maxTokens: 8192,
+      emitAgentSpawned: p => {
+        void emitOrch('agent_spawned', p)
+        this.db.upsertAgent({
+          agentId: p.agentId,
+          sessionId,
+          name: p.name,
+          role: p.role ?? null,
+          parentAgentId: p.parentAgentId ?? null,
+          teamName: p.teamName ?? null,
+          worktree: p.worktree ?? null,
+          planId: p.planId ?? null,
+          status: 'running',
+          color: p.color ?? null,
+          agentType: p.agentType,
+          updatedAt: Date.now(),
+        })
+      },
+      emitAgentStatus: (agentId, status, detail) => void emitOrch('agent_status', { agentId, status, detail }),
+      emitAgentMessage: p => void emitOrch('agent_message', p),
+      emitMailbox: m =>
+        void emitOrch('mailbox_event', {
+          messageId: m.id,
+          from: m.from,
+          to: m.to,
+          type: m.type,
+          summary: m.summary,
+        }),
+      // 子 agent 的权限审批复用主会话 runner 的同一套机制（同一 UI、同一事件日志、同一超时）
+      requestPermission: req =>
+        runnerRef ? runnerRef.requestPermission(req) : Promise.resolve({ allowed: false, denyMessage: '会话尚未就绪' }),
+      askUser: req =>
+        runnerRef
+          ? runnerRef.requestAskUserFromAgent(req)
+          : Promise.resolve({ answers: [{ question: req.questions[0]?.question ?? '', answer: '（会话尚未就绪）' }] }),
+      permissionMode: params.permissionMode,
+      contextWindow,
+      summarize,
+      // 团队计划变更 → 事件 + sqlite（team_plans 表）
+      emitPlanChanged: p => {
+        void emitOrch('plan_changed', {
+          planId: p.planId,
+          teamName: p.teamName,
+          revision: p.revision,
+          state: p.state,
+          members: p.members,
+          tasks: p.tasks,
+        })
+        this.db.upsertPlan(p.planId, sessionId, p.teamName, p.revision, p.state, JSON.stringify(p))
+      },
+      signal: sessionAbort.signal,
+    })
+
+    // 任务板变更 → 事件 + SQLite
+    orchestrator.taskboard.subscribe(t => {
+      void emitOrch('task_updated', {
+        taskId: t.taskId,
+        subject: t.subject,
+        status: t.status,
+        ownerId: t.ownerId,
+        blockedBy: t.blockedBy,
+        assignee: t.ownerId,
+      })
+      this.db.upsertTask({
+        taskId: t.taskId,
+        sessionId,
+        subject: t.subject,
+        description: t.description ?? null,
+        status: t.status,
+        ownerId: t.ownerId ?? null,
+        blockedBy: JSON.stringify(t.blockedBy),
+        updatedAt: t.updatedAt,
+      })
+    })
+
+    // 主 agent 工具池 = 内置工具 + 编排工具
+    const tools = [...getBuiltinTools(), AskUserQuestionTool, ExitPlanModeTool, ...createOrchestratorTools(orchestrator)]
+
+    const opts: SessionRunnerOptions = {
+      sessionId,
+      cwd: params.cwd,
+      modelClient,
+      tools,
+      toolSpec: {},
+      systemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+      model: params.model ?? params.provider.defaultModel,
+      maxTokens: 8192,
+      permissionMode: params.permissionMode,
+      allowedRoots: resolveAllowedRoots(params.provider),
+      summarize,
+      contextWindow,
+      contextSource,
+      eventLog,
+      onEvent: event => emitAndTrack(event),
+      // 瞬态流式增量：只广播，不落盘（seq 用 0，前端只按 type 处理）
+      onTransient: (type, payload) =>
+        this.broadcast(sessionId, {
+          v: 1,
+          sessionId,
+          seq: 0,
+          ts: Date.now(),
+          type,
+          payload,
+        } as MutarkEvent),
+      externalSignal: sessionAbort.signal,
+    }
+
+    const runner = new SessionRunner(opts)
+    runnerRef = runner
+    await runner.restore()
+    // 恢复历史会话时，用刚解析出的上下文窗口覆盖回放里最后一条旧 context_usage（否则重开会显示 200k）
+    if (params.restoring) await runner.refreshContextUsage()
+    this.sessions.set(sessionId, runner)
+    this.orchestrators.set(sessionId, orchestrator)
+    this.sessionCwd.set(sessionId, params.cwd)
+
+    // Swarm（对齐 Antigravity native swarm）：会话级互斥的第二种多 Agent 模式。
+    // 未启用 flag 时不创建，legacy 行为完全不变。
+    if (swarmEnabled()) {
+      try {
+        const swarm = await SwarmManager.load({
+          sessionId,
+          sessionDir,
+          cwd: params.cwd,
+          modelClient,
+          // 完整 legacy 工具集：退出 swarm 时原样恢复；进入 swarm 时由 SwarmManager 过滤掉编排工具
+          coordinatorBaseTools: tools,
+          memberBaseTools: getBuiltinTools(),
+          baseSystemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+          model,
+          maxTokens: 8192,
+          contextWindow,
+          permissionMode: params.permissionMode,
+          summarize,
+          requestPermission: req =>
+            runnerRef
+              ? runnerRef.requestPermission(req)
+              : Promise.resolve({ allowed: false, denyMessage: '会话尚未就绪' }),
+          runner,
+          signal: sessionAbort.signal,
+          emit: (type, payload) => {
+            void emitOrch(type, payload)
+          },
+          listModels: async () => {
+            try {
+              const res = await fetchModels({
+                apiFormat: params.provider.apiFormat,
+                baseURL: params.provider.baseURL,
+                apiKey: params.provider.apiKey,
+                model,
+              })
+              return res.ok ? res.models : []
+            } catch {
+              return []
+            }
+          },
+          monitorIntervalMs: process.env.MUTARK_SWARM_MONITOR_MS
+            ? Number(process.env.MUTARK_SWARM_MONITOR_MS)
+            : undefined,
+        })
+        this.swarms.set(sessionId, swarm)
+      } catch (err) {
+        console.error('[mutark] swarm 初始化失败:', err)
+      }
+    }
+
+    const now = Date.now()
+    const existing = this.db.getSession(sessionId)
+    this.db.upsertSession({
+      id: sessionId,
+      cwd: params.cwd,
+      title: existing?.title ?? '',
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      lastSeq: eventLog.currentSeq,
+    })
+    // 记录恢复所需的元信息（不覆盖已有标题）
+    this.db.updateSessionMeta(sessionId, {
+      model: params.model ?? params.provider.defaultModel,
+      permissionMode: params.permissionMode ?? 'default',
+      providerJson: JSON.stringify({
+        providerId: params.provider.providerId,
+        apiFormat: params.provider.apiFormat,
+        // apiKey 落盘加密（避免数据库/备份被拷走后明文泄漏）
+        apiKey: encryptSecret(params.provider.apiKey, this.baseDir),
+        baseURL: params.provider.baseURL,
+        defaultModel: params.provider.defaultModel,
+        contextWindow,
+        ...(explicitWindow ? { contextWindowExplicit: true } : {}),
+        ...(legacyHint ? { contextWindowHint: legacyHint } : {}),
+      }),
+    })
+
+    // 自动探测模型真实上下文窗口（不阻塞会话创建）：
+    //   1) 问 provider 的 /models 拿 context_length
+    //   2) 拿不到再发最小探测请求，从错误信息解析
+    // 只有用户显式指定 contextWindow 时才跳过；其余情况每次恢复都重新探测。
+    if (!explicitWindow) {
+      void this.probeContextWindow(sessionId, params.provider, model, contextWindow)
+    }
+
+    return sessionId
+  }
+
+  /** 异步探测模型真实窗口；拿到且与当前不同则热更新 */
+  private async probeContextWindow(
+    sessionId: string,
+    provider: ProviderConfig,
+    model: string,
+    current: number,
+  ): Promise<void> {
+    const cfg = { apiFormat: provider.apiFormat, baseURL: provider.baseURL, apiKey: provider.apiKey, model }
+    const key = modelKey(provider.apiFormat, provider.baseURL, model)
+    let found: number | undefined
+    try {
+      // 1) /models 元数据
+      const r = await fetchModels(cfg)
+      if (r.ok && r.contextWindows && r.contextWindows[model] && r.contextWindows[model]! > 0) {
+        found = r.contextWindows[model]
+      }
+      // 2) 降级：探测请求
+      if (!found) {
+        const d = await discoverContextWindow(cfg)
+        if (d && d > 0) found = d
+      }
+    } catch {
+      return // 探测失败保持当前值
+    }
+    if (!found || !Number.isFinite(found) || found <= 0) return
+    rememberMeasuredWindow(key, found)
+    // 持久化探测缓存 + 会话 hint：重启/重新打开会话后仍能立即拿到 1M，而不是退回默认 200k
+    this.persistMeasuredWindows()
+    this.persistContextHint(sessionId, found)
+    if (found !== current) {
+      // 热更新（runner.setContextLimit 会顺带 emit context_usage 让 UI 刷新）
+      this.applyContextLimit(sessionId, found)
+    }
+  }
+
+  /** 把探测值写回该会话的 providerJson 作为 hint（不算用户显式设置） */
+  private persistContextHint(sessionId: string, window: number): void {
+    const row = this.db.getSession(sessionId)
+    if (!row?.providerJson) return
+    try {
+      const p = JSON.parse(row.providerJson) as Record<string, unknown>
+      p.contextWindowHint = window
+      p.contextWindow = window
+      this.db.updateSessionMeta(sessionId, { providerJson: JSON.stringify(p) })
+    } catch {
+      /* 忽略损坏的 providerJson */
+    }
+  }
+
+  /**
+   * 恢复历史会话：若进程内已存在则直接复用；否则按 sqlite 里保存的
+   * provider/model/permissionMode 重建 runner（jsonl 事件会自动回放）。
+   */
+  async restoreSession(sessionId: string): Promise<boolean> {
+    if (this.sessions.has(sessionId)) return true
+    const row = this.db.getSession(sessionId)
+    if (!row) return false
+    let provider: ProviderConfig
+    try {
+      const p = row.providerJson ? JSON.parse(row.providerJson) : null
+      if (!p) return false
+      // apiKey 可能是密文（脱敏存储）；解密后重建 provider
+      if (typeof p.apiKey === 'string') p.apiKey = decryptSecret(p.apiKey, this.baseDir)
+      provider = p as ProviderConfig
+    } catch {
+      return false
+    }
+    await this.createSession({
+      sessionId,
+      cwd: row.cwd,
+      provider,
+      model: row.model || provider.defaultModel,
+      permissionMode: (row.permissionMode as any) || 'default',
+      restoring: true,
+    })
+    // 清理崩溃/重启前遗留的僵尸挂起状态（待审计划、未决权限/提问/计划弹窗、滞留 running 成员）
+    await this.cleanupStalePendingState(sessionId)
+    return true
+  }
+
+  /** 把某会话重启前遗留的挂起请求与待审计划关闭，避免回放出现永远无法交互的僵尸卡片 */
+  private async cleanupStalePendingState(sessionId: string): Promise<void> {
+    const log = this.eventLogs.get(sessionId) ?? new EventLog(join(this.baseDir, 'sessions', sessionId), sessionId)
+    if (!this.eventLogs.has(sessionId)) await log.init()
+
+    const appendAndBroadcast = async (type: MutarkEvent['type'], payload: unknown) => {
+      const event = await log.append(type, payload)
+      try {
+        this.db.updateSessionSeq(sessionId, event.seq)
+      } catch {
+        /* ignore */
+      }
+      this.broadcast(sessionId, event)
+    }
+
+    // 1) 待审团队计划 → cancelled
+    const plans = this.db.listPlans(sessionId).filter(p => p.state === 'review_pending')
+    for (const p of plans) {
+      this.db.upsertPlan(p.planId, sessionId, p.teamName, p.revision + 1, 'cancelled', p.record)
+      await appendAndBroadcast('plan_changed', {
+        planId: p.planId,
+        teamName: p.teamName,
+        revision: p.revision + 1,
+        state: 'cancelled',
+        feedback: '会话重启，待审计划已作废',
+      })
+    }
+
+    // 2) 未决的 permission / ask_user / plan_approval 请求 & 滞留 running 的子 agent
+    const events = await log.readAll()
+    const openPerms = new Set<string>()
+    const openAsks = new Set<string>()
+    const openPlanApprovals = new Set<string>()
+    const runningAgents = new Set<string>()
+    for (const e of events) {
+      const p = e.payload as any
+      if (e.type === 'permission_request' && p?.requestId) openPerms.add(p.requestId)
+      else if (e.type === 'permission_resolved' && p?.requestId) openPerms.delete(p.requestId)
+      else if (e.type === 'ask_user_request' && p?.requestId) openAsks.add(p.requestId)
+      else if (e.type === 'ask_user_resolved' && p?.requestId) openAsks.delete(p.requestId)
+      else if (e.type === 'plan_approval_request' && p?.requestId) openPlanApprovals.add(p.requestId)
+      else if (e.type === 'plan_approval_resolved' && p?.requestId) openPlanApprovals.delete(p.requestId)
+      else if (e.type === 'agent_spawned' && p?.agentId) runningAgents.add(p.agentId)
+      else if (e.type === 'agent_status' && p?.agentId) {
+        if (p.status === 'running') runningAgents.add(p.agentId)
+        else runningAgents.delete(p.agentId)
+      }
+    }
+    for (const requestId of openPerms) {
+      await appendAndBroadcast('permission_resolved', { requestId, allowed: false })
+    }
+    for (const requestId of openAsks) {
+      await appendAndBroadcast('ask_user_resolved', { requestId })
+    }
+    for (const requestId of openPlanApprovals) {
+      await appendAndBroadcast('plan_approval_resolved', { requestId, approved: false })
+    }
+    for (const agentId of runningAgents) {
+      await appendAndBroadcast('agent_status', { agentId, status: 'killed', detail: '会话重启，已终止' })
+    }
+  }
+
+  /** 只热更新 runner/orch 的窗口（不落盘） */
+  private applyContextLimit(sessionId: string, contextWindow: number): boolean {
+    const runner = this.sessions.get(sessionId)
+    const orch = this.orchestrators.get(sessionId)
+    if (!runner && !orch) return false
+    runner?.setContextLimit(contextWindow)
+    orch?.setContextLimit(contextWindow)
+    this.swarms.get(sessionId)?.setContextLimit(contextWindow)
+    return true
+  }
+
+  /**
+   * 运行时调整上下文窗口（用户手动设置；持久化到 providerJson）。
+   * contextWindow <= 0 表示恢复自动：清除用户覆盖并按 measured/known/默认重新解析、重新探测。
+   */
+  setContextLimit(sessionId: string, contextWindow: number): boolean {
+    const row = this.db.getSession(sessionId)
+    let provider: ProviderConfig | null = null
+    try {
+      provider = row?.providerJson ? (JSON.parse(row.providerJson) as ProviderConfig) : null
+    } catch {
+      provider = null
+    }
+    const model = row?.model || provider?.defaultModel || ''
+
+    let nextWindow = contextWindow
+    if (!(contextWindow > 0)) {
+      if (!provider || !model) return false
+      const resolved = resolveContextWindow(
+        model,
+        undefined,
+        modelKey(provider.apiFormat, provider.baseURL, model),
+        presetContextWindow(getPreset(provider.providerId), model),
+      )
+      nextWindow = resolved.value
+    }
+    if (!this.applyContextLimit(sessionId, nextWindow)) return false
+
+    if (provider) {
+      try {
+        provider.contextWindow = nextWindow
+        if (contextWindow > 0) provider.contextWindowExplicit = true
+        else delete provider.contextWindowExplicit
+        this.db.updateSessionMeta(sessionId, { providerJson: JSON.stringify(provider) })
+      } catch {
+        /* 忽略损坏的 providerJson */
+      }
+      // 恢复自动时重新探测真实窗口
+      if (!(contextWindow > 0)) {
+        try {
+          const decrypted: ProviderConfig = {
+            ...provider,
+            apiKey: provider.apiKey ? decryptSecret(provider.apiKey, this.baseDir) : '',
+          }
+          void this.probeContextWindow(sessionId, decrypted, model, nextWindow)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return true
+  }
+
+  getRunner(sessionId: string): SessionRunner | undefined {
+    return this.sessions.get(sessionId)
+  }
+
+  /** 会话的工作目录（文件树/预览用） */
+  getSessionCwd(sessionId: string): string | undefined {
+    return this.sessionCwd.get(sessionId)
+  }
+
+  /** 导出会话为 Markdown（从 jsonl 事件拼 user/assistant 文本） */
+  async exportSessionMarkdown(sessionId: string): Promise<string> {
+    const row = this.db.getSession(sessionId)
+    const events = await this.replaySince(sessionId, 0)
+    const lines: string[] = []
+    if (row?.title) lines.push(`# ${row.title}`, '')
+    for (const e of events) {
+      const p = e.payload as any
+      if (e.type === 'user_message') {
+        // 用户提问也要导出（否则导出内容缺少"我说了什么"）
+        if (typeof p.text === 'string' && p.text.trim()) lines.push(`**用户：** ${p.text.trim()}`, '')
+      } else if (e.type === 'assistant_message') {
+        const text = (p.message?.content ?? [])
+          .filter((b: any) => b.type === 'text')
+          .map((b: any) => b.text)
+          .join('')
+        if (text.trim()) lines.push(text.trim(), '')
+      }
+    }
+    return lines.join('\n') || '（空会话）'
+  }
+
+  /** 删除会话：先中断/释放运行中的回合，再清内存、删索引与 jsonl 目录 */
+  async deleteSession(sessionId: string): Promise<void> {
+    // 先中断运行中的主回合并等待其收敛（否则它会继续往已删目录写），再释放 swarm/子 agent
+    await this.sessions.get(sessionId)?.shutdown().catch(() => {})
+    await this.swarms.get(sessionId)?.dispose().catch(() => {})
+    await this.orchestrators.get(sessionId)?.dispose().catch(() => {})
+    // 关闭并移除运行中的会话
+    this.sessions.delete(sessionId)
+    this.orchestrators.delete(sessionId)
+    this.swarms.delete(sessionId)
+    this.eventLogs.delete(sessionId)
+    this.subscribers.delete(sessionId)
+    this.sessionCwd.delete(sessionId)
+    this.db.deleteSession(sessionId)
+    const dir = join(this.baseDir, 'sessions', sessionId)
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  /** 会话的编排器（用于向子 agent 发消息） */
+  getOrchestrator(sessionId: string): AgentOrchestrator | undefined {
+    return this.orchestrators.get(sessionId)
+  }
+
+  /** 会话的 Swarm 管理器（未启用/未创建时为 undefined） */
+  getSwarm(sessionId: string): SwarmManager | undefined {
+    return this.swarms.get(sessionId)
+  }
+
+  /** 用户消息入口：swarm 模式下允许排队（busy 不丢），legacy 保持互斥抛错 */
+  async submitUserMessage(sessionId: string, text: string, attachments?: import('../shared/events.js').UserAttachment[]): Promise<void> {
+    const runner = this.sessions.get(sessionId)
+    if (!runner) throw new Error('会话不存在')
+    const swarm = this.swarms.get(sessionId)
+    if (swarm?.active) {
+      runner.enqueueInput(text, attachments ? { attachments } : undefined)
+      return
+    }
+    await runner.sendUserMessage(text, attachments)
+  }
+
+  /** 停止 swarm：全员 park、停 timer、不删板（可再唤醒） */
+  async stopSwarm(sessionId: string): Promise<void> {
+    await this.swarms.get(sessionId)?.stopAll('用户停止 swarm')
+  }
+
+  /** 退出 swarm 模式：全员 park、停表并恢复 legacy 工具（板/花名册保留） */
+  async exitSwarm(sessionId: string): Promise<void> {
+    const swarm = this.swarms.get(sessionId)
+    if (!swarm) return
+    await swarm.stopAll('已退出 swarm')
+    swarm.setSuspended(true)
+    swarm.deactivateCoordinatorTools()
+    // 保留 SwarmManager 实例：已恢复的历史 swarm 会话仍可读取板与花名册
+  }
+
+  /** UI 管理员操作（默认不暴露给用户；kill/model） */
+  async swarmMemberAction(
+    sessionId: string,
+    action: 'kill' | 'model',
+    name: string,
+    model?: string,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const swarm = this.swarms.get(sessionId)
+    if (!swarm) return { ok: false, reason: 'Swarm 未启用' }
+    const caller = { name: 'coordinator', role: 'coordinator' as const }
+    if (action === 'kill') return swarm.kill(name, caller)
+    if (!model) return { ok: false, reason: '缺少 model' }
+    return swarm.setModel(name, model, caller)
+  }
+
+  /** 运行时切换某会话的权限模式（主对话 + 子 agent + swarm 成员） */
+  setPermissionMode(sessionId: string, mode: import('../permissions/mode.js').PermissionMode): boolean {
+    const runner = this.sessions.get(sessionId)
+    const orch = this.orchestrators.get(sessionId)
+    if (!runner && !orch) return false
+    runner?.setPermissionMode(mode)
+    orch?.setPermissionMode(mode)
+    this.swarms.get(sessionId)?.setPermissionMode(mode)
+    return true
+  }
+
+  /** 运行时热切换某会话的模型（主对话 + 子 agent + swarm 协调者） */
+  setModel(sessionId: string, model: string): boolean {
+    const runner = this.sessions.get(sessionId)
+    const orch = this.orchestrators.get(sessionId)
+    if (!runner && !orch) return false
+    runner?.setModel(model)
+    orch?.setModel(model)
+    const swarm = this.swarms.get(sessionId)
+    if (swarm?.active) swarm.setCoordinatorModel(model)
+    // 持久化，避免下次恢复历史会话时又回到旧模型导致 400
+    try {
+      this.db.updateSessionMeta(sessionId, { model })
+    } catch {
+      /* 会话记录可能尚未写入 */
+    }
+    return true
+  }
+
+  subscribe(sessionId: string, fn: Subscriber): () => void {
+    let set = this.subscribers.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.subscribers.set(sessionId, set)
+    }
+    set.add(fn)
+    return () => set!.delete(fn)
+  }
+
+  broadcast(sessionId: string, event: MutarkEvent): void {
+    const set = this.subscribers.get(sessionId)
+    if (!set) return
+    for (const fn of set) fn(event)
+  }
+
+  /** 重连回放：从 EventLog 取 seq > lastSeq 的事件 */
+  async replaySince(sessionId: string, lastSeq: Seq): Promise<MutarkEvent[]> {
+    const existing = this.eventLogs.get(sessionId)
+    if (existing) return existing.readSince(lastSeq)
+    const sessionDir = join(this.baseDir, 'sessions', sessionId)
+    const log = new EventLog(sessionDir, sessionId)
+    return log.readSince(lastSeq)
+  }
+
+  getIndexDb(): IndexDb {
+    return this.db
+  }
+
+  /** 侧栏可见的历史会话：只显示发过消息（有标题）的会话，隐藏空会话 */
+  listVisibleSessions(): import('../persist/sqlite.js').SessionRow[] {
+    return this.db.listSessions().filter(s => !!s.title)
+  }
+
+  /** 关闭数据库连接（测试/退出时调用；不等待后台回合收敛） */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    for (const orch of this.orchestrators.values()) void orch.dispose()
+    for (const swarm of this.swarms.values()) void swarm.dispose()
+    this.db.close()
+  }
+
+  /** 优雅关闭：等待主回合并中止在途 swarm/编排器后再关库（测试/重启迁移用） */
+  async shutdown(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    await Promise.allSettled([...this.sessions.values()].map(r => r.shutdown()))
+    await Promise.allSettled([
+      ...[...this.swarms.values()].map(s => s.dispose()),
+      ...[...this.orchestrators.values()].map(o => o.dispose()),
+    ])
+    this.db.close()
+  }
+}
+
+/** 把消息数组拍成纯文本（供摘要器读取） */
+function messagesToText(msgs: ChatMessage[]): string {
+  const parts: string[] = []
+  for (const m of msgs) {
+    for (const b of m.content) {
+      if (b.type === 'text') parts.push(`[${m.role}] ${b.text}`)
+      else if (b.type === 'thinking') parts.push(`[${m.role}:thinking] ${b.thinking}`)
+      else if (b.type === 'tool_use') parts.push(`[tool ${b.name}] ${JSON.stringify(b.input).slice(0, 500)}`)
+      else if (b.type === 'tool_result') parts.push(`[tool_result] ${b.content.slice(0, 800)}`)
+      else if (b.type === 'image') parts.push('[user:image]（用户上传的图片）')
+    }
+  }
+  return parts.join('\n')
+}
+
+/**
+ * 构造摘要函数：用当前模型把早期对话压成一段 markdown 摘要。
+ * 不发工具、限制输出长度；失败则抛错（调用方 compactHistory 会捕获并不压缩）。
+ */
+function makeSummarizer(
+  modelClient: import('../proxy/types.js').ModelClient,
+  model: string,
+): (msgs: ChatMessage[]) => Promise<string> {
+  const system = [
+    '你是对话摘要器。请把下面这段早期对话压缩成简明扼要的 markdown 摘要。',
+    '必须保留：用户的目标与偏好、已完成的改动（文件/命令）、关键决策、尚未完成的事项、重要上下文。',
+    '不要编造，不要包含寒暄。只输出摘要正文。',
+  ].join('\n')
+  return async (msgs: ChatMessage[]) => {
+    const text = messagesToText(msgs).slice(0, 200_000)
+    let out = ''
+    // 20 秒超时：摘要请求卡住时中止，避免压缩阶段长时间挂起
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 20_000)
+    try {
+      for await (const ev of modelClient.stream({
+        model,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        tools: [],
+        maxTokens: 2048,
+        signal: ac.signal,
+      })) {
+        if (ev.type === 'text_delta') out += ev.delta
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+    return out.trim()
+  }
+}
+
+export function defaultSystemPrompt(): string {
+  return [
+    '你是 Mutark 的编程助手，运行在用户本机的桌面应用中。',
+    '你可以读写文件、执行命令来完成软件工程任务。',
+    '修改文件前会由系统向用户请求批准。',
+    '需要澄清需求时用 AskUserQuestion 向用户提问（选项+自定义）。',
+    '在计划模式（permission mode = plan）下：你只能只读探索，先充分调研并写出完整的实施计划，然后调用 ExitPlanMode 把计划提交给用户审批；用户批准后才可开始实施，被拒绝则按用户反馈修订计划后再次提交。',
+  ].join('\n')
+}

@@ -1,0 +1,248 @@
+/**
+ * OpenAI 兼容模型客户端 —— 把 OpenAI Chat Completions 的 SSE 流转换成
+ * Mutark 统一的 ModelStreamEvent 流原语。
+ *
+ * 适用：OpenAI 官方、DeepSeek、Kimi、GLM、本地 Ollama/vLLM 等任何兼容
+ * POST /chat/completions（stream:true）的端点。
+ *
+ * 内部 IR 是 Anthropic Messages 形状，这里负责双向转换：
+ *   - 请求：system + ChatMessage[] → OpenAI messages（含 tool_calls / tool 角色）
+ *   - 响应：SSE delta/tool_calls/usage → ModelStreamEvent
+ */
+
+import type { ChatMessage, ContentBlock, ModelClient, ModelRequest, ModelStreamEvent } from './types.js'
+import { resolveChatEndpoint } from './urlUtils.js'
+
+export interface OpenAiCompatClientOptions {
+  apiKey: string
+  baseURL?: string
+}
+
+interface OpenAiToolCallDelta {
+  index: number
+  id?: string
+  function?: { name?: string; arguments?: string }
+}
+
+interface OpenAiStreamChunk {
+  choices?: Array<{
+    delta?: {
+      role?: string
+      content?: string | null
+      reasoning_content?: string | null
+      reasoning?: string | null
+      tool_calls?: OpenAiToolCallDelta[]
+    }
+    finish_reason?: string | null
+  }>
+  usage?: { prompt_tokens?: number; completion_tokens?: number }
+}
+
+/** IR 消息 → OpenAI messages（导出供单测） */
+export function _toOpenAiMessages(req: ModelRequest): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = []
+  if (req.system) out.push({ role: 'system', content: req.system })
+
+  for (const m of req.messages) out.push(..._convertMessage(m))
+  return out
+}
+
+export function _convertMessage(m: ChatMessage): Array<Record<string, unknown>> {
+  if (m.role === 'assistant') {
+    const text = m.content.filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text').map(b => b.text).join('')
+    const toolCalls = m.content
+      .filter((b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use')
+      .map(b => ({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }))
+    const msg: Record<string, unknown> = { role: 'assistant', content: text || null }
+    if (toolCalls.length) msg.tool_calls = toolCalls
+    return [msg]
+  }
+
+  // user：text 块合并成 content；tool_result 块转成独立的 role:tool 消息；
+  // image 块转成 image_url（data URL），没有图片时保持纯字符串以兼容旧端点。
+  // document（PDF）没有 OpenAI 等价形态，降级成一行文本提示，避免整条消息被丢弃。
+  const texts: string[] = []
+  const images: Array<Record<string, unknown>> = []
+  const toolMsgs: Array<Record<string, unknown>> = []
+  for (const b of m.content) {
+    if (b.type === 'text') texts.push(b.text)
+    else if (b.type === 'image') {
+      images.push({
+        type: 'image_url',
+        image_url: { url: `data:${b.source.media_type};base64,${b.source.data}` },
+      })
+    } else if (b.type === 'document') {
+      texts.push(`[已上传文档${b.title ? `：${b.title}` : ''}，该端点不支持直接解析 PDF，请按需读取其内容]`)
+    } else if (b.type === 'tool_result') {
+      toolMsgs.push({ role: 'tool', tool_call_id: b.tool_use_id, content: b.content })
+    }
+  }
+  const result: Array<Record<string, unknown>> = []
+  if (texts.length || images.length) {
+    const content: unknown[] = []
+    if (texts.length) content.push({ type: 'text', text: texts.join('\n') })
+    content.push(...images)
+    result.push({ role: 'user', content: images.length ? content : texts.join('\n') })
+  }
+  result.push(...toolMsgs)
+  return result.length ? result : [{ role: 'user', content: '' }]
+}
+
+export class OpenAiCompatModelClient implements ModelClient {
+  constructor(private opts: OpenAiCompatClientOptions) {}
+
+  async *stream(req: ModelRequest): AsyncGenerator<ModelStreamEvent, void, void> {
+    const messageId = `msg_${crypto.randomUUID()}`
+    yield { type: 'message_start', id: messageId }
+
+    const body = {
+      model: req.model,
+      stream: true,
+      stream_options: { include_usage: true },
+      messages: _toOpenAiMessages(req),
+      ...(req.temperature != null ? { temperature: req.temperature } : {}),
+      ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
+      ...(req.tools.length
+        ? {
+            tools: req.tools.map(t => ({
+              type: 'function',
+              function: { name: t.name, description: t.description, parameters: t.inputSchema },
+            })),
+          }
+        : {}),
+    }
+
+    const res = await fetch(resolveChatEndpoint(this.opts.baseURL, 'openai-compat'), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${this.opts.apiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: req.signal,
+    })
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => '')
+      throw new Error(`OpenAI 兼容端点返回 HTTP ${res.status}: ${text.slice(0, 300)}`)
+    }
+
+    // 逐块解析 SSE（按出现顺序动态分配 blockIndex，兼容 thinking / text / tool_calls）
+    let nextBlockIndex = 0
+    let thinkingIndex: number | null = null
+    let textIndex: number | null = null
+    const toolAcc = new Map<number, { id: string; name: string; args: string; blockIndex: number; started: boolean }>()
+    let usage: { inputTokens: number; outputTokens: number } = { inputTokens: 0, outputTokens: 0 }
+
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let finished = false
+    let finishReason: string | null = null
+
+    const processLine = (line: string): ModelStreamEvent[] => {
+      const events: ModelStreamEvent[] = []
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith(':') || !trimmed.startsWith('data:')) return events
+      const data = trimmed.slice(5).trim()
+      if (data === '[DONE]') {
+        finished = true
+        return events
+      }
+      let parsed: OpenAiStreamChunk
+      try {
+        parsed = JSON.parse(data)
+      } catch {
+        return events
+      }
+
+      const choice = parsed.choices?.[0]
+      if (choice?.delta) {
+        const d = choice.delta
+        const reasoning = typeof d.reasoning_content === 'string' ? d.reasoning_content : typeof d.reasoning === 'string' ? d.reasoning : ''
+        if (reasoning.length > 0) {
+          if (thinkingIndex === null) {
+            thinkingIndex = nextBlockIndex++
+            events.push({ type: 'content_start', blockIndex: thinkingIndex, blockType: 'thinking' })
+          }
+          events.push({ type: 'thinking_delta', blockIndex: thinkingIndex, delta: reasoning })
+        }
+        if (typeof d.content === 'string' && d.content.length > 0) {
+          if (textIndex === null) {
+            textIndex = nextBlockIndex++
+            events.push({ type: 'content_start', blockIndex: textIndex, blockType: 'text' })
+          }
+          events.push({ type: 'text_delta', blockIndex: textIndex, delta: d.content })
+        }
+        if (d.tool_calls) {
+          for (const tc of d.tool_calls) {
+            const key = tc.index
+            let acc = toolAcc.get(key)
+            if (!acc) {
+              acc = {
+                id: tc.id ?? `call_${key}`,
+                name: tc.function?.name ?? '',
+                args: '',
+                blockIndex: nextBlockIndex++,
+                started: false,
+              }
+              toolAcc.set(key, acc)
+            }
+            if (tc.id) acc.id = tc.id
+            if (tc.function?.name) acc.name += tc.function.name
+            if (!acc.started && acc.name) {
+              acc.started = true
+              events.push({ type: 'tool_use_start', blockIndex: acc.blockIndex, id: acc.id, name: acc.name })
+            }
+            if (tc.function?.arguments) {
+              acc.args += tc.function.arguments
+              events.push({ type: 'tool_input_delta', blockIndex: acc.blockIndex, partialJson: tc.function.arguments })
+            }
+          }
+        }
+      }
+      if (parsed.usage) {
+        usage = {
+          inputTokens: parsed.usage.prompt_tokens ?? 0,
+          outputTokens: parsed.usage.completion_tokens ?? 0,
+        }
+      }
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason
+      }
+      return events
+    }
+
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        for (const ev of processLine(line)) yield ev
+        if (finished) break
+      }
+      if (finished) break
+    }
+    if (!finished && buffer.trim()) {
+      for (const ev of processLine(buffer)) yield ev
+    }
+
+    // 收尾：把累积的 tool_calls 一次性 complete
+    for (const acc of [...toolAcc.values()].sort((a, b) => a.blockIndex - b.blockIndex)) {
+      if (!acc.started) {
+        yield { type: 'tool_use_start', blockIndex: acc.blockIndex, id: acc.id, name: acc.name }
+      }
+      let input: Record<string, unknown> = {}
+      try {
+        input = acc.args ? JSON.parse(acc.args) : {}
+      } catch {
+        input = { __raw: acc.args }
+      }
+      yield { type: 'tool_use_complete', blockIndex: acc.blockIndex, id: acc.id, name: acc.name, input }
+    }
+
+    yield {
+      type: 'message_complete',
+      stopReason: toolAcc.size ? 'tool_use' : finishReason ?? 'end_turn',
+      usage,
+    }
+  }
+}

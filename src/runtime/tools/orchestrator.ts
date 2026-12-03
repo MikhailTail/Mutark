@@ -1,0 +1,183 @@
+/**
+ * 工具编排器 —— 决定一批工具调用如何执行
+ *
+ * 参考 cc-haha src/services/tools/toolOrchestration.ts 的思路，自研重写：
+ *   - 只读工具：并行执行（限并发，默认 8）
+ *   - 写工具：作为栅栏串行执行；遇到写工具时，先等前面的只读批次完成
+ *   - shell 工具：独占执行，前后都不能有并发
+ *
+ * 执行顺序语义：一批 tool_calls 保持模型给出的顺序，但相邻的只读调用会被
+ * 合并成并发组。写/shell 会把执行切成多个阶段。
+ *
+ * 注意：这里只负责「调度」，不负责权限。权限检查由 runtime 在调用前注入
+ * （通过 ToolContext.requestPermission）。
+ */
+
+import { normalizeToolResult, type Tool, type ToolContext, type ToolResult } from './Tool.js'
+
+export interface ToolCall {
+  toolUseId: string
+  name: string
+  input: Record<string, unknown>
+}
+
+export interface ToolCallOutcome {
+  toolUseId: string
+  name: string
+  result: ToolResult
+}
+
+export interface OrchestrateOptions {
+  /** 单批只读工具的最大并发数，默认 8 */
+  maxConcurrency?: number
+  /** 是否把 write 视为栅栏（串行）。默认 true */
+  writeSerial?: boolean
+}
+
+/** 把一批调用切成执行阶段：只读组 / 单个写 / 单个 shell */
+type Stage =
+  | { kind: 'read_batch'; calls: ToolCall[] }
+  | { kind: 'serial'; call: ToolCall }
+
+function isShell(tool: Tool): boolean {
+  return tool.category === 'shell' || !tool.isReadOnly
+}
+
+function planStages(
+  calls: ToolCall[],
+  toolMap: Map<string, Tool>,
+  writeSerial: boolean,
+): Stage[] {
+  const stages: Stage[] = []
+  let readBatch: ToolCall[] = []
+
+  const flushReads = () => {
+    if (readBatch.length > 0) {
+      stages.push({ kind: 'read_batch', calls: readBatch })
+      readBatch = []
+    }
+  }
+
+  for (const call of calls) {
+    const tool = toolMap.get(call.name)
+    if (!tool) {
+      // 未知工具：作为串行阶段，产生错误结果
+      flushReads()
+      stages.push({ kind: 'serial', call })
+      continue
+    }
+
+    if (tool.isFence) {
+      // 栅栏工具（派发 agent / 提交计划等有副作用的"只读"）必须独占串行
+      flushReads()
+      stages.push({ kind: 'serial', call })
+    } else if (tool.isReadOnly && !isShell(tool)) {
+      readBatch.push(call)
+    } else if (!writeSerial && tool.category === 'write') {
+      // 允许写并发的模式（默认关闭）
+      readBatch.push(call)
+    } else {
+      flushReads()
+      stages.push({ kind: 'serial', call })
+    }
+  }
+  flushReads()
+  return stages
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  max: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let idx = 0
+  const runners: Promise<void>[] = []
+  const n = Math.max(1, Math.min(max, items.length))
+  for (let i = 0; i < n; i++) {
+    runners.push(
+      (async () => {
+        while (true) {
+          const cur = idx++
+          if (cur >= items.length) return
+          await worker(items[cur] as T)
+        }
+      })(),
+    )
+  }
+  await Promise.all(runners)
+}
+
+/**
+ * 执行一批工具调用，返回与输入顺序一致的结果。
+ */
+export async function orchestrateTools(
+  calls: ToolCall[],
+  tools: Tool[],
+  ctx: ToolContext,
+  opts: OrchestrateOptions = {},
+): Promise<ToolCallOutcome[]> {
+  const maxConcurrency = opts.maxConcurrency ?? 8
+  const writeSerial = opts.writeSerial ?? true
+  const toolMap = new Map(tools.map(t => [t.name, t]))
+  const outcomes = new Map<string, ToolCallOutcome>()
+
+  const execOne = async (call: ToolCall): Promise<void> => {
+    const tool = toolMap.get(call.name)
+    if (!tool) {
+      outcomes.set(call.toolUseId, {
+        toolUseId: call.toolUseId,
+        name: call.name,
+        result: { content: `未知工具: ${call.name}`, isError: true },
+      })
+      return
+    }
+
+    // schema 校验
+    const parsed = tool.inputSchema.safeParse(call.input)
+    if (!parsed.success) {
+      outcomes.set(call.toolUseId, {
+        toolUseId: call.toolUseId,
+        name: call.name,
+        result: { content: `工具输入校验失败: ${parsed.error.message}`, isError: true },
+      })
+      return
+    }
+
+    try {
+      const raw = await tool.execute(parsed.data, ctx)
+      outcomes.set(call.toolUseId, {
+        toolUseId: call.toolUseId,
+        name: call.name,
+        result: normalizeToolResult(raw),
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      outcomes.set(call.toolUseId, {
+        toolUseId: call.toolUseId,
+        name: call.name,
+        result: { content: `工具执行异常: ${msg}`, isError: true },
+      })
+    }
+  }
+
+  const stages = planStages(calls, toolMap, writeSerial)
+
+  for (const stage of stages) {
+    if (stage.kind === 'read_batch') {
+      await runWithConcurrency(stage.calls, maxConcurrency, execOne)
+    } else {
+      await execOne(stage.call)
+    }
+  }
+
+  // 按输入顺序返回
+  return calls.map(c => {
+    const o = outcomes.get(c.toolUseId)
+    if (o) return o
+    return {
+      toolUseId: c.toolUseId,
+      name: c.name,
+      result: { content: '未执行', isError: true },
+    }
+  })
+}
