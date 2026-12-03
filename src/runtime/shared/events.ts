@@ -461,6 +461,7 @@ export type ClientMessage =
   | { type: 'agent_reply'; agentId: string; text: string }
   | { type: 'set_permission_mode'; mode: string }
   | { type: 'set_model'; model: string }
+  | { type: 'set_reasoning'; level: number | null }
   | { type: 'set_context_limit'; contextWindow: number }
   | { type: 'ask_user_response'; payload: AskUserResponsePayload }
   | { type: 'plan_approval_response'; payload: { requestId: RequestId; approved: boolean; feedback?: string } }

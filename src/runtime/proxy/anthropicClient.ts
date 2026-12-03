@@ -28,6 +28,14 @@ export class AnthropicModelClient implements ModelClient {
 
     yield { type: 'message_start', id: messageId }
 
+    // 推理强度 → Anthropic extended thinking（仅支持 thinking 的模型）
+    const thinking = thinkingConfig(req.model, req.reasoning, req.maxTokens)
+    let maxTokens = req.maxTokens
+    if (thinking) {
+      // budget_tokens 必须小于 max_tokens；不够则抬高输出上限
+      maxTokens = Math.max(maxTokens, thinking.budget_tokens + 4096)
+    }
+
     const stream = await this.client.messages.create(
       {
         model: req.model,
@@ -38,8 +46,10 @@ export class AnthropicModelClient implements ModelClient {
           description: t.description,
           input_schema: t.inputSchema as Anthropic.Tool.InputSchema,
         })),
-        max_tokens: req.maxTokens,
-        temperature: req.temperature,
+        max_tokens: maxTokens,
+        // thinking 开启时不能同时设 temperature，否则报错
+        ...(thinking ? {} : { temperature: req.temperature }),
+        ...(thinking ? { thinking } : {}),
         stream: true,
       },
       { signal: req.signal },
@@ -124,4 +134,27 @@ export class AnthropicModelClient implements ModelClient {
       }
     }
   }
+}
+
+/**
+ * 推理强度挡位 → Anthropic thinking 配置。
+ * 仅对支持 extended thinking 的 Claude 模型（3-7 及之后、4.x、5.x）启用；
+ * 其它模型返回 undefined（不传 thinking）。挡位 0..4 → 思考预算 token。
+ */
+const THINKING_BUDGETS = [1024, 4096, 8192, 16384, 32768]
+function thinkingConfig(
+  model: string,
+  reasoning: number | undefined,
+  maxTokens: number,
+): { type: 'enabled'; budget_tokens: number } | undefined {
+  if (reasoning == null) return undefined
+  const m = (model || '').toLowerCase()
+  // 支持 thinking 的系列：claude-3-7 / claude-4 / claude-5 / fable / mythos 等
+  const supports = /claude-(3-7|4|5)|fable|mythos|opus|sonnet|haiku/.test(m)
+  if (!supports) return undefined
+  const lvl = Math.min(4, Math.max(0, Math.round(reasoning)))
+  let budget = THINKING_BUDGETS[lvl]!
+  // budget 必须 < max_tokens；太小则压到可用范围
+  if (budget >= maxTokens) budget = Math.max(1024, maxTokens - 1024)
+  return { type: 'enabled', budget_tokens: budget }
 }

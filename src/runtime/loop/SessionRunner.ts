@@ -243,6 +243,13 @@ export class SessionRunner {
     this.model = model
   }
 
+  /** 当前推理强度挡位（0..4 / null=不启用） */
+  private reasoning: number | null = null
+  /** 运行时设置推理强度（0..4；null 关闭） */
+  setReasoning(level: number | null): void {
+    this.reasoning = level == null ? null : Math.min(4, Math.max(0, Math.round(level)))
+  }
+
   /**
    * 载入历史消息（从 jsonl 回放）
    *
@@ -425,6 +432,7 @@ export class SessionRunner {
         systemPrompt: this.opts.systemPrompt,
         model: this.model,
         maxTokens: this.opts.maxTokens,
+        reasoning: this.reasoning ?? undefined,
         getMessages: () => this.messages,
         appendMessages: m => {
           this.messages.push(...m)

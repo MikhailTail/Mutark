@@ -40,6 +40,8 @@ export interface ModelRequest {
   tools: ToolSchema[]
   maxTokens: number
   temperature?: number
+  /** 推理强度挡位 0..4（低/中/高/极高/最大）；由客户端按模型能力映射为 thinking 预算 / reasoning_effort */
+  reasoning?: number
   signal?: AbortSignal
 }
 

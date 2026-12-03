@@ -53,20 +53,24 @@ export function WelcomeScreen({
   recentSessions,
   onOpenSession,
   onNewChat,
-  modelOptions,
+  modelChoices,
   activeModel,
   onChangeModel,
   permissionMode,
   onChangePermissionMode,
+  reasoning,
+  onChangeReasoning,
 }: {
   recentSessions: SessionRow[]
   onOpenSession: (id: string) => void
   onNewChat: (payload: { text: string; attachments?: Attachment[] }) => void
-  modelOptions: string[]
+  modelChoices: Array<{ model: string; provider: string }>
   activeModel: string
   onChangeModel: (model: string) => void
   permissionMode: string
   onChangePermissionMode: (mode: string) => void
+  reasoning: number | null
+  onChangeReasoning: (level: number | null) => void
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
@@ -105,9 +109,10 @@ export function WelcomeScreen({
     })
   }
 
+  const modelOptions = modelChoices.map(c => c.model)
   const modelOpts: RichOption[] = (modelOptions.includes(activeModel) ? modelOptions : [activeModel, ...modelOptions])
     .filter(Boolean)
-    .map(m => ({ value: m, label: m, icon: <IconChip /> }))
+    .map(m => ({ value: m, label: m, description: modelChoices.find(c => c.model === m)?.provider, icon: <IconChip /> }))
 
   return (
     <div className="welcome">
@@ -196,6 +201,22 @@ export function WelcomeScreen({
                 triggerIcon={<IconChip />}
                 triggerLabel={activeModel}
                 title="选择模型"
+              />
+              <RichSelect
+                direction="down"
+                value={reasoning == null ? 'off' : String(reasoning)}
+                options={[
+                  { value: 'off', label: '默认' },
+                  { value: '0', label: '低' },
+                  { value: '1', label: '中' },
+                  { value: '2', label: '高' },
+                  { value: '3', label: '极高' },
+                  { value: '4', label: '最大' },
+                ]}
+                onChange={v => onChangeReasoning(v === 'off' ? null : Number(v))}
+                triggerIcon={<IconBolt />}
+                triggerLabel={reasoning == null ? '推理' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '推理'}
+                title="推理强度（仅对支持思考/推理的模型生效）"
               />
             </div>
             <button className="welcome-send" onClick={submit} disabled={!text.trim() && files.length === 0} title="开始新对话">

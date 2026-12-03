@@ -233,6 +233,9 @@ const server = Bun.serve<WsData>({
         case 'set_model':
           manager.setModel(ws.data.sessionId, msg.model)
           break
+        case 'set_reasoning':
+          manager.setReasoning(ws.data.sessionId, msg.level)
+          break
         case 'set_context_limit':
           manager.setContextLimit(ws.data.sessionId, msg.contextWindow)
           break

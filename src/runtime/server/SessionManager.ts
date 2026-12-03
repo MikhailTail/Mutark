@@ -737,6 +737,14 @@ export class SessionManager {
     return true
   }
 
+  /** 运行时设置推理强度（0..4，null 关闭；仅主会话） */
+  setReasoning(sessionId: string, level: number | null): boolean {
+    const runner = this.sessions.get(sessionId)
+    if (!runner) return false
+    runner.setReasoning(level)
+    return true
+  }
+
   subscribe(sessionId: string, fn: Subscriber): () => void {
     let set = this.subscribers.get(sessionId)
     if (!set) {

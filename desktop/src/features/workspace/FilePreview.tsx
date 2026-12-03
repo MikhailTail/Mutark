@@ -2,6 +2,92 @@
 import { useEffect, useState } from 'react'
 import { fetchFile, type FileContent } from '../../api/client'
 import { MarkdownContent } from '../chat/MarkdownContent'
+import { IconFolderOpen } from '../../components/icons'
+import hljs from 'highlight.js/lib/common'
+
+/** HTML 转义（纯文本行渲染用） */
+function escapeLine(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 扩展名 → highlight.js 语言名 */
+const EXT_LANG: Record<string, string> = {
+  ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
+  json: 'json', md: 'markdown', markdown: 'markdown', css: 'css', scss: 'scss', html: 'xml', htm: 'xml', xml: 'xml',
+  py: 'python', go: 'go', rs: 'rust', java: 'java', c: 'c', cpp: 'cpp', h: 'c', rb: 'ruby', php: 'php',
+  sh: 'bash', bash: 'bash', yml: 'yaml', yaml: 'yaml', toml: 'ini', sql: 'sql', kt: 'kotlin', swift: 'swift',
+}
+
+/**
+ * 把 hljs 整段高亮 HTML 按 \n 拆成行，并在每行内补全/重开未闭合的 span，
+ * 保证逐行渲染时颜色不断裂。
+ */
+function splitHighlightedLines(html: string): string[] {
+  const lines = html.split('\n')
+  const out: string[] = []
+  // 当前打开的 span 标签栈（原样，用于行首重开）
+  let open: string[] = []
+  for (const raw of lines) {
+    // 行首重开上��未闭合的 span
+    let line = open.join('')
+    const tagRe = /<(\/?)span([^>]*)>/g
+    let m: RegExpExecArray | null
+    // 扫描本行新增标签，维护 open 栈
+    while ((m = tagRe.exec(raw)) !== null) {
+      if (m[1] === '/') open.pop()
+      else open.push(m[0])
+    }
+    // 拼接本行内容
+    line += raw
+    // 行尾补闭合
+    for (let k = open.length - 1; k >= 0; k--) line += '</span>'
+    out.push(line)
+  }
+  return out
+}
+
+/** 把 rootDir + 相对 path 拼成完整路径段（用于面包屑） */
+function fullPathSegments(rootDir: string, relPath: string): string[] {
+  const norm = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '')
+  const root = norm(rootDir || '')
+  const rel = norm(relPath || '').replace(/^\/+/, '')
+  const joined = root ? `${root}/${rel}` : rel
+  return joined.split('/').filter(Boolean)
+}
+
+/** 预览头：完整路径面包屑 + 大小 + 打开所在文件夹 */
+function PreviewHead({ rootDir, path, size }: { rootDir?: string; path: string; size: number }) {
+  const segs = fullPathSegments(rootDir ?? '', path)
+  const dirPath = (() => {
+    const norm = (rootDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
+    const rel = path.replace(/\\/g, '/')
+    const full = norm ? `${norm}/${rel}` : rel
+    return full.replace(/\/[^/]*$/, '')
+  })()
+  const openFolder = () => {
+    const host = (window as any).mutarkHost
+    if (host?.openDir) void host.openDir(dirPath)
+    else void navigator.clipboard?.writeText(dirPath)
+  }
+  return (
+    <div className="preview-code-head">
+      <div className="preview-path-crumbs" title={segs.join(' › ')}>
+        {segs.map((s, i) => (
+          <span key={i} className={i === segs.length - 1 ? 'crumb-last' : 'crumb'}>
+            {s}
+            {i < segs.length - 1 && <span className="crumb-sep">›</span>}
+          </span>
+        ))}
+      </div>
+      <div className="preview-head-right">
+        <span className="preview-size">{formatBytes(size)}</span>
+        <button className="preview-open-folder" onClick={openFolder} title="打开所在文件夹">
+          <IconFolderOpen size={15} />
+        </button>
+      </div>
+    </div>
+  )
+}
 
 const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx'])
 const HTML_EXTS = new Set(['.html', '.htm'])
@@ -50,11 +136,14 @@ export function FilePreview({
   baseUrl,
   sessionId,
   path,
+  rootDir,
   onOpenFile,
 }: {
   baseUrl: string
   sessionId: string
   path: string
+  /** 会话工作目录（用于显示完整路径） */
+  rootDir?: string
   onOpenFile?: (path: string) => void
 }) {
   const [file, setFile] = useState<FileContent | null>(null)
@@ -87,10 +176,7 @@ export function FilePreview({
     if (HTML_EXTS.has(file.ext.toLowerCase())) {
       return (
         <div className="preview-html-wrap">
-          <div className="preview-code-head">
-            <span>{file.name}</span>
-            <span className="preview-size">{formatBytes(file.size)}</span>
-          </div>
+          <PreviewHead rootDir={rootDir} path={path} size={file.size} />
           <iframe
             className="preview-html-frame"
             title={file.name}
@@ -104,10 +190,7 @@ export function FilePreview({
     if (MARKDOWN_EXTS.has(file.ext.toLowerCase())) {
       return (
         <div className="preview-markdown-wrap">
-          <div className="preview-code-head">
-            <span>{file.name}</span>
-            <span className="preview-size">{formatBytes(file.size)}</span>
-          </div>
+          <PreviewHead rootDir={rootDir} path={path} size={file.size} />
           <div className="preview-markdown">
             <MarkdownContent
               content={file.text}
@@ -120,18 +203,30 @@ export function FilePreview({
         </div>
       )
     }
-    const lines = file.text.split('\n')
+    const rawLines = file.text.split('\n')
+    const ext = file.ext.replace(/^\./, '').toLowerCase()
+    const lang = EXT_LANG[ext]
+    // 语法高亮：支持的语言用 hljs 高亮并按行拆分；否则按纯文本行
+    let lines: string[]
+    if (lang && hljs.getLanguage(lang)) {
+      try {
+        const html = hljs.highlight(file.text, { language: lang, ignoreIllegals: true }).value
+        lines = splitHighlightedLines(html)
+      } catch {
+        lines = rawLines.map(l => escapeLine(l))
+      }
+    } else {
+      lines = rawLines.map(l => escapeLine(l))
+    }
+    const highlighted = Boolean(lang && hljs.getLanguage(lang))
     return (
       <div className="preview-code-wrap">
-        <div className="preview-code-head">
-          <span>{file.name}</span>
-          <span className="preview-size">{formatBytes(file.size)}</span>
-        </div>
+        <PreviewHead rootDir={rootDir} path={path} size={file.size} />
         <div className="preview-code">
           {lines.map((line, i) => (
             <div key={i} className="preview-code-line">
               <span className="preview-ln">{i + 1}</span>
-              <span className="preview-lc">{line || ' '}</span>
+              <span className={`preview-lc ${highlighted ? 'hljs' : ''}`} dangerouslySetInnerHTML={{ __html: highlighted ? line : escapeLine(rawLines[i] ?? '') }} />
             </div>
           ))}
         </div>

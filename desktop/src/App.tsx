@@ -163,9 +163,23 @@ export function App() {
   } = useMutarkSettings(baseUrl)
 
   /** 设置 tab 是否存在于 tab 条（持久，直到点 ✕） */
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.settings.open') === '1'
+    } catch {
+      return false
+    }
+  })
   /** 当前是否正在显示设置内容（点会话 tab 时切走但保留设置 tab） */
   const [settingsActive, setSettingsActive] = useState(false)
+  // 持久化"设置 tab 是否开着"，供下次启动恢复（与 tab.order 解耦，避免 order 被清时丢失）
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.settings.open', settingsOpen ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [settingsOpen])
   /** 打开/切到设置（保留设置 tab 存在，并显示其内容） */
   const openSettings = () => {
     setSettingsOpen(true)
@@ -270,19 +284,19 @@ export function App() {
 
   // 记录"退出时是否停在欢迎页"（无任何会话 tab），供下次启动决定是否自动恢复会话。
   // 用 ref 保证首次（tabs 尚未恢复）不被误写为欢迎页。
-  const resumeInited = useRef(false)
+  // bootSettled：启动的"恢复 or 欢迎页"决策已落定、tabs 已按此重建后才允许写欢迎页状态，
+  // 避免启动初期 tabs 暂空时误把手中有会话的退出状态覆盖成"欢迎页"。
+  const [bootSettled, setBootSettled] = useState(false)
   useEffect(() => {
-    if (!resumeInited.current) {
-      // 启动阶段 tabs 可能暂时为空，等历史加载完再开始记录
-      if (!sessionsLoaded.current) return
-      resumeInited.current = true
-    }
+    if (!bootSettled) return
     try {
-      localStorage.setItem('mutark.resume.welcome', tabs.length === 0 ? '1' : '0')
+      // 只有"既无会话、也没开设置"才算真正停在欢迎页
+      const atWelcome = tabs.length === 0 && !settingsOpen
+      localStorage.setItem('mutark.resume.welcome', atWelcome ? '1' : '0')
     } catch {
       /* ignore */
     }
-  }, [tabs])
+  }, [tabs, bootSettled, settingsOpen])
 
   const teamAgents = useTeamAgents()
   const teamTasks = useTeamTasks()
@@ -359,6 +373,8 @@ export function App() {
     const sock = new SessionSocket(baseUrl, sessionId, createWsHandler(sessionId))
     sock.connect()
     socketsRef.current.set(sessionId, sock)
+    // 按该会话记忆的推理强度恢复（新会话则用全局默认）
+    sock.send({ type: 'set_reasoning', level: readReasoning(sessionId) })
     setView('chat')
     setSelectedAgent(null)
     setConnected(true)
@@ -444,16 +460,37 @@ export function App() {
   const autoConnected = useRef(false)
   useEffect(() => {
     if (autoConnected.current) return
+    // 诊断日志（排查启动恢复）；确认稳定后可移除
+    try {
+      console.error('[auto-connect]', JSON.stringify({
+        baseUrl: !!baseUrl,
+        connected,
+        tabs: tabs.length,
+        sessions: sessions.length,
+        sessionsLoaded: sessionsLoaded.current,
+        apiKeySet: !!(provider?.apiKey || providers.find(p => p.apiKey)),
+        order: localStorage.getItem('mutark.tab.order'),
+        welcome: localStorage.getItem('mutark.resume.welcome'),
+      }))
+    } catch {
+      /* ignore */
+    }
     if (!baseUrl) return
     if (connected || tabs.length > 0) return
-    const key = saved.provider?.apiKey
-    const model = saved.provider?.defaultModel
-    if (!key || !model) return // 没有完整配置则不自动连
     if (!sessionsLoaded.current) return // 等历史会话加载完再决定"恢复 or 新建"
-    // 上次退出时停在欢迎页（无会话）→ 本次也停在欢迎页，不自动恢复会话
+    // 是否值得自动恢复：有历史会话即可（不强制 apiKey，后端会话自带供应商配置）。
+    // 仅当毫无历史、也无任何供应商配置时，保留欢迎页。
+    const hasProviders = providers.length > 0 || !!saved.provider?.apiKey || !!saved.provider?.defaultModel
+    if (sessions.length === 0 && !hasProviders) {
+      setBootSettled(true) // 全新环境：留在欢迎页
+      return
+    }
+    // 上次退出时停在欢迎页（无会话）→ 本次也停在欢迎页，不自动恢复会话。
+    // 但若当前明明有历史会话（sessions>0），说明 welcome 标记已过时/误写，忽略之，优先恢复会话。
     try {
-      if (localStorage.getItem('mutark.resume.welcome') === '1') {
+      if (localStorage.getItem('mutark.resume.welcome') === '1' && sessions.length === 0) {
         autoConnected.current = true
+        setBootSettled(true)
         return
       }
     } catch {
@@ -470,19 +507,29 @@ export function App() {
     }
     const exists = new Set(sessions.map(s => s.id))
     const restoreIds = savedOrder.filter(id => exists.has(id))
-    if (restoreIds.length > 0) {
+    const hadSettings = settingsOpen || savedOrder.includes(SETTINGS_TAB)
+    if (restoreIds.length > 0 || hadSettings) {
       void (async () => {
         for (const id of restoreIds) {
           // 顺序逐个恢复（openHistorySession 会按调用顺序建 tab）
           await openHistorySession(id, true)
         }
+        // 上次开着设置页 → 一并恢复（无会话时直接展示设置）
+        if (hadSettings) {
+          setSettingsOpen(true)
+          if (restoreIds.length === 0) setSettingsActive(true)
+        }
+        setBootSettled(true)
       })()
       return
     }
     // 没有保存的顺序：恢复最近的历史会话；没有历史则新建
     const latest = [...sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
-    if (latest) void openHistorySession(latest.id)
-    else void connect()
+    void (async () => {
+      if (latest) await openHistorySession(latest.id, true)
+      else await connect()
+      setBootSettled(true)
+    })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [baseUrl, sessions])
 
@@ -513,6 +560,73 @@ export function App() {
   }
 
   /** 切换模型：更新配置并热推送到当前会话（不新建 session） */
+  /** 聚合所有供应商卡片里的模型（用于输入栏模型选择），带所属供应商名 */
+  const availableModels = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Array<{ model: string; provider: string }> = []
+    for (const p of providers) {
+      const m = p.defaultModel?.trim()
+      if (m && !seen.has(m)) {
+        seen.add(m)
+        out.push({ model: m, provider: p.name || p.providerId })
+      }
+    }
+    return out
+  }, [providers])
+
+  /** 读取某会话的推理强度挡位（0..4 / null）；无则回退全局默认 */
+  const readReasoning = (sid: string): number | null => {
+    try {
+      const raw = localStorage.getItem(`mutark.reasoning.${sid}`)
+      if (raw !== null && raw !== '') {
+        const n = Number(raw)
+        if (Number.isFinite(n)) return n
+      }
+      const def = localStorage.getItem('mutark.reasoning')
+      if (def !== null && def !== '') {
+        const n = Number(def)
+        if (Number.isFinite(n)) return n
+      }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  /** 当前会话的推理强度（随 activeId 变化） */
+  // 无 activeId（欢迎页）时显示全局默认
+  const readGlobalReasoning = (): number | null => {
+    try {
+      const def = localStorage.getItem('mutark.reasoning')
+      if (def !== null && def !== '') {
+        const n = Number(def)
+        if (Number.isFinite(n)) return n
+      }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+  const [reasoning, setReasoning] = useState<number | null>(() =>
+    activeId ? readReasoning(activeId) : readGlobalReasoning(),
+  )
+  // 切会话时重新读取该会话的挡位；欢迎页显示全局默认
+  useEffect(() => {
+    setReasoning(activeId ? readReasoning(activeId) : readGlobalReasoning())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId])
+  const changeReasoning = (level: number | null) => {
+    setReasoning(level)
+    try {
+      // 写到当前会话 + 更新全局默认（新会话继承）
+      if (activeId) localStorage.setItem(`mutark.reasoning.${activeId}`, level == null ? '' : String(level))
+      localStorage.setItem('mutark.reasoning', level == null ? '' : String(level))
+    } catch {
+      /* ignore */
+    }
+    const sock = activeId ? socketsRef.current.get(activeId) : undefined
+    sock?.send({ type: 'set_reasoning', level })
+  }
+
   const changeModel = (model: string) => {
     setProvider(prev => ({ ...prev, defaultModel: model }))
     if (activeId) useSessionStore.getState().setTabModel(activeId, model)
@@ -973,11 +1087,13 @@ export function App() {
                 }
                 void (baseUrl && provider.apiKey ? connect() : Promise.resolve(openSettings()))
               }}
-              modelOptions={modelOptions}
+              modelChoices={availableModels}
               activeModel={provider.defaultModel}
               onChangeModel={model => setProvider(prev => ({ ...prev, defaultModel: model }))}
               permissionMode={permissionMode}
               onChangePermissionMode={changePermissionMode}
+              reasoning={reasoning}
+              onChangeReasoning={changeReasoning}
             />
           ) : (
           <>
@@ -1215,17 +1331,47 @@ export function App() {
                     </button>
                   )
                 })()}
+                {/* 推理强度挡位（低/中/高/极高/最大；按模型能力生效） */}
+                {connected && (activeModel || provider.defaultModel) && (
+                  <RichSelect
+                    value={reasoning == null ? 'off' : String(reasoning)}
+                    options={[
+                      { value: 'off', label: '默认' },
+                      { value: '0', label: '低' },
+                      { value: '1', label: '中' },
+                      { value: '2', label: '高' },
+                      { value: '3', label: '极高' },
+                      { value: '4', label: '最大' },
+                    ]}
+                    onChange={v => changeReasoning(v === 'off' ? null : Number(v))}
+                    triggerIcon={<IconBolt />}
+                    triggerLabel={
+                      reasoning == null ? '推理' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '推理'
+                    }
+                    title="推理强度（仅对支持思考/推理的模型生效）"
+                  />
+                )}
                 {/* 模型胶囊（cc-haha 风格自定义下拉） */}
                 {connected && (activeModel || provider.defaultModel) && (
                   <RichSelect
                     value={activeModel}
-                    options={(modelOptions.includes(activeModel) ? modelOptions : [activeModel, ...modelOptions]).map(
-                      m => ({ value: m, label: m, icon: <IconChip /> }),
-                    )}
+                    options={(() => {
+                      // 以供应商卡片里的模型为来源；当前模型若不在其中也补一项
+                      const opts = availableModels.map(x => ({
+                        value: x.model,
+                        label: x.model,
+                        description: x.provider,
+                        icon: <IconChip />,
+                      }))
+                      if (activeModel && !opts.some(o => o.value === activeModel)) {
+                        opts.unshift({ value: activeModel, label: activeModel, description: '', icon: <IconChip /> })
+                      }
+                      return opts
+                    })()}
                     onChange={changeModel}
                     triggerIcon={<IconChip />}
                     triggerLabel={activeModel}
-                    title="切换模型（当前会话即时生效）"
+                    title="切换模型（来自模型配置的供应商）"
                   />
                 )}
                 <button
@@ -1281,6 +1427,7 @@ export function App() {
               baseUrl={baseUrl}
               sessionId={activeId}
               path={previewPath}
+              rootDir={sessions.find(s => s.id === activeId)?.cwd ?? cwd}
               onOpenFile={p => setPreviewPath(p)}
             />
           ) : activeId ? (

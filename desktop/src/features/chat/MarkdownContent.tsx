@@ -10,17 +10,33 @@
 import { useMemo } from 'react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/common'
 
 marked.setOptions({
   gfm: true,
   breaks: true,
 })
 
-// 代码块渲染成带复制按钮的容器
+/** 代码块语法高亮（highlight.js，按 lang 或自动识别），生成带 hljs 类名的高亮 HTML */
+function highlightCode(text: string, lang?: string): { html: string; lang: string } {
+  const l = (lang ?? '').toLowerCase()
+  try {
+    if (l && hljs.getLanguage(l)) {
+      return { html: hljs.highlight(text, { language: l, ignoreIllegals: true }).value, lang: l }
+    }
+    const auto = hljs.highlightAuto(text)
+    return { html: auto.value, lang: auto.language ?? 'code' }
+  } catch {
+    return { html: escapeHtml(text), lang: l || 'code' }
+  }
+}
+
+// 代码块渲染成带复制按钮的容器 + 语法高亮
 const renderer = new marked.Renderer()
 renderer.code = ({ text, lang }: { text: string; lang?: string }) => {
   const safeLang = (lang ?? '').replace(/[^\w+-]/g, '')
-  return `<div class="md-code-block" data-lang="${safeLang}"><div class="md-code-head"><span>${safeLang || 'code'}</span><button class="md-code-copy">复制</button></div><pre class="md-pre"><code class="language-${safeLang}">${escapeHtml(text)}</code></pre></div>`
+  const { html, lang: usedLang } = highlightCode(text, safeLang)
+  return `<div class="md-code-block" data-lang="${safeLang}"><div class="md-code-head"><span>${usedLang || 'code'}</span><button class="md-code-copy">复制</button></div><pre class="md-pre"><code class="hljs language-${safeLang}">${html}</code></pre></div>`
 }
 // 表格外包一层滚动容器：既能整宽自适应，又能在超宽时横向滚动（圆角在 table 上）
 const baseRenderer = new marked.Renderer()

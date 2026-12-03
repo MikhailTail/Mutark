@@ -102,6 +102,10 @@ export class OpenAiCompatModelClient implements ModelClient {
       messages: _toOpenAiMessages(req),
       ...(req.temperature != null ? { temperature: req.temperature } : {}),
       ...(req.maxTokens ? { max_tokens: req.maxTokens } : {}),
+      ...(() => {
+        const eff = effortOf(req.model, req.reasoning)
+        return eff ? { reasoning_effort: eff } : {}
+      })(),
       ...(req.tools.length
         ? {
             tools: req.tools.map(t => ({
@@ -245,4 +249,17 @@ export class OpenAiCompatModelClient implements ModelClient {
       usage,
     }
   }
+}
+
+/**
+ * 推理强度挡位 → OpenAI reasoning_effort。
+ * 仅对推理模型（o1/o3/o4/gpt-5 等）传；普通模型返回 undefined。
+ * 挡位 0..4 → minimal/low/medium/high/high。
+ */
+function effortOf(model: string, reasoning: number | undefined): 'minimal' | 'low' | 'medium' | 'high' | undefined {
+  if (reasoning == null) return undefined
+  const m = (model || '').toLowerCase()
+  if (!/^(o1|o3|o4)|gpt-5|gpt-6|reasoner|thinking/.test(m)) return undefined
+  const lvl = Math.min(4, Math.max(0, Math.round(reasoning)))
+  return (['minimal', 'low', 'medium', 'high', 'high'] as const)[lvl]
 }

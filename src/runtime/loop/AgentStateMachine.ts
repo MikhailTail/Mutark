@@ -66,6 +66,8 @@ export interface AgentLoopDeps {
   compactThreshold?: number
   /** 本回合最大迭代步数；缺省读 MUTARK_MAX_STEPS，0/未设置表示不限制 */
   maxSteps?: number
+  /** 推理强度挡位 0..4（当前模型支持时生效） */
+  reasoning?: number
 }
 
 export type AgentLoopEvent =
@@ -200,6 +202,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       messages: sanitizeToolPairs(deps.getMessages()),
       tools: toolSchemas,
       maxTokens: deps.maxTokens,
+      ...(deps.reasoning != null ? { reasoning: deps.reasoning } : {}),
       signal: deps.signal,
     }
 

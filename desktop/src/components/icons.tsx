@@ -103,6 +103,14 @@ export const IconPower = ({ size }: { size?: number }) => (
   </Svg>
 )
 
+/** 打开文件夹（预览头按钮） */
+export const IconFolderOpen = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M3 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2" />
+    <path d="M3 8v9a2 2 0 0 0 2 2h12.5a1 1 0 0 0 .95-.68L21 11H6.5a2 2 0 0 0-1.9 1.37z" />
+  </Svg>
+)
+
 /** 文件夹（收起 / 展开用 filled 与否） */
 export const IconFolder = ({ size, filled }: { size?: number; filled?: boolean }) => (
   <Svg size={size} filled={filled}>
