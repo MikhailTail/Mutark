@@ -331,7 +331,14 @@ export class SessionManager {
           emit: (type, payload) => {
             void emitOrch(type, payload)
           },
-          listModels: async () => {
+          listModels: async opts => {
+            const presets = [
+              model,
+              params.provider.defaultModel,
+              ...(getPreset(params.provider.providerId)?.suggestedModels ?? []),
+            ].filter((m): m is string => Boolean(m))
+            const uniquePresets = [...new Set(presets)]
+            if (!opts?.all) return uniquePresets
             try {
               const res = await fetchModels({
                 apiFormat: params.provider.apiFormat,
@@ -339,9 +346,12 @@ export class SessionManager {
                 apiKey: params.provider.apiKey,
                 model,
               })
-              return res.ok ? res.models : []
+              if (res.ok && res.models.length > 0) {
+                return [...new Set([...uniquePresets, ...res.models])]
+              }
+              return uniquePresets
             } catch {
-              return []
+              return uniquePresets
             }
           },
           monitorIntervalMs: process.env.MUTARK_SWARM_MONITOR_MS

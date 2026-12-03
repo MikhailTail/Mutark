@@ -183,9 +183,13 @@ export class MemberRuntime {
       })
       if (outcome.kind === 'idle' || outcome.kind === 'done') {
         // terminal 工具会覆盖 outcome（含 terminal 标记）
+      } else if (!quota && outcome.kind === 'failed' && outcome.detail && QUOTA_RE.test(outcome.detail)) {
+        quota = true
       }
     } catch (err) {
-      outcome = { kind: 'failed', detail: (err as Error).message }
+      const msg = (err as Error).message
+      if (QUOTA_RE.test(msg)) quota = true
+      outcome = { kind: 'failed', detail: msg }
     }
     return { outcome, lastText, quota }
   }

@@ -324,6 +324,7 @@ export interface SwarmWorkspaceInfo {
   mode: 'inherit' | 'share' | 'branch'
   path?: string
   branch?: string
+  baseSha?: string
 }
 
 /** 板消息（板 seq 独立于事件 seq；见 board.jsonl） */

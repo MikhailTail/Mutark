@@ -45,7 +45,7 @@ const SwarmActionSchema = z.object({
   action: z.enum(['add', 'title', 'status', 'models', 'model', 'kill', 'channel', 'plan', 'land']),
   name: z.string().optional(),
   brief: z.string().optional(),
-  tasks: z.array(z.string()).optional(),
+  tasks: z.array(z.string()).min(1).max(16).optional(),
   n: z.number().int().min(1).max(16).optional(),
   model: z.string().optional(),
   all: z.boolean().optional(),
@@ -110,11 +110,13 @@ export function createSwarmTool(manager: SwarmManager, caller: CallerIdentity): 
             return { content: formatRoster(manager.members()), isError: false }
           }
           case 'models': {
-            const models = await manager.listModels()
+            const all = input.all ?? false
+            const models = await manager.listModels(all)
+            const hint = all
+              ? '（完整模型目录；quota 失败后请用 action:model 切换）'
+              : '（默认返回预设/已配置模型，传 all:true 查看完整目录；quota 失败后请用 action:model 切换）'
             return {
-              content:
-                models.join('\n') +
-                '\n（Mutark 无法读取实时额度；quota 失败后请用 action:model 切换）',
+              content: models.join('\n') + '\n' + hint,
               isError: false,
             }
           }
@@ -329,7 +331,7 @@ export function createSwarmMemberTools(
     createReadBoardTool(manager, caller),
     createSwarmWaitTool(manager, caller),
   ]
-  if (role === 'worker' || role === 'verifier') tools.push(createSwarmTool(manager, caller))
+  if (role === 'worker') tools.push(createSwarmTool(manager, caller))
   if (role === 'narrator') tools.push(createNarratorWriteTool(manager, name))
   return tools
 }

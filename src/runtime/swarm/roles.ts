@@ -79,7 +79,7 @@ export function memberPrompt(input: {
       return (
         head +
         '\n- 你是停滞监视器：不做任何技术工作，不回答用户。\n' +
-        '- 运行时按 3 分钟 tick 唤醒你。每次用 read_board{status:true} 看状态，必要时只发一条 @ 到唯一能推动的人（@coordinator 或某个卡住的成员）。\n' +
+        '- 运行时在全队静默一段时间后唤醒你，并附带结构化停滞诊断（quotaBlocked/stopped/pendingPermissions/unlandedWorkspaces）。结合诊断与 read_board{status:true}，只发一条 @ 到唯一能推动的人（@coordinator 或某个卡住的成员）。\n' +
         '- 禁止 @all、禁止 @narrator、禁止回复别人的回复；同一停滞 10 分钟内只告警一次，3 次无响应就停止告警。\n' +
         '- 看到 coordinator 发出不带 @ 的 "[done] ..." 后停止工作，用 swarm_wait 挂起。\n' +
         '- 不要给自己派活，也不要 kill 任何人。\n'
