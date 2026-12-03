@@ -43,8 +43,48 @@ describe('SwarmWorkspaceManager（share/branch/land）', () => {
     expect(res.ok).toBe(true)
     expect(res.sha).toBeTruthy()
     expect(readFileSync(join(root, 'b.txt'), 'utf-8')).toContain('from workspace')
-    // 清理工作区
+    // 清理工作区并删除 mutark/share-parser 分支
     expect((await wm.remove(ws, true)).ok).toBe(true)
+    const branchCheck = await git(['branch', '--list', ws.branch], root)
+    expect(branchCheck.out.trim()).toBe('')
+  })
+
+  test('多 commit land 与冲突自动 abort 并返回冲突文件列表', async () => {
+    const wm = new SwarmWorkspaceManager(root)
+    const ws = await wm.create('multi', 'share')
+    expect(ws.baseSha).toBeTruthy()
+
+    writeFileSync(join(ws.path, 'm1.txt'), 'first\n')
+    await git(['add', '.'], ws.path)
+    await git(['-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '-q', '-m', 'c1'], ws.path)
+
+    writeFileSync(join(ws.path, 'm2.txt'), 'second\n')
+    await git(['add', '.'], ws.path)
+    await git(['-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '-q', '-m', 'c2'], ws.path)
+
+    const landed = await wm.land(ws)
+    expect(landed.ok).toBe(true)
+    expect(readFileSync(join(root, 'm1.txt'), 'utf-8')).toContain('first')
+    expect(readFileSync(join(root, 'm2.txt'), 'utf-8')).toContain('second')
+    await wm.remove(ws, true)
+
+    // 冲突场景：主仓和 worker 同时改 a.txt
+    const wsConflict = await wm.create('conflict', 'branch')
+    writeFileSync(join(root, 'a.txt'), 'main side\n')
+    await git(['add', 'a.txt'], root)
+    await git(['-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '-q', '-m', 'main-edit'], root)
+
+    writeFileSync(join(wsConflict.path, 'a.txt'), 'worker side\n')
+    await git(['add', '.'], wsConflict.path)
+    await git(['-c', 'user.name=T', '-c', 'user.email=t@e', 'commit', '-q', '-m', 'worker-edit'], wsConflict.path)
+
+    const conflictRes = await wm.land(wsConflict)
+    expect(conflictRes.ok).toBe(false)
+    expect(conflictRes.conflicts).toContain('a.txt')
+    // cherry-pick 已自动 abort，主工作区保持干净
+    const status = await git(['status', '--porcelain', '--untracked-files=no'], root)
+    expect(status.out.trim()).toBe('')
+    await wm.remove(wsConflict, true)
   })
 
   test('branch：独立 clone 创建，未提交改动时 remove 需要 force', async () => {

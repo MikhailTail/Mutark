@@ -27,6 +27,10 @@ export function swarmMembersFile(sessionDir: string): string {
   return join(swarmDir(sessionDir), 'members.json')
 }
 
+export function swarmMemberMessagesFile(sessionDir: string, name: string): string {
+  return join(swarmDir(sessionDir), 'members', `${name}.messages.json`)
+}
+
 export function swarmPlanFile(sessionDir: string): string {
   return join(swarmDir(sessionDir), 'plan.json')
 }

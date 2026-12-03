@@ -101,4 +101,24 @@ describe('SwarmBoard', () => {
     const timeout = await board.waitForPost(999, () => true, 50)
     expect(timeout).toBeNull()
   })
+
+  test('增量索引：lastPostSeq/lastPostTime/hasPostSince/queryTail/readTailMatching', async () => {
+    const board = await SwarmBoard.open(file)
+    await board.post({ agent: 'alice', text: 'p1', time: 100 })
+    await board.post({ agent: 'bob', text: 'p2', time: 200, kind: 'brief' })
+    await board.post({ agent: 'alice', text: 'p3', time: 300 })
+
+    expect(board.lastPostSeq('alice')).toBe(3)
+    expect(board.lastPostTime('alice')).toBe(300)
+    expect(board.lastPostSeq('nobody')).toBeNull()
+    expect(board.hasPostSince('alice', 2)).toBe(true)
+    expect(board.hasPostSince('bob', 2)).toBe(false)
+
+    const page = board.queryTail({ since: 1, before: 3, limit: 10 })
+    expect(page.total).toBe(1)
+    expect(page.items.map(r => r.seq)).toEqual([2])
+
+    const nonBrief = board.readTailMatching(5, r => r.kind !== 'brief')
+    expect(nonBrief.map(r => r.seq)).toEqual([1, 3])
+  })
 })

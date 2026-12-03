@@ -29,12 +29,13 @@ import {
   swarmBoardFile,
   swarmDir,
   swarmMembersFile,
+  swarmMemberMessagesFile,
   swarmPlanFile,
   readTextIfExists,
   atomicWrite,
   ensureDir,
 } from './paths.js'
-import { postWakes, expandName, isValidMemberName } from './mentions.js'
+import { postWakes, expandName, isValidMemberName, isVisibleTo } from './mentions.js'
 import { MemberRuntime } from './memberRuntime.js'
 import { memberPrompt, coordinatorPrompt, ROLE_TOOL_WHITELIST } from './roles.js'
 import { createSwarmCoordinatorTools, createSwarmMemberTools } from './swarmTools.js'
@@ -62,7 +63,7 @@ export interface SwarmDeps {
   runner: SessionRunner
   signal: AbortSignal
   emit: (type: MutarkEvent['type'], payload: unknown) => void
-  listModels?: () => Promise<string[]>
+  listModels?: (opts?: { all?: boolean }) => Promise<string[]>
   /** monitor tick 间隔（测试可调；默认 3 分钟） */
   monitorIntervalMs?: number
 }
@@ -137,6 +138,8 @@ export interface SwarmSnapshot {
 
 const WAKE_WINDOW_MS = 60_000
 const WAKE_MAX_PER_WINDOW = 5
+const MAX_FANOUT = 16
+const WORKER_CHATTER_CAP = 6
 
 function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + '…' : text
@@ -150,13 +153,15 @@ export class SwarmManager {
   private pendingWake = new Map<string, number>()
   private memberAborts = new Map<string, AbortController>()
   private wakeLog = new Map<string, number[]>()
+  private pairChatterCounts = new Map<string, number>()
+  private edgeCounts = new Map<string, SwarmEdge>()
   private turnPromises = new Map<string, Promise<void>>()
   private coordinatorWakeTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
   /** 退出 swarm 模式后暂停所有板唤醒（再次 /swarm 恢复） */
   private suspended = false
   private wasRestored = false
-  private monitorTimer: ReturnType<typeof setInterval> | null = null
+  private monitorTimer: ReturnType<typeof setTimeout> | null = null
   private monitorAlertAt = 0
   private monitorAlertCount = 0
   private monitorLastAlertHead = 0
@@ -202,10 +207,13 @@ export class SwarmManager {
       this.roster.restored = true
       await this.roster.save()
     }
-    // 恢复 [done] 标记（协调者最后一条无 @ 的 [done] 表示任务结束，monitor 休眠）
-    const lastPosts = this.board.readAll()
-    for (let i = lastPosts.length - 1; i >= 0; i--) {
-      const r = lastPosts[i]!
+    // 恢复 [done] 标记与边索引
+    const existingPosts = this.board.readAll()
+    for (const r of existingPosts) {
+      this.recordEdges(r)
+    }
+    for (let i = existingPosts.length - 1; i >= 0; i--) {
+      const r = existingPosts[i]!
       if (r.agent === 'coordinator' && r.text.trim().startsWith('[done]')) {
         this.swarmDone = !r.mentionsAll && !(r.mentions && r.mentions.length > 0)
         break
@@ -219,6 +227,7 @@ export class SwarmManager {
       this.roster.coordinator.updatedAt = Date.now()
       void this.roster.save()
       this.emitMember(this.coordinatorPayload())
+      this.resetMonitorTimer()
       void outcome
     })
     this.activateCoordinatorTools()
@@ -290,13 +299,11 @@ export class SwarmManager {
   }
 
   private lastPostSeq(agent: string): number | null {
-    const recs = this.board.readAll().filter(r => r.agent === agent)
-    return recs.length > 0 ? recs[recs.length - 1]!.seq : null
+    return this.board.lastPostSeq(agent)
   }
 
   private lastPostTime(agent: string): number | null {
-    const recs = this.board.readAll().filter(r => r.agent === agent)
-    return recs.length > 0 ? recs[recs.length - 1]!.time : null
+    return this.board.lastPostTime(agent)
   }
 
   /** REST 快照（P3 扩展 view/plan/systemAttention） */
@@ -360,7 +367,7 @@ export class SwarmManager {
     await this.roster.save()
     this.emit('swarm_title', { title: this.roster.title })
     this.activateCoordinatorTools()
-    if (this.roster.list().some(m => m.role === 'monitor' && !m.killed)) this.ensureMonitorTimer()
+    if (this.roster.list().some(m => m.role === 'monitor' && !m.killed)) this.resetMonitorTimer()
     if (input.goal && input.goal.trim()) {
       // goal 作为协调者的第一条输入（由用户触发）
       this.deps.runner.enqueueInput(`[Swarm goal] ${input.goal.trim()}`)
@@ -369,6 +376,9 @@ export class SwarmManager {
   }
 
   async add(input: AddInput, caller: CallerIdentity): Promise<{ names: string[]; headSeq: number }> {
+    if (input.title && caller.role === 'coordinator') {
+      await this.setTitle(input.title, caller)
+    }
     const role: SwarmRole = input.role ?? 'worker'
     if (caller.role !== 'coordinator' && role !== 'worker' && role !== 'verifier') {
       throw new Error('只有协调者可以添加 monitor/narrator')
@@ -387,12 +397,15 @@ export class SwarmManager {
     const names: string[] = []
     const briefs: string[] = []
     if (input.tasks && input.tasks.length > 0) {
+      if (input.tasks.length > MAX_FANOUT) {
+        throw new Error(`tasks 数量不能超过 ${MAX_FANOUT}`)
+      }
       input.tasks.forEach((slice, i) => {
         names.push(`${base}-${i + 1}`)
         briefs.push(`${input.brief}\n\n你的分片: ${slice}`)
       })
     } else {
-      const n = Math.max(1, Math.min(16, input.n ?? 1))
+      const n = Math.max(1, Math.min(MAX_FANOUT, input.n ?? 1))
       for (let i = 0; i < n; i++) {
         names.push(n > 1 ? `${base}-${i + 1}` : base)
         briefs.push(input.brief)
@@ -412,9 +425,9 @@ export class SwarmManager {
     const callerModel = callerRec?.model ?? this.roster.coordinator.model
     const homeChannel = channels.find(c => c !== 'main') ?? 'main'
 
-    // 先创建所有工作区（失败则回滚已创建的，避免半成品成员）
+    // 先创建所有工作区（失败则回滚已创建的，避免半成品成员）；narrator 固定在 swarmDir 运行，跳过 git worktree
     const createdWorkspaces = new Map<string, WorkspaceResult>()
-    if (input.workspace && input.workspace !== 'inherit') {
+    if (input.workspace && input.workspace !== 'inherit' && role !== 'narrator') {
       try {
         for (const name of names) {
           createdWorkspaces.set(name, await this.workspaces.create(name, input.workspace))
@@ -454,7 +467,7 @@ export class SwarmManager {
         killed: false,
         channels,
         workspace: createdWs
-          ? { mode: createdWs.mode, path: createdWs.path, branch: createdWs.branch }
+          ? { mode: createdWs.mode, path: createdWs.path, branch: createdWs.branch, baseSha: createdWs.baseSha }
           : { mode: 'inherit' },
         quotaBlocked: false,
         failures: 0,
@@ -467,7 +480,7 @@ export class SwarmManager {
       this.emitMember(this.memberPayload(member))
       void this.runMemberTurn(name, { initial: true, fork: input.fork })
     }
-    if (role === 'monitor') this.ensureMonitorTimer()
+    if (role === 'monitor') this.resetMonitorTimer()
     return { names, headSeq: this.board.head }
   }
 
@@ -529,6 +542,7 @@ export class SwarmManager {
     }
     if (this.memberBusy.get(name)) return { ok: false, reason: '成员正在运行，等回合结束再切换' }
     rec.model = model
+    if (rec.quotaBlocked) rec.reason = undefined
     rec.quotaBlocked = false
     const runtime = this.runtimes.get(name)
     if (runtime) runtime.model = model
@@ -564,10 +578,10 @@ export class SwarmManager {
     return { ok: true }
   }
 
-  async listModels(): Promise<string[]> {
+  async listModels(all = false): Promise<string[]> {
     if (this.deps.listModels) {
       try {
-        const models = await this.deps.listModels()
+        const models = await this.deps.listModels({ all })
         if (models.length > 0) return models
       } catch {
         /* 探测失败回退到当前模型 */
@@ -625,7 +639,7 @@ export class SwarmManager {
     const predicate = (r: BoardRecord): boolean => {
       if (r.seq <= input.since) return false
       if (r.agent === agent) return false
-      if (!this.boardVisible(r, viewer)) return false
+      if (!isVisibleTo(r, viewer)) return false
       if (!mentionsOnly) return true
       const member = agent === 'coordinator' ? null : this.roster.get(agent)
       if (!member) {
@@ -724,7 +738,7 @@ export class SwarmManager {
   }
 
   /** 把成员 workspace 的提交 land 回主工作区（仅协调者） */
-  async land(name: string, caller: CallerIdentity): Promise<{ ok: boolean; sha?: string; reason?: string }> {
+  async land(name: string, caller: CallerIdentity): Promise<{ ok: boolean; sha?: string; conflicts?: string[]; reason?: string }> {
     if (caller.role !== 'coordinator') return { ok: false, reason: '只有协调者能 land' }
     const rec = this.roster.get(name)
     if (!rec) return { ok: false, reason: '成员不存在' }
@@ -732,7 +746,12 @@ export class SwarmManager {
     if (!ws || ws.mode === 'inherit' || !ws.path || !ws.branch) {
       return { ok: false, reason: '该成员没有 share/branch 工作区' }
     }
-    const res = await this.workspaces.land({ mode: ws.mode, path: ws.path, branch: ws.branch })
+    const res = await this.workspaces.land({
+      mode: ws.mode,
+      path: ws.path,
+      branch: ws.branch,
+      baseSha: ws.baseSha,
+    })
     if (res.ok && res.sha) {
       await this.board.post({
         agent: 'coordinator',
@@ -864,26 +883,20 @@ export class SwarmManager {
     member?: string
   }) {
     const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500)
-    let all = this.board.readAll()
-    if (typeof opts.since === 'number') all = all.filter(r => r.seq > opts.since!)
-    if (typeof opts.before === 'number') all = all.filter(r => r.seq < opts.before!)
-    if (opts.channel && opts.channel !== '*') {
-      const ch = opts.channel.toLowerCase()
-      all = all.filter(r => (r.channel ?? 'main') === ch)
-    }
-    if (opts.member) all = all.filter(r => r.agent === opts.member)
-    if (opts.q && opts.q.trim()) {
-      const q = opts.q.trim().toLowerCase()
-      all = all.filter(r => r.text.toLowerCase().includes(q))
-    }
-    const total = all.length
-    const tail = all.slice(Math.max(0, total - limit))
+    const { total, items, hasMore } = this.board.queryTail({
+      since: opts.since,
+      before: opts.before,
+      limit,
+      channel: opts.channel,
+      q: opts.q,
+      member: opts.member,
+    })
     return {
       headSeq: this.board.head,
       total,
-      hasMore: total > tail.length,
-      nextBefore: tail.length > 0 ? tail[0]!.seq : undefined,
-      messages: tail.map(toBoardPostPayload),
+      hasMore,
+      nextBefore: items.length > 0 ? items[0]!.seq : undefined,
+      messages: items.map(toBoardPostPayload),
     }
   }
 
@@ -919,35 +932,39 @@ export class SwarmManager {
     return this.narratorFiles.resolveFrame(path)
   }
 
-  private computeEdges(): Array<{ from: string; to: string; count: number; lastSeq: number }> {
+  private recordEdges(record: BoardRecord): void {
+    if (record.control || record.kind === 'system') return
     const names = ['coordinator', ...this.roster.names()]
-    const map = new Map<string, { from: string; to: string; count: number; lastSeq: number }>()
-    const add = (from: string, to: string, seq: number) => {
-      if (from === to) return
-      const key = `${from}->${to}`
-      const cur = map.get(key)
+    const targets = new Set<string>()
+    if (record.mentionsAll) {
+      for (const n of names) if (n !== record.agent) targets.add(n)
+    }
+    for (const m of record.mentions ?? []) {
+      const expanded = expandName(m, names)
+      if (expanded.length > 0) {
+        for (const n of expanded) targets.add(n)
+      } else if (record.kind === 'brief') {
+        targets.add(m.toLowerCase())
+      }
+    }
+    for (const ch of record.mentionsChannels ?? []) {
+      for (const n of this.roster.channelSubscribers(ch)) targets.add(n)
+    }
+    for (const t of targets) {
+      if (record.agent === t) continue
+      const key = `${record.agent}->${t}`
+      const cur = this.edgeCounts.get(key)
       if (cur) {
         cur.count += 1
-        cur.lastSeq = Math.max(cur.lastSeq, seq)
+        cur.lastSeq = Math.max(cur.lastSeq, record.seq)
       } else {
-        map.set(key, { from, to, count: 1, lastSeq: seq })
+        this.edgeCounts.set(key, { from: record.agent, to: t, count: 1, lastSeq: record.seq })
       }
     }
-    for (const record of this.board.readAll()) {
-      if (record.control || record.kind === 'system') continue
-      const targets = new Set<string>()
-      if (record.mentionsAll) {
-        for (const n of names) if (n !== record.agent) targets.add(n)
-      }
-      for (const m of record.mentions ?? []) {
-        for (const n of expandName(m, names)) targets.add(n)
-      }
-      for (const ch of record.mentionsChannels ?? []) {
-        for (const n of this.roster.channelSubscribers(ch)) targets.add(n)
-      }
-      for (const t of targets) add(record.agent, t, record.seq)
-    }
-    return [...map.values()]
+  }
+
+  private computeEdges(): Array<{ from: string; to: string; count: number; lastSeq: number }> {
+    return [...this.edgeCounts.values()]
   }
 
   private computeSystemAttention(view: SwarmViewFile | null, viewError?: string): SwarmAttentionItem[] {
@@ -1020,20 +1037,6 @@ export class SwarmManager {
     return { name: rec.name, channels: rec.channels, role: rec.role }
   }
 
-  private boardVisible(
-    record: BoardRecord,
-    viewer: { name: string; channels: string[]; role?: string },
-  ): boolean {
-    const channel = record.channel ?? 'main'
-    if (channel === 'main') return true
-    if (viewer.role === 'coordinator' || viewer.role === 'narrator' || viewer.role === 'monitor') return true
-    if (viewer.channels.includes(channel)) return true
-    if (record.mentionsAll) return true
-    if (record.mentions?.includes(viewer.name)) return true
-    if (record.mentionsChannels?.some(c => viewer.channels.includes(c))) return true
-    return false
-  }
-
   private advanceCursor(agent: string, seq: number): void {
     if (seq <= 0) return
     if (agent === 'coordinator') {
@@ -1049,15 +1052,20 @@ export class SwarmManager {
     if (this.suspended) return
     this.emit('board_post', toBoardPostPayload(record))
     if (record.kind === 'system' || record.control) return // 控制消息不唤醒成员
+    this.recordEdges(record)
 
     // [done]：协调者发一行不带 @ 的 [done] → monitor 休眠；新的 @ 分工重新启动
     if (record.agent === 'coordinator') {
+      this.pairChatterCounts.clear()
       if (record.text.trim().startsWith('[done]') && !record.mentionsAll && !(record.mentions && record.mentions.length > 0)) {
         this.swarmDone = true
         this.stopMonitorTimer()
       } else if (record.mentionsAll || (record.mentions && record.mentions.length > 0)) {
         this.swarmDone = false
+        this.resetMonitorTimer()
       }
+    } else if (!this.swarmDone) {
+      this.resetMonitorTimer()
     }
 
     // @monitor resume：重启后恢复计时器并立即 tick
@@ -1068,7 +1076,7 @@ export class SwarmManager {
       /resume/i.test(record.text)
     ) {
       this.swarmDone = false
-      this.ensureMonitorTimer()
+      this.resetMonitorTimer()
       setTimeout(() => {
         if (!this.memberBusy.get(monitor.name)) void this.runMemberTurn(monitor.name, { tick: true })
       }, 100)
@@ -1088,6 +1096,12 @@ export class SwarmManager {
         (record.mentions ?? []).some(n => expandName(n, ['coordinator']).includes('coordinator')))
     if (coordHit) this.scheduleCoordinatorWake()
 
+    const senderRec = record.agent === 'coordinator' ? null : this.roster.get(record.agent)
+    const senderIsWorker =
+      senderRec !== null &&
+      senderRec !== undefined &&
+      (senderRec.role === 'worker' || senderRec.role === 'verifier')
+
     // 成员唤醒
     const names = this.roster.names()
     for (const rec of this.roster.list()) {
@@ -1096,9 +1110,31 @@ export class SwarmManager {
       if (rec.restoreBaselineSeq !== undefined && record.seq <= rec.restoreBaselineSeq) continue
       const hit =
         rec.wakeMode === 'any'
-          ? this.boardVisible(record, { name: rec.name, channels: rec.channels, role: rec.role })
+          ? isVisibleTo(record, { name: rec.name, channels: rec.channels, role: rec.role })
           : postWakes(record, { name: rec.name, channels: rec.channels, role: rec.role }, names)
       if (!hit) continue
+
+      // worker-to-worker 连续互 @ 熔断：无协调者介入超过上限时上报 @coordinator
+      if (
+        senderIsWorker &&
+        !coordHit &&
+        (rec.role === 'worker' || rec.role === 'verifier')
+      ) {
+        const pairKey = [record.agent, rec.name].sort().join(':')
+        const nextCount = (this.pairChatterCounts.get(pairKey) ?? 0) + 1
+        this.pairChatterCounts.set(pairKey, nextCount)
+        if (nextCount >= WORKER_CHATTER_CAP) {
+          this.pairChatterCounts.delete(pairKey)
+          void this.board.post({
+            agent: record.agent,
+            text: `@coordinator [escalate] @${record.agent} 与 @${rec.name} 在无协调者介入下已连续互 @ ${nextCount} 次，已暂停自动唤醒，请协调者介入裁决。`,
+            kind: 'system',
+          })
+          this.scheduleCoordinatorWake()
+          continue
+        }
+      }
+
       this.scheduleMemberWake(rec.name, record.seq)
     }
   }
@@ -1158,19 +1194,21 @@ export class SwarmManager {
     return lines.join(', ')
   }
 
+  private markWakeRateLimited(rec: SwarmMemberRecord, seq: number): void {
+    rec.lastParkBlockedSeq = Math.max(rec.lastParkBlockedSeq, seq)
+    rec.state = 'waiting'
+    rec.reason = '唤醒过于频繁（stuck），等待人工处理'
+    void this.roster.save()
+    this.emitMember(this.memberPayload(rec))
+  }
+
   private scheduleMemberWake(name: string, seq: number): void {
     const prev = this.pendingWake.get(name) ?? 0
     if (seq > prev) this.pendingWake.set(name, seq)
     if (this.memberBusy.get(name)) return
     if (!this.consumeWakeBudget(name)) {
       const rec = this.roster.get(name)
-      if (rec) {
-        rec.lastParkBlockedSeq = Math.max(rec.lastParkBlockedSeq, seq)
-        rec.state = 'waiting'
-        rec.reason = '唤醒过于频繁（stuck），等待人工处理'
-        void this.roster.save()
-        this.emitMember(this.memberPayload(rec))
-      }
+      if (rec) this.markWakeRateLimited(rec, seq)
       return
     }
     setTimeout(() => {
@@ -1187,7 +1225,10 @@ export class SwarmManager {
     return true
   }
 
-  private async runMemberTurn(name: string, opts: { initial?: boolean; fork?: string; tick?: boolean }): Promise<void> {
+  private async runMemberTurn(
+    name: string,
+    opts: { initial?: boolean; fork?: string; tick?: boolean; tickDiagnostics?: string },
+  ): Promise<void> {
     if (this.disposed || this.suspended) return
     const rec = this.roster.get(name)
     if (!rec || rec.killed) return
@@ -1212,10 +1253,15 @@ export class SwarmManager {
         rec.lastReadSeq = Math.max(rec.lastReadSeq, this.board.head)
         await this.roster.save()
         const result = await runtime.run(text)
+        // 持久化成员对话历史，支持会话重启后 fork:<member> 懒加载
+        await atomicWrite(
+          swarmMemberMessagesFile(this.deps.sessionDir, name),
+          JSON.stringify(runtime.messages),
+        ).catch(() => {})
         if (this.disposed || rec.killed) return
         // 结果兜底（R1）：worker/verifier 整回合没有上板且给出了结论 → 自动以 [done] 汇报，
         // 避免异步化后“最终文本只存在于返回值里”导致协调者收不到。
-        const posted = this.board.readAll().some(r => r.seq > headBefore && r.agent === rec.name)
+        const posted = this.board.hasPostSince(rec.name, headBefore)
         if (
           !posted &&
           (rec.role === 'worker' || rec.role === 'verifier') &&
@@ -1236,6 +1282,17 @@ export class SwarmManager {
           rec.quotaBlocked = true
           rec.state = 'waiting'
           rec.reason = '模型额度不足（quota）'
+          const monitor = this.roster.list().find(m => m.role === 'monitor' && !m.killed)
+          const monitorTag = monitor ? ` @${monitor.name}` : ''
+          try {
+            await this.board.post({
+              agent: rec.name,
+              text: `@coordinator${monitorTag} [quota_blocked] 模型 ${rec.model} 额度不足，已暂停等待。请调用 swarm{action:"model", name:"${rec.name}", model:"<备选模型>"} 切换模型后恢复。`,
+              kind: 'message',
+            })
+          } catch {
+            /* ignore */
+          }
         } else if (result.outcome.kind === 'failed' || result.outcome.kind === 'interrupted') {
           rec.failures += 1
           rec.state = rec.failures >= 3 ? 'stopped' : 'waiting'
@@ -1279,10 +1336,18 @@ export class SwarmManager {
           }
           const pending = this.pendingWake.get(name)
           if (pending !== undefined && pending > rec.lastReadSeq && !this.memberBusy.get(name)) {
-            setTimeout(() => {
-              if (!this.memberBusy.get(name)) void this.runMemberTurn(name, {})
-            }, 250)
+            if (!this.consumeWakeBudget(name)) {
+              this.pendingWake.delete(name)
+              this.markWakeRateLimited(rec, pending)
+            } else {
+              setTimeout(() => {
+                if (!this.disposed && !this.suspended && !rec.killed && !this.memberBusy.get(name)) {
+                  void this.runMemberTurn(name, {})
+                }
+              }, 250)
+            }
           }
+          if (rec.role !== 'monitor') this.resetMonitorTimer()
         }
       }
     })()
@@ -1351,16 +1416,25 @@ export class SwarmManager {
     if (!fork) return undefined
     if (fork === 'coordinator') return this.deps.runner.getMessagesSnapshot()
     const source = this.runtimes.get(fork)
-    if (!source) return undefined
-    return structuredClone(source.messages)
+    if (source) return structuredClone(source.messages)
+    const raw = await readTextIfExists(swarmMemberMessagesFile(this.deps.sessionDir, fork))
+    if (!raw) return undefined
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? (parsed as ChatMessage[]) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   private buildMemberInjection(
     rec: SwarmMemberRecord,
-    opts: { initial?: boolean; fork?: string; tick?: boolean },
+    opts: { initial?: boolean; fork?: string; tick?: boolean; tickDiagnostics?: string },
   ): string {
     if (opts.tick) {
-      return '[monitor] tick: check the swarm for a stall'
+      return opts.tickDiagnostics
+        ? `[monitor] tick: check the swarm for a stall\n${opts.tickDiagnostics}`
+        : '[monitor] tick: check the swarm for a stall'
     }
     const viewer = { name: rec.name, channels: rec.channels, role: rec.role }
     const revived = rec.restoreBaselineSeq !== undefined && !this.runtimes.get(rec.name)?.messages.length
@@ -1373,12 +1447,10 @@ export class SwarmManager {
         channels: rec.channels,
         revived,
       })
-      const history = this.board
-        .readAll()
-        .filter(r => this.boardVisible(r, viewer))
-        // 启动 brief 已由上面的 Brief 字段承载，历史里跳过 brief，避免同一份提示重复出现
-        .filter(r => r.kind !== 'brief')
-        .slice(revived ? -60 : -10)
+      const history = this.board.readTailMatching(
+        revived ? 60 : 10,
+        r => isVisibleTo(r, viewer) && r.kind !== 'brief',
+      )
       const historyText = history.length
         ? '\n\n板面历史（节选）：\n' + history.map(r => `#${r.seq} [${r.agent}] ${truncate(r.text, 800)}`).join('\n')
         : ''
@@ -1404,21 +1476,30 @@ export class SwarmManager {
   // 监控/停止/销毁
   // -------------------------------------------------------------------------
 
-  private ensureMonitorTimer(): void {
-    if (this.monitorTimer || this.disposed) return
+  private resetMonitorTimer(): void {
+    this.stopMonitorTimer()
+    if (this.disposed || this.suspended || !this.active || this.swarmDone) return
+    const hasMonitor = this.roster.list().some(m => m.role === 'monitor' && !m.killed)
+    if (!hasMonitor) return
     const interval = this.deps.monitorIntervalMs ?? 3 * 60_000
-    this.monitorTimer = setInterval(() => this.monitorTick(), interval)
+    this.monitorTimer = setTimeout(() => {
+      this.monitorTimer = null
+      void this.monitorTick()
+    }, interval)
   }
 
-  /** 3 分钟 tick：只在全 swarm 静默且未完成时提醒 monitor；限频 + 3 次上限 + 15 分钟休眠 */
-  private monitorTick(): void {
-    if (this.disposed || !this.active || this.swarmDone) return
+  /** 事件驱动的静默停滞检测：仅在全 swarm 静默且未完成时唤醒 monitor，并注入结构化诊断 */
+  private async monitorTick(): Promise<void> {
+    if (this.disposed || this.suspended || !this.active || this.swarmDone) return
     const monitor = this.roster.list().find(m => m.role === 'monitor' && !m.killed)
     if (!monitor) {
       this.stopMonitorTimer()
       return
     }
-    if (this.memberBusy.get(monitor.name) || [...this.memberBusy.values()].some(Boolean)) return
+    if (this.memberBusy.get(monitor.name) || [...this.memberBusy.values()].some(Boolean)) {
+      this.resetMonitorTimer()
+      return
+    }
 
     const live = this.roster.list().filter(m => !m.killed && m.role !== 'narrator')
     const allIdle =
@@ -1426,6 +1507,7 @@ export class SwarmManager {
       this.roster.coordinator.state === 'waiting'
     if (!allIdle) {
       this.monitorQuietTicks = 0
+      this.resetMonitorTimer()
       return
     }
     const head = this.board.head
@@ -1435,23 +1517,68 @@ export class SwarmManager {
     } else {
       this.monitorQuietTicks += 1
     }
-    // 连续 5 个 tick（约 15 分钟）无进展且无人 working → 休眠
+    // 连续 5 个 tick 无进展且无人 working → 休眠
     if (this.monitorQuietTicks >= 5) {
       this.stopMonitorTimer()
       return
     }
     if (head > this.monitorLastAlertHead) this.monitorAlertCount = 0
-    if (this.monitorAlertCount >= 3) return
+    if (this.monitorAlertCount >= 3) {
+      this.resetMonitorTimer()
+      return
+    }
     const now = Date.now()
-    if (now - this.monitorAlertAt < 10 * 60_000) return
+    if (now - this.monitorAlertAt < 10 * 60_000) {
+      this.resetMonitorTimer()
+      return
+    }
     this.monitorAlertAt = now
     this.monitorAlertCount += 1
     this.monitorLastAlertHead = head
-    void this.runMemberTurn(monitor.name, { tick: true })
+    const tickDiagnostics = await this.buildMonitorDiagnostics()
+    if (this.disposed || this.suspended || !this.active || this.swarmDone) return
+    void this.runMemberTurn(monitor.name, { tick: true, tickDiagnostics })
+    this.resetMonitorTimer()
+  }
+
+  private async buildMonitorDiagnostics(): Promise<string> {
+    const lines: string[] = [
+      `diagnostics: boardHead=#${this.board.head}, quietTicks=${this.monitorQuietTicks}/5, coordinator=${this.roster.coordinator.state} (unread=${Math.max(0, this.board.head - this.roster.coordinator.lastReadSeq)})`,
+    ]
+    const quotaBlocked = this.roster.list().filter(m => !m.killed && m.quotaBlocked)
+    if (quotaBlocked.length > 0) {
+      lines.push(
+        `- quotaBlocked: ${quotaBlocked.map(m => `@${m.name}(model=${m.model})`).join(', ')}`,
+      )
+    }
+    const stopped = this.roster.list().filter(m => !m.killed && m.state === 'stopped')
+    if (stopped.length > 0) {
+      lines.push(
+        `- stopped: ${stopped.map(m => `@${m.name}(failures=${m.failures}, reason=${m.reason ?? 'unknown'})`).join(', ')}`,
+      )
+    }
+    const pendingPerms = this.deps.runner.getPendingPermissionRequests?.() ?? []
+    if (pendingPerms.length > 0) {
+      lines.push(
+        `- pendingPermissions: ${pendingPerms.map(p => `${p.agentId ?? 'coordinator'}(tool=${p.toolName}, id=${p.requestId})`).join(', ')}`,
+      )
+    }
+    const unlanded: string[] = []
+    for (const m of this.roster.list()) {
+      if (m.killed || !m.workspace || m.workspace.mode === 'inherit') continue
+      if (await this.workspaces.hasUnlanded(m.workspace)) {
+        const dirty = await this.workspaces.isDirty(m.workspace)
+        unlanded.push(`@${m.name}(branch=${m.workspace.branch ?? '?'}, dirty=${dirty})`)
+      }
+    }
+    if (unlanded.length > 0) {
+      lines.push(`- unlandedWorkspaces: ${unlanded.join(', ')}`)
+    }
+    return lines.join('\n')
   }
 
   private stopMonitorTimer(): void {
-    if (this.monitorTimer) clearInterval(this.monitorTimer)
+    if (this.monitorTimer) clearTimeout(this.monitorTimer)
     this.monitorTimer = null
   }
 

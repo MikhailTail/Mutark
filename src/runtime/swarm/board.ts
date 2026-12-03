@@ -12,7 +12,7 @@ import { appendFile } from 'node:fs/promises'
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { mkdirSync } from 'node:fs'
-import { parseMentions } from './mentions.js'
+import { parseMentions, isVisibleTo } from './mentions.js'
 import type { BoardPostPayload } from '../shared/events.js'
 
 export interface BoardControl {
@@ -58,6 +58,8 @@ export interface BoardReadOptions {
 
 export class SwarmBoard {
   private records: BoardRecord[] = []
+  private seqToIndex = new Map<number, number>()
+  private lastPostByAuthor = new Map<string, { seq: number; time: number }>()
   private nextSeq = 1
   private writeChain: Promise<void> = Promise.resolve()
   private listeners = new Set<(record: BoardRecord) => void>()
@@ -83,6 +85,7 @@ export class SwarmBoard {
           const rec = JSON.parse(trimmed) as BoardRecord
           if (typeof rec.seq !== 'number' || typeof rec.text !== 'string') continue
           this.records.push(rec)
+          this.indexRecord(rec, this.records.length - 1)
           this.nextSeq = Math.max(this.nextSeq, rec.seq + 1)
           if (rec.control) this.applyControl(rec)
         } catch {
@@ -136,6 +139,7 @@ export class SwarmBoard {
       mentionsChannels: input.mentionsChannels ?? parsed.channels,
     }
     this.records.push(record)
+    this.indexRecord(record, this.records.length - 1)
     if (record.control) this.applyControl(record)
     const line = JSON.stringify(record) + '\n'
     this.writeChain = this.writeChain.then(async () => {
@@ -191,44 +195,186 @@ export class SwarmBoard {
     return this.channelMap.get(name.toLowerCase())
   }
 
-  read(opts: BoardReadOptions = {}): BoardRecord[] {
-    const limit = opts.limit && opts.limit > 0 ? opts.limit : 20
-    let arr = this.records
-
-    if (opts.seqs && opts.seqs.length > 0) {
-      const wanted = new Set(opts.seqs)
-      return arr.filter(r => wanted.has(r.seq)).sort((a, b) => a.seq - b.seq)
+  private indexRecord(rec: BoardRecord, index: number): void {
+    this.seqToIndex.set(rec.seq, index)
+    const prev = this.lastPostByAuthor.get(rec.agent)
+    if (!prev || rec.seq >= prev.seq) {
+      this.lastPostByAuthor.set(rec.agent, { seq: rec.seq, time: rec.time })
     }
-    if (opts.member) arr = arr.filter(r => r.agent === opts.member)
-    if (opts.channel && opts.channel !== '*') {
-      const ch = opts.channel.toLowerCase()
-      arr = arr.filter(r => (r.channel ?? 'main') === ch)
-    } else if (opts.viewer && opts.channel !== '*') {
-      arr = arr.filter(r => this.visibleTo(r, opts.viewer!))
-    }
-    if (opts.q && opts.q.trim()) {
-      const q = opts.q.trim().toLowerCase()
-      arr = arr.filter(r => r.text.toLowerCase().includes(q))
-    }
-    if (typeof opts.since === 'number') {
-      const since = opts.since
-      return arr.filter(r => r.seq > since).slice(0, limit)
-    }
-    return arr.slice(Math.max(0, arr.length - limit))
   }
 
-  private visibleTo(
-    record: BoardRecord,
-    viewer: { name: string; channels: string[]; role?: string },
+  lastPostSeq(agent: string): number | null {
+    return this.lastPostByAuthor.get(agent)?.seq ?? null
+  }
+
+  lastPostTime(agent: string): number | null {
+    return this.lastPostByAuthor.get(agent)?.time ?? null
+  }
+
+  hasPostSince(agent: string, sinceSeq: number): boolean {
+    const seq = this.lastPostByAuthor.get(agent)?.seq
+    return seq !== undefined && seq > sinceSeq
+  }
+
+  private startIndexAfter(since: number): number {
+    if (since <= 0) return 0
+    const exact = this.seqToIndex.get(since)
+    if (exact !== undefined) return exact + 1
+    let lo = 0
+    let hi = this.records.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.records[mid]!.seq <= since) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  private endIndexBefore(before: number): number {
+    const exact = this.seqToIndex.get(before)
+    if (exact !== undefined) return exact
+    let lo = 0
+    let hi = this.records.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.records[mid]!.seq < before) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  private matchesFilter(
+    r: BoardRecord,
+    opts: {
+      member?: string
+      channel?: string | '*'
+      viewer?: { name: string; channels: string[]; role?: string }
+      qLower?: string
+    },
   ): boolean {
-    const channel = record.channel ?? 'main'
-    if (channel === 'main') return true
-    if (viewer.role === 'coordinator' || viewer.role === 'narrator' || viewer.role === 'monitor') return true
-    if (viewer.channels.includes(channel)) return true
-    if (record.mentionsAll) return true
-    if (record.mentions?.includes(viewer.name)) return true
-    if (record.mentionsChannels?.some(c => viewer.channels.includes(c))) return true
-    return false
+    if (opts.member && r.agent !== opts.member) return false
+    if (opts.channel && opts.channel !== '*') {
+      if ((r.channel ?? 'main') !== opts.channel.toLowerCase()) return false
+    } else if (opts.viewer && opts.channel !== '*') {
+      if (!isVisibleTo(r, opts.viewer)) return false
+    }
+    if (opts.qLower && !r.text.toLowerCase().includes(opts.qLower)) return false
+    return true
+  }
+
+  read(opts: BoardReadOptions = {}): BoardRecord[] {
+    const limit = opts.limit && opts.limit > 0 ? opts.limit : 20
+
+    if (opts.seqs && opts.seqs.length > 0) {
+      const seen = new Set<number>()
+      const out: BoardRecord[] = []
+      for (const seq of opts.seqs) {
+        if (seen.has(seq)) continue
+        seen.add(seq)
+        const idx = this.seqToIndex.get(seq)
+        if (idx !== undefined) out.push(this.records[idx]!)
+      }
+      return out.sort((a, b) => a.seq - b.seq)
+    }
+
+    const qLower = opts.q && opts.q.trim() ? opts.q.trim().toLowerCase() : undefined
+    const filterOpts = {
+      member: opts.member,
+      channel: opts.channel,
+      viewer: opts.viewer,
+      qLower,
+    }
+    const hasFilter = Boolean(
+      filterOpts.member ||
+        (filterOpts.channel && filterOpts.channel !== '*') ||
+        (filterOpts.viewer && filterOpts.channel !== '*') ||
+        filterOpts.qLower,
+    )
+
+    if (typeof opts.since === 'number') {
+      const start = this.startIndexAfter(opts.since)
+      if (!hasFilter) {
+        return this.records.slice(start, start + limit)
+      }
+      const out: BoardRecord[] = []
+      for (let i = start; i < this.records.length; i++) {
+        const r = this.records[i]!
+        if (this.matchesFilter(r, filterOpts)) {
+          out.push(r)
+          if (out.length >= limit) break
+        }
+      }
+      return out
+    }
+
+    if (!hasFilter) {
+      return this.records.slice(Math.max(0, this.records.length - limit))
+    }
+    const out: BoardRecord[] = []
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      const r = this.records[i]!
+      if (this.matchesFilter(r, filterOpts)) {
+        out.push(r)
+        if (out.length >= limit) break
+      }
+    }
+    return out.reverse()
+  }
+
+  queryTail(opts: {
+    since?: number
+    before?: number
+    limit?: number
+    channel?: string
+    q?: string
+    member?: string
+    viewer?: { name: string; channels: string[]; role?: string }
+  }): { total: number; items: BoardRecord[]; hasMore: boolean } {
+    const limit = opts.limit && opts.limit > 0 ? opts.limit : 100
+    const start = typeof opts.since === 'number' ? this.startIndexAfter(opts.since) : 0
+    const end = typeof opts.before === 'number' ? Math.max(start, this.endIndexBefore(opts.before)) : this.records.length
+    const qLower = opts.q && opts.q.trim() ? opts.q.trim().toLowerCase() : undefined
+    const filterOpts = {
+      member: opts.member,
+      channel: opts.channel,
+      viewer: opts.viewer,
+      qLower,
+    }
+    const hasFilter = Boolean(
+      filterOpts.member ||
+        (filterOpts.channel && filterOpts.channel !== '*') ||
+        (filterOpts.viewer && filterOpts.channel !== '*') ||
+        filterOpts.qLower,
+    )
+    if (!hasFilter) {
+      const total = Math.max(0, end - start)
+      const items = this.records.slice(Math.max(start, end - limit), end)
+      return { total, items, hasMore: total > items.length }
+    }
+    let total = 0
+    const tail: BoardRecord[] = []
+    for (let i = end - 1; i >= start; i--) {
+      const r = this.records[i]!
+      if (this.matchesFilter(r, filterOpts)) {
+        total += 1
+        if (tail.length < limit) tail.push(r)
+      }
+    }
+    tail.reverse()
+    return { total, items: tail, hasMore: total > tail.length }
+  }
+
+  readTailMatching(limit: number, predicate: (r: BoardRecord) => boolean): BoardRecord[] {
+    if (limit <= 0) return []
+    const out: BoardRecord[] = []
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      const r = this.records[i]!
+      if (predicate(r)) {
+        out.push(r)
+        if (out.length >= limit) break
+      }
+    }
+    return out.reverse()
   }
 
   readAll(): BoardRecord[] {
@@ -247,7 +393,15 @@ export class SwarmBoard {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<BoardRecord | null> {
-    const existing = this.records.find(r => r.seq > since && predicate(r))
+    const start = this.startIndexAfter(since)
+    let existing: BoardRecord | undefined
+    for (let i = start; i < this.records.length; i++) {
+      const r = this.records[i]!
+      if (predicate(r)) {
+        existing = r
+        break
+      }
+    }
     if (existing) return Promise.resolve(existing)
     return new Promise(resolve => {
       let done = false
