@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 export interface RichOption {
   value: string
@@ -51,13 +52,31 @@ export function RichSelect({
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  /** 菜单用 portal 挂到 body，按触发按钮位置定位；避免父级 overflow 裁切 */
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; minWidth: number } | null>(null)
 
   const current = options.find(o => o.value === value)
+
+  // 展开时计算位置（优先向上，空间不足则向下）
+  useEffect(() => {
+    if (!open || !rootRef.current) return
+    const r = rootRef.current.getBoundingClientRect()
+    const estHeight = Math.min(300, options.length * 54 + 12)
+    const openUp = r.top - estHeight > 8
+    setPos({
+      left: Math.max(8, Math.min(r.left, window.innerWidth - 280 - 8)),
+      ...(openUp ? { bottom: window.innerHeight - r.top + 8 } : { top: r.bottom + 6 }),
+      minWidth: Math.max(260, r.width),
+    })
+  }, [open, options.length, direction])
 
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+      const t = e.target as Node
+      if (rootRef.current?.contains(t) || menuRef.current?.contains(t)) return
+      setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false)
@@ -88,30 +107,45 @@ export function RichSelect({
         <span className="rich-trigger-label">{triggerLabel ?? current?.label ?? placeholder ?? value}</span>
         <span className="composer-pill-caret">▾</span>
       </button>
-      {open && (
-        <div className={`rich-menu ${direction === 'down' ? 'down' : 'up'}`} role="menu">
-          {options.map(o => (
-            <button
-              type="button"
-              key={o.value}
-              role="menuitemradio"
-              aria-checked={o.value === value}
-              className={`rich-item ${o.value === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`}
-              onClick={() => pick(o.value)}
-            >
-              {o.icon && <span className="rich-item-icon">{o.icon}</span>}
-              <span className="rich-item-main">
-                <span className="rich-item-title">
-                  {o.label}
-                  {o.badge && <span className={`rich-badge ${o.badgeTone ?? ''}`}>{o.badge}</span>}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="rich-menu portal"
+            role="menu"
+            style={{
+              position: 'fixed',
+              left: pos.left,
+              top: pos.top,
+              bottom: pos.bottom,
+              right: 'auto',
+              minWidth: pos.minWidth,
+            }}
+          >
+            {options.map(o => (
+              <button
+                type="button"
+                key={o.value}
+                role="menuitemradio"
+                aria-checked={o.value === value}
+                className={`rich-item ${o.value === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`}
+                onClick={() => pick(o.value)}
+              >
+                {o.icon && <span className="rich-item-icon">{o.icon}</span>}
+                <span className="rich-item-main">
+                  <span className="rich-item-title">
+                    {o.label}
+                    {o.badge && <span className={`rich-badge ${o.badgeTone ?? ''}`}>{o.badge}</span>}
+                  </span>
+                  {o.description && <span className="rich-item-desc">{o.description}</span>}
                 </span>
-                {o.description && <span className="rich-item-desc">{o.description}</span>}
-              </span>
-              {o.value === value && <span className="rich-item-check">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
+                {o.value === value && <span className="rich-item-check">✓</span>}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

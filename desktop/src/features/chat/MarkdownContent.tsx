@@ -44,6 +44,13 @@ renderer.table = function (this: unknown, token: any) {
   const inner = baseRenderer.table.call(this as never, token)
   return `<div class="md-table-wrap">${inner}</div>`
 }
+// 外链标记为可点击（配合点击回调切到内置浏览器）；相对链接保持默认
+renderer.link = function (this: unknown, token: any) {
+  const html = baseRenderer.link.call(this as never, token)
+  const href = String(token?.href ?? '')
+  if (/^https?:\/\//i.test(href)) return html.replace(/^<a /, '<a class="md-external-link" ')
+  return html
+}
 marked.use({ renderer })
 
 function escapeHtml(s: string): string {

@@ -12,11 +12,15 @@ function Svg({
   viewBox = '0 0 24 24',
   children,
   filled,
+  strokeWidth = 1.8,
+  fillRule,
 }: {
   size?: number
   viewBox?: string
   children: ReactNode
   filled?: boolean
+  strokeWidth?: number
+  fillRule?: 'nonzero' | 'evenodd'
 }) {
   return (
     <svg
@@ -24,8 +28,10 @@ function Svg({
       height={size}
       viewBox={viewBox}
       fill={filled ? 'currentColor' : 'none'}
+      fillRule={fillRule}
+      clipRule={fillRule}
       stroke="currentColor"
-      strokeWidth={1.8}
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -208,6 +214,14 @@ export const IconSwarm = ({ size }: { size?: number }) => (
   </Svg>
 )
 
+/** 技能（六边形节点/拼图感） */
+export const IconSkill = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M12 3l7 4v8l-7 4-7-4V7l7-4z" />
+    <path d="M12 3v8m0 0l7 4m-7-4l-7 4" />
+  </Svg>
+)
+
 /** 地球（浏览器 / 网址） */
 export const IconGlobe = ({ size }: { size?: number }) => (
   <Svg size={size}>
@@ -258,3 +272,25 @@ export function FileIcon({ ext, size = 15 }: { ext: string; size?: number }) {
     </Svg>
   )
 }
+
+/**
+ * 纸飞机（发送，直接使用用户提供的 Telegram 风格 SVG 造型）
+ * 独立 viewBox 0 0 512 512；背景圆由按钮 CSS 提供，这里只画机身与折翼。
+ */
+export const IconSend = ({ size }: { size?: number }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 512 512"
+    fill="none"
+    aria-hidden="true"
+    style={{ display: 'block', flex: 'none' }}
+  >
+    <path fill="#c8daea" d="M199 404c-11 0-10-4-13-14l-32-105 245-144" />
+    <path fill="#a9c9dd" d="M199 404c7 0 11-4 16-8l45-43-56-34" />
+    <path
+      fill="#ffffff"
+      d="M204 319l135 99c14 9 26 4 30-14l55-258c5-22-9-32-24-25L79 245c-21 8-21 21-4 26l83 26 190-121c9-5 17-3 11 4"
+    />
+  </svg>
+)

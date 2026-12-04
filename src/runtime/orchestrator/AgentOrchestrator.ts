@@ -24,6 +24,11 @@ import { createPeerTools } from './peerTools.js'
 import { AskUserQuestionTool } from '../tools/askUser.js'
 import type { AgentId, AgentSpawnedPayload, AgentStatus, AgentMessagePayload } from '../shared/events.js'
 
+/** 团队协作说明（追加在子 agent 系统提示末尾） */
+const TEAM_MEMBER_SYSTEM_NOTE =
+  '你是团队中的一名成员。可以用 ListPeers 查看其他成员，用 SendMessage 给某成员或 main 发消息，用 CheckMessages 读取别人发给你的消息。遇到需要其他成员的信息时，直接发消息询问，随后调用 CheckMessages 查看回复，不要凭空假设。\n' +
+  '重要：完成任务后调用 CompleteTask 结束本轮。如果发了询问消息、CheckMessages 也没有回复，**不要反复催问**（最多一次提醒），应基于已有信息给出结论，或调用 CompleteTask 结束并在文本中说明缺少什么，交由 leader 处理。严禁为等待他人而无限循环。'
+
 export interface SubAgentConfig {
   name: string
   agentType: string
@@ -36,6 +41,10 @@ export interface SubAgentConfig {
   model?: string
   /** 该子 agent 本回合最大轮数（对齐 cc-haha 的 maxTurns；缺省不限制） */
   maxTurns?: number
+  /** 覆盖子 agent 系统提示（来自内置 agent 定义）；缺省用会话系统提示 */
+  systemPrompt?: string
+  /** 覆盖子 agent 权限模式（如 guide 的 dontAsk）；缺省跟随会话 */
+  permissionMode?: import('../permissions/mode.js').PermissionMode
 }
 
 export interface OrchestratorDeps {
@@ -355,10 +364,7 @@ export class AgentOrchestrator {
         cwd,
         allowedRoots: this.deps.allowedRoots,
         agentId,
-        systemPrompt:
-          this.deps.systemPrompt +
-          '\n\n你是团队中的一名成员。可以用 ListPeers 查看其他成员，用 SendMessage 给某成员或 main 发消息，用 CheckMessages 读取别人发给你的消息。遇到需要其他成员的信息时，直接发消息询问，随后调用 CheckMessages 查看回复，不要凭空假设。\n' +
-          '重要：完成任务后调用 CompleteTask 结束本轮。如果发了询问消息、CheckMessages 也没有回复，**不要反复催问**（最多一次提醒），应基于已有信息给出结论，或调用 CompleteTask 结束并在文本中说明缺少什么，交由 leader 处理。严禁为等待他人而无限循环。',
+        systemPrompt: `${config.systemPrompt ?? this.deps.systemPrompt}\n\n${TEAM_MEMBER_SYSTEM_NOTE}`,
         model: config.model ?? this.model,
         maxTokens: this.deps.maxTokens,
         maxSteps: config.maxTurns,
@@ -382,7 +388,7 @@ export class AgentOrchestrator {
           : undefined,
         requestPermission: req => this.deps.requestPermission({ ...req, agentId }),
         askUser: this.deps.askUser,
-        permissionMode: this.permissionMode,
+        permissionMode: config.permissionMode ?? this.permissionMode,
         emit: e => {
           if (e.type === 'status' && (e.status === 'done' || e.status === 'failed' || e.status === 'interrupted')) {
             turnStatus = e.status

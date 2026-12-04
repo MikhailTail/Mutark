@@ -85,6 +85,19 @@ export interface UserMessagePayload {
   boardSeq?: number
   /** 注入标记，例如 "[swarm-injected through #37]" */
   marker?: string
+  /** 由 /技能名 触发的用户消息（UI 可标注来源） */
+  skill?: { name: string }
+}
+
+/** 技能列表/启停变化（瞬态，不落盘）；source='plugins' 表示插件安装/启停引起 */
+export interface SkillsUpdatedPayload {
+  source: 'settings' | 'scan' | 'plugins'
+}
+
+/** 瞬态提示（不落盘） */
+export interface NoticePayload {
+  text: string
+  tone?: 'info' | 'error'
 }
 
 export interface ThinkingPayload {
@@ -439,6 +452,8 @@ export type MutarkEvent =
   | EventEnvelope<ContextCompactedPayload> & { type: 'context_compacted' }
   | EventEnvelope<MailboxEventPayload> & { type: 'mailbox_event' }
   | EventEnvelope<TaskUpdatedPayload> & { type: 'task_updated' }
+  | EventEnvelope<SkillsUpdatedPayload> & { type: 'skills_updated' }
+  | EventEnvelope<NoticePayload> & { type: 'notice' }
   | EventEnvelope<TodoUpdatedPayload> & { type: 'todo_updated' }
   | EventEnvelope<PlanChangedPayload> & { type: 'plan_changed' }
   | EventEnvelope<BoardPostPayload> & { type: 'board_post' }
@@ -457,7 +472,7 @@ export type MutarkEventType = MutarkEvent['type']
 // ---------------------------------------------------------------------------
 
 export type ClientMessage =
-  | { type: 'user_message'; text: string; attachments?: UserAttachment[] }
+  | { type: 'user_message'; text: string; attachments?: UserAttachment[]; skill?: { name: string } }
   | { type: 'agent_reply'; agentId: string; text: string }
   | { type: 'set_permission_mode'; mode: string }
   | { type: 'set_model'; model: string }

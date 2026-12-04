@@ -10,6 +10,7 @@ import { useTeamAgents, useTeamComms, useTeamTasks } from '../../stores/teamStor
 import { useActivePlans } from '../../stores/planStore'
 import { AgentChatPanel } from '../teams/AgentChatPanel'
 import { LegacyGraph } from './LegacyGraph'
+import { useDrawerResize } from './useDrawerResize'
 
 type Tab = 'overview' | 'members' | 'graph'
 
@@ -48,6 +49,7 @@ export function LegacySwarmView({
   const plans = useActivePlans()
   const [tab, setTab] = useState<Tab>('overview')
   const [selected, setSelected] = useState<string | null>(null)
+  const { width: drawerWidth, onResizeStart } = useDrawerResize()
 
   const agents = useMemo(() => Object.values(agentsMap), [agentsMap])
   const main = agents.find(a => a.agentId === 'main')
@@ -208,14 +210,21 @@ export function LegacySwarmView({
               ))}
             </div>
             {selected && (
-              <aside className="swarm-member-drawer">
-                <AgentChatPanel
-                  agentId={selected}
-                  onSend={text => legacy.onSendAgent(text)}
-                  onClose={() => setSelected(null)}
-                  onStop={legacy.onStopAgent}
+              <>
+                <div
+                  className="swarm-drawer-resizer"
+                  onMouseDown={onResizeStart}
+                  title="拖动调整宽度（向左拉可加宽对话区）"
                 />
-              </aside>
+                <aside className="swarm-member-drawer" style={{ ["--drawer-w" as string]: `${drawerWidth}px` }}>
+                  <AgentChatPanel
+                    agentId={selected}
+                    onSend={text => legacy.onSendAgent(text)}
+                    onClose={() => setSelected(null)}
+                    onStop={legacy.onStopAgent}
+                  />
+                </aside>
+              </>
             )}
           </div>
         )}

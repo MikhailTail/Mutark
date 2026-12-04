@@ -1,6 +1,8 @@
 /** 轨迹视图 —— 会话按行展开，可搜索/按轮折叠/点行看详情 */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchTrajectory, type TrajectoryData, type TrajectoryRow } from '../../api/client'
+import { buildMinimap } from './minimapModel'
+import { TrajectoryMinimap } from './TrajectoryMinimap'
 
 const KIND_LABEL: Record<string, string> = {
   user: '用户',
@@ -21,6 +23,7 @@ export function TrajectoryView({ baseUrl, sessionId, refreshKey }: { baseUrl: st
   const [data, setData] = useState<TrajectoryData | null>(null)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<TrajectoryRow | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     fetchTrajectory(baseUrl, sessionId).then(setData).catch(() => setData(null))
@@ -32,6 +35,22 @@ export function TrajectoryView({ baseUrl, sessionId, refreshKey }: { baseUrl: st
     return q ? data.rows.filter(r => r.summary.toLowerCase().includes(q) || (r.toolName ?? '').toLowerCase().includes(q)) : data.rows
   }, [data, query])
 
+  const summaryById = useMemo(() => new Map(rows.map(r => [r.id, r.summary])), [rows])
+
+  // 泳道模型（对齐 cc-haha buildMinimap）
+  const minimap = useMemo(
+    () =>
+      buildMinimap(
+        rows.map(r => ({ id: r.id, kind: r.kind, durationMs: r.durationMs, isError: r.isError })),
+        'sequence',
+        {
+          selectedId: selected?.id ?? null,
+          isMatch: query.trim() ? r => (summaryById.get(r.id) ?? '').toLowerCase().includes(query.trim().toLowerCase()) : undefined,
+        },
+      ),
+    [rows, selected?.id, query, summaryById],
+  )
+
   if (!data) return <div className="empty">暂无轨迹数据</div>
 
   return (
@@ -42,9 +61,17 @@ export function TrajectoryView({ baseUrl, sessionId, refreshKey }: { baseUrl: st
           轮次 {data.totals.turns} · 工具 {data.totals.toolCalls} · 请求 {data.totals.modelRequests} · ↑{fmt(data.totals.inputTokens)} ↓{fmt(data.totals.outputTokens)}
         </span>
       </div>
-      <TrajectoryMinimap rows={data.rows} onJump={r => setSelected(r)} />
+      <TrajectoryMinimap
+        model={minimap}
+        selectedId={selected?.id ?? null}
+        summaryById={summaryById}
+        onSelect={(rowId: string) => {
+          const r = rows.find(x => x.id === rowId)
+          if (r) setSelected(r)
+        }}
+      />
       <div className="tj-body">
-        <div className="tj-list">
+        <div className="tj-list" ref={listRef}>
           {rows.length === 0 && <div className="empty">无匹配</div>}
           {rows.map(r => (
             <button
@@ -80,38 +107,11 @@ export function TrajectoryView({ baseUrl, sessionId, refreshKey }: { baseUrl: st
   )
 }
 
-function fmt(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+function matchesQuery(r: TrajectoryRow, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  return r.summary.toLowerCase().includes(q) || (r.toolName ?? '').toLowerCase().includes(q)
 }
 
-/** 三泳道导轨：输入 / 模型 / 工具，按行在全会话中的相对位置画条 */
-function TrajectoryMinimap({ rows, onJump }: { rows: TrajectoryRow[]; onJump: (r: TrajectoryRow) => void }) {
-  const total = rows.length || 1
-  const lanes: Array<{ key: string; label: string; match: (r: TrajectoryRow) => boolean; color: string }> = [
-    { key: 'in', label: '输入', match: r => r.kind === 'user' || r.kind === 'assistant', color: '#64748b' },
-    { key: 'model', label: '模型', match: r => r.kind === 'model_request', color: '#7c3aed' },
-    { key: 'tools', label: '工具', match: r => r.kind === 'tool', color: '#d97706' },
-  ]
-  return (
-    <div className="tj-minimap">
-      {lanes.map(lane => (
-        <div key={lane.key} className="tj-lane">
-          <span className="tj-lane-label">{lane.label}</span>
-          <div className="tj-lane-track">
-            {rows.map((r, i) =>
-              lane.match(r) ? (
-                <span
-                  key={r.id}
-                  className={`tj-lane-mark ${r.isError ? 'err' : ''}`}
-                  style={{ left: `${(i / total) * 100}%`, background: r.isError ? '#dc2626' : lane.color }}
-                  title={`${KIND_LABEL[r.kind]} · ${r.summary}`}
-                  onClick={() => onJump(r)}
-                />
-              ) : null,
-            )}
-          </div>
-        </div>
-      ))}
-    </div>
-  )
+function fmt(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 }

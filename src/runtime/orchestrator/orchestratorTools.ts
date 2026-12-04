@@ -12,8 +12,19 @@
 import { z } from 'zod'
 import type { Tool } from '../tools/Tool.js'
 import type { AgentOrchestrator } from './AgentOrchestrator.js'
+import type { AgentRegistry } from '../agents/registry.js'
+import { resolveAgentModel } from '../agents/registry.js'
+import { BUILTIN_AGENTS } from '../agents/builtin.js'
 
-export function createOrchestratorTools(orch: AgentOrchestrator): Tool<any>[] {
+/** 工具限制摘要（写入 Agent 工具描述，供主模型选择 agent 类型） */
+function toolsLimitation(disallowed: string[] | undefined): string {
+  return disallowed && disallowed.length > 0 ? `工具：全部，除 ${disallowed.join('、')}` : '工具：全部'
+}
+
+export function createOrchestratorTools(orch: AgentOrchestrator, registry: AgentRegistry): Tool<any>[] {
+  const agentCatalog = BUILTIN_AGENTS.map(
+    def => `- ${def.agentType}: ${def.whenToUse}（${toolsLimitation(def.disallowedTools)}）`,
+  ).join('\n')
   const AgentTool: Tool<{
     description: string
     prompt: string
@@ -26,7 +37,8 @@ export function createOrchestratorTools(orch: AgentOrchestrator): Tool<any>[] {
   }> = {
     name: 'Agent',
     description:
-      '生成一个子 agent 执行任务。写类任务会分配独立 git worktree；readOnly=true 时继承当前目录只读调查。maxTurns 可限制该成员本回合的最大工具轮数（缺省不限制，达到后安全停止）。子 agent 完成后返回其最终结论。',
+      '生成一个子 agent 执行任务。写类任务会分配独立 git worktree；readOnly=true 时继承当前目录只读调查。maxTurns 可限制该成员本回合的最大工具轮数（缺省不限制，达到后安全停止）。子 agent 完成后返回其最终结论。\n\n可用 agent 类型（subagent_type，缺省 general-purpose）：\n' +
+      agentCatalog,
     category: 'read',
     isReadOnly: true,
     // 不加 isFence：派发要保持并发（一次派出多个成员并行干活）。
@@ -34,11 +46,14 @@ export function createOrchestratorTools(orch: AgentOrchestrator): Tool<any>[] {
     inputSchema: z.object({
       description: z.string().describe('3-5 词任务简述'),
       prompt: z.string().describe('完整、自包含的任务描述'),
-      subagent_type: z.string().optional(),
+      subagent_type: z
+        .string()
+        .optional()
+        .describe(`子 agent 类型（缺省 general-purpose）：${BUILTIN_AGENTS.map(a => a.agentType).join(' / ')}`),
       name: z.string().describe('子 agent 名称（字母/数字/下划线/连字符）'),
       role: z.string().optional(),
-      readOnly: z.boolean().optional(),
-      model: z.string().optional(),
+      readOnly: z.boolean().optional().describe('不分配 worktree（agent 定义默认只读时自动为 true）'),
+      model: z.string().optional().describe('覆盖本次子 agent 模型；缺省用 Agents 设置或继承会话模型'),
       maxTurns: z.number().int().min(1).optional().describe('该成员本回合最大轮数（缺省不限制）'),
     }),
     displayName: i => `Spawn agent: ${i.name}`,
@@ -47,17 +62,28 @@ export function createOrchestratorTools(orch: AgentOrchestrator): Tool<any>[] {
       if (orch.hasPendingPlan()) {
         return { content: '有团队计划待审批，请等用户批准后再派发成员。', isError: true }
       }
+      const agentType = input.subagent_type ?? 'general-purpose'
+      const def = registry.getAgent(agentType)
+      // 模型优先级：调用参数 > Agents 页覆盖 > inherit（undefined → 会话模型）
+      const model = resolveAgentModel(registry, agentType, input.model)
+      const readOnly = input.readOnly ?? def?.readOnly ?? false
+      // 工具：内置 agent 只应用 disallowedTools 黑名单；未知类型保留旧的 readOnly 白名单兼容
+      const toolSpec = def
+        ? { builtin: true as const, disallowedTools: def.disallowedTools ?? [] }
+        : input.readOnly
+          ? { tools: ['Read', 'Glob', 'Grep', 'SendMessage', 'ListPeers', 'CheckMessages', 'CompleteTask'] }
+          : {}
       const out = await orch.spawnSubAgent({
         name: input.name,
-        agentType: input.subagent_type ?? 'general-purpose',
+        agentType,
         prompt: input.prompt,
         role: input.role,
-        readOnly: input.readOnly,
-        model: input.model,
+        readOnly,
+        model,
         maxTurns: input.maxTurns,
-        toolSpec: input.readOnly
-          ? { tools: ['Read', 'Glob', 'Grep', 'SendMessage', 'ListPeers', 'CheckMessages', 'CompleteTask'] }
-          : {},
+        toolSpec,
+        systemPrompt: def?.systemPrompt,
+        permissionMode: def?.permissionMode,
       })
       return { content: out || '（子 agent 完成，无文本输出）', isError: false }
     },

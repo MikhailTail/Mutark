@@ -241,3 +241,159 @@ export async function fetchTrajectory(baseUrl: string, sessionId: string): Promi
   if (data.error) throw new Error(data.error)
   return data as TrajectoryData
 }
+
+// ---------------------------------------------------------------------------
+// 技能（Skill）
+// ---------------------------------------------------------------------------
+
+export interface SkillItem {
+  name: string
+  description: string
+  whenToUse?: string
+  version?: string
+  source: string
+  userInvocable: boolean
+  disableModelInvocation: boolean
+  enabled: boolean
+  estTokens: number
+  shadowedBy?: string
+}
+
+export async function fetchSkills(baseUrl: string, cwd: string): Promise<SkillItem[]> {
+  const res = await fetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.skills as SkillItem[]
+}
+
+export async function fetchSkillDetail(
+  baseUrl: string,
+  cwd: string,
+  name: string,
+): Promise<{ name: string; source: string; enabled: boolean; version?: string; body: string }> {
+  const res = await fetch(`${baseUrl}/api/skills/preview?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(name)}`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data
+}
+
+export async function setSkillEnabled(baseUrl: string, cwd: string, name: string, enabled: boolean): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, enabled }),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+}
+
+// ---------------------------------------------------------------------------
+// 插件（Plugin）/ 连接器（Connector）
+// ---------------------------------------------------------------------------
+
+export interface PluginSkillRef {
+  /** 全名（pluginName:skillDir） */
+  name: string
+  dir: string
+}
+
+export interface PluginItem {
+  name: string
+  version: string
+  description: string
+  enabled: boolean
+  marketplace?: string
+  connectorId?: string
+  skills: PluginSkillRef[]
+  skillTokens: number
+}
+
+export interface ConnectorItem {
+  id: string
+  name: string
+  icon: string
+  description: string
+  supported: boolean
+  installed: boolean
+  enabled?: boolean
+  installedPlugin?: string
+}
+
+export async function fetchPlugins(baseUrl: string): Promise<PluginItem[]> {
+  const res = await fetch(`${baseUrl}/api/plugins`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.plugins as PluginItem[]
+}
+
+export async function postPluginAction(
+  baseUrl: string,
+  action: 'enable' | 'disable' | 'uninstall' | 'reload',
+  name?: string,
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/plugins/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(name ? { name } : {}),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+}
+
+export async function fetchConnectors(baseUrl: string): Promise<ConnectorItem[]> {
+  const res = await fetch(`${baseUrl}/api/connectors`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.connectors as ConnectorItem[]
+}
+
+export async function postConnectorAction(
+  baseUrl: string,
+  id: string,
+  action: 'prepare' | 'authenticate' | 'remove',
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/connectors/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+}
+
+// ---------------------------------------------------------------------------
+// 内置 Agents
+// ---------------------------------------------------------------------------
+
+export interface AgentItem {
+  agentType: string
+  whenToUse: string
+  source: string
+  color?: string
+  background?: boolean
+  readOnly: boolean
+  /** 展示用：override ?? 'inherit' */
+  model: string
+  modelOverride: string | null
+  /** cc-haha 默认建议（仅展示） */
+  builtinDefaultModel: string
+  disallowedTools: string[]
+  toolCount: number
+}
+
+export async function fetchAgents(baseUrl: string): Promise<AgentItem[]> {
+  const res = await fetch(`${baseUrl}/api/agents`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.agents as AgentItem[]
+}
+
+export async function setAgentModel(baseUrl: string, agentType: string, model: string | null): Promise<void> {
+  const res = await fetch(`${baseUrl}/api/agents`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ agentType, model }),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+}

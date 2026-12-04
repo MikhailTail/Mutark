@@ -86,14 +86,30 @@ export function useMutarkSettings(baseUrl: string) {
   const [providersStore, setProvidersStore] = useState<ProvidersStore>(() =>
     loadProvidersStore(initial.provider),
   )
-  const [provider, setProvider] = useState<ProviderInput>(
-    initial.provider ?? {
-      providerId: 'anthropic',
-      apiFormat: 'anthropic',
-      apiKey: '',
-      defaultModel: 'claude-sonnet-4-20250514',
-    },
-  )
+  // 会话使用的 provider：优先取多 provider 列表里的默认项（含其 apiKey/模型），
+  // 否则回退旧 settings 的 provider，最后兜底空配置。
+  const [provider, setProvider] = useState<ProviderInput>(() => {
+    const store = loadProvidersStore(initial.provider)
+    const def = store.providers.find(p => p.id === store.defaultId) ?? store.providers[0]
+    if (def) {
+      return {
+        providerId: def.providerId,
+        apiFormat: def.apiFormat,
+        apiKey: def.apiKey,
+        baseURL: def.baseURL,
+        defaultModel: def.defaultModel,
+        ...(def.contextWindow ? { contextWindow: def.contextWindow } : {}),
+      }
+    }
+    return (
+      initial.provider ?? {
+        providerId: 'anthropic',
+        apiFormat: 'anthropic',
+        apiKey: '',
+        defaultModel: 'claude-sonnet-4-20250514',
+      }
+    )
+  })
   const [baseURL, setProviderBaseURL] = useState(initial.baseURL ?? '')
   const [cwd, setCwd] = useState(initial.cwd ?? '.')
   const [permissionMode, setPermissionMode] = useState(initial.permissionMode ?? 'default')

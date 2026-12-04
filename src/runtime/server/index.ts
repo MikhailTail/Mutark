@@ -18,6 +18,10 @@ import { PROVIDER_PRESETS } from '../proxy/presets.js'
 import { fetchModels, testConnection, type ProbeConfig } from '../proxy/probe.js'
 import { readTree, readFileContent, safeResolve } from './fsApi.js'
 import { buildTrajectory } from './trajectory.js'
+import { parseSlash } from '../skills/command.js'
+import { handleSkillsHttp } from './skillApi.js'
+import { handlePluginsHttp } from './pluginApi.js'
+import { handleAgentsHttp } from './agentsApi.js'
 import { handleSwarmHttp } from './swarmApi.js'
 import { extname } from 'node:path'
 
@@ -148,6 +152,18 @@ const server = Bun.serve<WsData>({
       return handleTrajectory(url, corsHeaders)
     }
 
+    // --- 技能 REST（列表/详情/启停） ---
+    const skillRes = await handleSkillsHttp(req, url, manager, corsHeaders)
+    if (skillRes) return skillRes
+
+    // --- 插件 / 连接器 REST（列表/安装/启停/卸载） ---
+    const pluginRes = await handlePluginsHttp(req, url, manager, corsHeaders)
+    if (pluginRes) return pluginRes
+
+    // --- 内置 Agent REST（列表 / 模型覆盖） ---
+    const agentRes = await handleAgentsHttp(req, url, manager, corsHeaders)
+    if (agentRes) return agentRes
+
     // --- Swarm REST（快照/分页/raw/view.html/frame） ---
     if (url.pathname.startsWith('/api/swarm/')) {
       const swarmMatch = url.pathname.match(/^\/api\/swarm\/([^/]+)/)
@@ -204,18 +220,33 @@ const server = Bun.serve<WsData>({
           await replayTo(ws, ws.data.sessionId, msg.lastSeq)
           break
         case 'user_message': {
-          // 首条用户消息自动作为会话标题（后端权威，重启/侧栏可见）
           const sid = ws.data.sessionId
+          // 斜杠命令：/技能名 [args] → 模型拿正文，界面只显示 /名称 参数
+          let text = msg.text
+          let displayText: string | undefined
+          let skillMeta = msg.skill
+          const slash = parseSlash(text)
+          if (slash) {
+            const res = manager.expandSkillCommand(sid, slash.name, slash.args)
+            if ('error' in res) {
+              manager.emitNotice(sid, res.error, 'error')
+              break
+            }
+            text = res.modelText
+            displayText = res.displayText
+            skillMeta = res.skill
+          }
+          // 首条用户消息自动作为会话标题（后端权威，重启/侧栏可见）
           const row = manager.getIndexDb().getSession(sid)
           if (row && !row.title) {
-            const title = (msg.text.trim().split('\n')[0] ?? '').slice(0, 40)
+            const title = (slash ? `/${slash.name} ${slash.args}`.trim() : text.trim().split('\n')[0] ?? '').slice(0, 40)
             if (title) manager.getIndexDb().updateSessionMeta(sid, { title })
           }
           // 刷新活跃时间
           manager.getIndexDb().updateSessionMeta(sid, {})
           try {
             // swarm 模式下允许 busy 排队；legacy 保持运行中抛错
-            await manager.submitUserMessage(sid, msg.text, msg.attachments)
+            await manager.submitUserMessage(sid, text, msg.attachments, skillMeta, displayText)
           } catch (err) {
             safeSend(ws, JSON.stringify({ kind: 'error', message: (err as Error).message }))
           }

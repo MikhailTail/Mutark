@@ -6,9 +6,23 @@
  */
 
 import { useEffect, useState } from 'react'
-import type { ProviderInput, ProviderPreset } from '../../api/client'
+import { fetchSkillDetail, type ProviderInput, type ProviderPreset } from '../../api/client'
 import { RichSelect } from '../chat/RichSelect'
 import type { SavedProvider } from '../../hooks/useMutarkSettings'
+import { useSkillStore } from '../../stores/skillStore'
+import { PluginsTab } from './PluginsTab'
+import { AgentsTab } from './AgentsTab'
+import { ProviderIcon } from '../../components/BrandIcon'
+
+const SKILL_SOURCE_LABEL: Record<string, string> = {
+  'mutark-user': 'Mutark · 用户',
+  'mutark-project': 'Mutark · 项目',
+  'claude-user': 'Claude · 用户',
+  'agents-user': 'Agents · 用户',
+  'claude-project': 'Claude · 项目',
+  'agents-project': 'Agents · 项目',
+  plugin: '插件',
+}
 import {
   IconShield,
   IconBolt,
@@ -17,6 +31,7 @@ import {
   IconPick,
   IconChip,
   IconChat,
+  IconSkill,
   IconTag,
   IconMinimize,
   IconPower,
@@ -69,6 +84,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
   // 设置分区（左侧可拖动 tab 条）
   const ALL_TABS = [
     { key: 'provider', label: '模型与供应商', icon: <IconChip size={15} /> },
+    { key: 'skills', label: '技能', icon: <IconSkill size={15} /> },
+    { key: 'plugins', label: '插件', icon: <IconSkill size={15} /> },
+    { key: 'agents', label: 'Agents', icon: <IconChip size={15} /> },
     { key: 'session', label: '会话', icon: <IconChat size={15} /> },
   ]
   type TabKey = (typeof ALL_TABS)[number]['key']
@@ -77,7 +95,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
     try {
       const raw = localStorage.getItem('mutark.settings.tabs')
       const saved = raw ? (JSON.parse(raw) as TabKey[]) : null
-      if (saved && saved.length === ALL_TABS.length && ALL_TABS.every(t => saved.includes(t.key))) return saved
+      if (saved) {
+        // 过滤掉已不存在的 key，并把新增的 tab 追加到末尾（保留用户已排序顺序）
+        const known = new Set(ALL_TABS.map(t => t.key))
+        const filtered = saved.filter(k => known.has(k)) as TabKey[]
+        for (const t of ALL_TABS) if (!filtered.includes(t.key)) filtered.push(t.key)
+        if (filtered.length > 0) return filtered
+      }
     } catch {
       /* ignore */
     }
@@ -214,6 +238,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     </span>
                     <div className="provider-card-main" onClick={() => props.setDefaultProvider(prov.id)}>
                       <span className={`provider-dot ${isDefault ? 'on' : ''}`} />
+                      <ProviderIcon
+                        providerId={prov.providerId}
+                        name={prov.name}
+                        baseURL={prov.baseURL}
+                        size={18}
+                        className="provider-brand-icon"
+                      />
                       <span className="provider-name">{prov.name || prov.providerId}</span>
                       <span className="provider-tag">{prov.apiFormat === 'openai-compat' ? 'OpenAI Chat' : 'Anthropic'}</span>
                       {isDefault && <span className="provider-default-badge">默认</span>}
@@ -293,8 +324,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           props.presets.find(x => x.id === ed.providerId)?.name ??
                           (ed.providerId === 'anthropic' ? 'Claude 官方' : ed.providerId)
                         }
-                        options={(props.presets.length === 0 ? [{ id: 'anthropic', name: 'Claude 官方' }] : props.presets).map(
-                          x => ({ value: x.id, label: x.name, icon: <IconTag /> }),
+                        options={(props.presets.length === 0 ? [{ id: 'anthropic', name: 'Claude 官方', baseURL: '' }] : props.presets).map(
+                          x => ({
+                            value: x.id,
+                            label: x.name,
+                            icon: <ProviderIcon providerId={x.id} name={x.name} baseURL={x.baseURL} size={16} />,
+                          }),
                         )}
                         onChange={v => {
                           const preset = props.presets.find(x => x.id === v)
@@ -356,6 +391,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 )
               })()}
           </section>
+          )}
+
+          {activeTab === 'skills' && <SkillsTab baseUrl={props.baseUrl} cwd={props.cwd} />}
+
+          {activeTab === 'plugins' && <PluginsTab baseUrl={props.baseUrl} />}
+
+          {activeTab === 'agents' && (
+            <AgentsTab baseUrl={props.baseUrl} modelOptions={props.modelOptions} providers={props.providers} />
           )}
 
           {activeTab === 'session' && (
@@ -439,5 +482,187 @@ function CloseActionField() {
         ]}
       />
     </div>
+  )
+}
+
+/** 设置 → 技能：列出本机技能，支持查看详情与启用/禁用 */
+function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
+  const skills = useSkillStore(s => s.skills)
+  const loading = useSkillStore(s => s.loading)
+  const error = useSkillStore(s => s.error)
+  const load = useSkillStore(s => s.load)
+  const reload = useSkillStore(s => s.reload)
+  const toggle = useSkillStore(s => s.toggle)
+  const [detail, setDetail] = useState<{ name: string; body: string } | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    void load(baseUrl, cwd)
+  }, [baseUrl, cwd, load])
+
+  const openDetail = async (name: string) => {
+    if (detail?.name === name) {
+      setDetail(null)
+      return
+    }
+    try {
+      const d = await fetchSkillDetail(baseUrl, cwd, name)
+      setDetail({ name, body: d.body })
+    } catch (e) {
+      window.alert((e as Error).message)
+    }
+  }
+
+  const doToggle = async (name: string, enabled: boolean) => {
+    setBusy(name)
+    try {
+      await toggle(name, enabled)
+    } catch (e) {
+      window.alert((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const sourceLabel = (s: string) => SKILL_SOURCE_LABEL[s] ?? s
+  // 作用范围：用户级(全局) / 项目级 / 插件
+  const scopeOf = (src: string): 'user' | 'project' | 'plugin' => {
+    if (src.includes('project')) return 'project'
+    if (src.includes('plugin')) return 'plugin'
+    return 'user'
+  }
+
+  const q = query.trim().toLowerCase()
+  const filtered = q
+    ? skills.filter(
+        s =>
+          s.name.toLowerCase().includes(q) ||
+          (s.description || '').toLowerCase().includes(q) ||
+          (s.whenToUse || '').toLowerCase().includes(q) ||
+          sourceLabel(s.source).toLowerCase().includes(q),
+      )
+    : skills
+
+  const totalTokens = skills.reduce((n, s) => n + s.estTokens, 0)
+  const sourceTypes = new Set(skills.map(s => s.source)).size
+
+  const groups: Array<{ key: 'user' | 'project' | 'plugin'; title: string; icon: string }> = [
+    { key: 'user', title: '用户级（全局生效）', icon: '👤' },
+    { key: 'project', title: '项目级（项目生效）', icon: '📁' },
+    { key: 'plugin', title: '插件', icon: '🧩' },
+  ]
+
+  const renderCard = (s: (typeof skills)[number]) => {
+    const isOpen = detail?.name === s.name
+    return (
+      <div key={s.name}>
+        <div className={`skill-row ${s.enabled ? '' : 'disabled'}`}>
+          <span className={`skill-dot ${s.enabled ? 'on' : ''}`} title={s.enabled ? '已启用' : '已禁用'} />
+          <div className="skill-row-main" onClick={() => void openDetail(s.name)}>
+            <div className="skill-row-head">
+              <span className="skill-name">{s.name}</span>
+              {s.version && <span className="skill-version">v{s.version}</span>}
+              {s.userInvocable && <code className="skill-slash">/{s.name}</code>}
+              <span className="skill-source-tag">{sourceLabel(s.source)}</span>
+            </div>
+            <div className="skill-desc">{s.whenToUse || s.description || '（无描述）'}</div>
+            <div className="skill-sub">
+              <span>≈ {s.estTokens} tokens</span>
+              {s.shadowedBy && <span> · 同名被 {sourceLabel(s.shadowedBy)} 覆盖</span>}
+              {!s.enabled && <span> · 已禁用：不注入模型、不可 / 触发</span>}
+            </div>
+          </div>
+          <div className="skill-row-actions">
+            <label className="skill-toggle" title={s.enabled ? '禁用' : '启用'}>
+              <input
+                type="checkbox"
+                checked={s.enabled}
+                disabled={busy === s.name}
+                onChange={e => void doToggle(s.name, e.target.checked)}
+              />
+              <span className="skill-toggle-track"><span className="skill-toggle-thumb" /></span>
+            </label>
+            <button className="skill-act" onClick={() => void openDetail(s.name)}>
+              {isOpen ? '收起' : '详情'}
+            </button>
+          </div>
+        </div>
+        {isOpen && detail && <pre className="skill-body">{detail.body || '（空）'}</pre>}
+      </div>
+    )
+  }
+
+  return (
+    <section className="settings-section skill-section">
+      <div className="skill-header">
+        <div>
+          <h3>技能</h3>
+          <p className="provider-desc">
+            技能扩展模型能力。可放置于 ~/.mutark/skills、~/.claude/skills、~/.agents/skills 及项目同名目录（Mutark 优先）。
+          </p>
+        </div>
+        <button className="settings-btn" onClick={() => void reload()} disabled={loading}>
+          {loading ? '…' : '↻ 刷新'}
+        </button>
+      </div>
+
+      {/* 搜索框 */}
+      <div className="skill-search">
+        <span className="skill-search-icon">🔍</span>
+        <input
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="搜索技能名称、描述或来源…"
+          spellCheck={false}
+        />
+      </div>
+
+      {/* 统计卡 */}
+      <div className="skill-stats">
+        <div className="skill-stat">
+          <div className="skill-stat-label">技能总数</div>
+          <div className="skill-stat-value">{skills.length}</div>
+        </div>
+        <div className="skill-stat">
+          <div className="skill-stat-label">来源类型</div>
+          <div className="skill-stat-value">{sourceTypes}</div>
+        </div>
+        <div className="skill-stat">
+          <div className="skill-stat-label">预估 tokens</div>
+          <div className="skill-stat-value">约 {totalTokens}</div>
+        </div>
+      </div>
+
+      {error && <div className="settings-probe err">✗ {error}</div>}
+
+      {!loading && skills.length === 0 && (
+        <div className="settings-empty">
+          未发现技能。在 ~/.mutark/skills/&lt;名称&gt;/SKILL.md 放置技能即可。
+        </div>
+      )}
+
+      {/* 按作用范围分组 */}
+      {groups.map(g => {
+        const items = filtered.filter(s => scopeOf(s.source) === g.key)
+        if (items.length === 0) return null
+        const tokens = items.reduce((n, s) => n + s.estTokens, 0)
+        return (
+          <div key={g.key} className="skill-group">
+            <div className="skill-group-head">
+              <span className="skill-group-title">
+                <span className="skill-group-icon">{g.icon}</span>
+                {g.title} <span className="skill-group-count">{items.length}</span>
+              </span>
+              <span className="skill-group-tokens">约 {tokens}</span>
+            </div>
+            <div className="skill-list">{items.map(renderCard)}</div>
+          </div>
+        )
+      })}
+      {filtered.length === 0 && skills.length > 0 && (
+        <div className="settings-empty">没有匹配「{query}」的技能</div>
+      )}
+    </section>
   )
 }

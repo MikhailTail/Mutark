@@ -195,6 +195,8 @@ async function createWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // 内置浏览器用 <webview> 标签（独立渲染进程），沙箱窗口需显式开启
+      webviewTag: true,
     },
   })
 
@@ -204,6 +206,16 @@ async function createWindow(): Promise<void> {
   // 最大化/还原状态变化 → 通知渲染层切换窗口按钮图标
   mainWindow.on('maximize', () => mainWindow?.webContents.send('mutark:win-maximized-changed', true))
   mainWindow.on('unmaximize', () => mainWindow?.webContents.send('mutark:win-maximized-changed', false))
+
+  // 开发者工具快捷键：F12 或 Ctrl+Shift+I 打开/关闭（无菜单栏时用）
+  mainWindow.webContents.on('before-input-event', (_e, input) => {
+    if (input.type !== 'keyDown') return
+    const isF12 = input.key === 'F12'
+    const isInspect = (input.control || input.meta) && input.shift && input.key.toLowerCase() === 'i'
+    if (isF12 || isInspect) {
+      mainWindow?.webContents.toggleDevTools()
+    }
+  })
 
   // 关闭前保存窗口状态；按设置决定「最小化到托盘」还是「退出」
   const win = mainWindow

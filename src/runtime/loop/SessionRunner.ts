@@ -166,6 +166,8 @@ export class SessionRunner {
   private inputQueue: Array<{
     text: string
     attachments?: UserAttachment[]
+    skill?: { name: string }
+    displayText?: string
     injected?: 'swarm'
     boardSeq?: number
     marker?: string
@@ -304,12 +306,12 @@ export class SessionRunner {
   }
 
   /** 用户发来一条消息，触发一个回合（legacy 同步语义：运行中直接抛错） */
-  async sendUserMessage(text: string, attachments?: UserAttachment[]): Promise<void> {
+  async sendUserMessage(text: string, attachments?: UserAttachment[], skill?: { name: string }, displayText?: string): Promise<void> {
     if (this.running) {
       throw new Error('会话正在运行中')
     }
     if (this.closed) throw new Error('会话已关闭')
-    await this.runTurnTracked({ text, attachments })
+    await this.runTurnTracked({ text, attachments, skill, displayText })
   }
 
   /** 会话关闭：拒绝新输入、中断当前回合并等待其收敛（最多 5s） */
@@ -348,7 +350,7 @@ export class SessionRunner {
    */
   enqueueInput(
     text: string,
-    meta?: { attachments?: UserAttachment[]; injected?: 'swarm'; boardSeq?: number; marker?: string },
+    meta?: { attachments?: UserAttachment[]; skill?: { name: string }; displayText?: string; injected?: 'swarm'; boardSeq?: number; marker?: string },
   ): 'started' | 'queued' | 'rejected' {
     if (this.closed) return 'rejected'
     this.inputQueue.push({ text, ...meta })
@@ -380,7 +382,7 @@ export class SessionRunner {
     }
   }
 
-  private runTurnTracked(input: { text: string; attachments?: UserAttachment[]; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
+  private runTurnTracked(input: { text: string; attachments?: UserAttachment[]; skill?: { name: string }; displayText?: string; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
     const p = this.runTurn(input)
     this.currentTurn = p
     p.then(
@@ -395,7 +397,7 @@ export class SessionRunner {
   }
 
   /** 跑一个回合（统一入口：用户消息 / 板注入） */
-  private async runTurn(input: { text: string; attachments?: UserAttachment[]; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
+  private async runTurn(input: { text: string; attachments?: UserAttachment[]; skill?: { name: string }; displayText?: string; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
     const { text } = input
     this.running = true
     this.interruptedEmittedThisTurn = false
@@ -409,10 +411,11 @@ export class SessionRunner {
 
     const userBlocks = buildUserContentBlocks(text, input.attachments)
     this.messages.push({ role: 'user', content: userBlocks })
-    // 用户消息也作为事件落盘（否则重开历史会话会丢失用户说的话）
+    // 用户消息也作为事件落盘。斜杠技能：气泡显示 /名称 参数，模型上下文用完整正文。
     this.enqueueEmit('user_message', {
-      text,
+      text: input.displayText ?? text,
       ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+      ...(input.skill ? { skill: input.skill } : {}),
       ...(input.injected ? { injected: input.injected } : {}),
       ...(input.boardSeq !== undefined ? { boardSeq: input.boardSeq } : {}),
       ...(input.marker ? { marker: input.marker } : {}),

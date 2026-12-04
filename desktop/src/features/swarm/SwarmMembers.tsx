@@ -4,6 +4,7 @@
 
 import { useMemo, useState } from 'react'
 import { MarkdownContent } from '../chat/MarkdownContent'
+import { useDrawerResize } from './useDrawerResize'
 import type { SwarmMemberView } from '../../stores/swarmStore'
 
 const STATE_ORDER: Record<string, number> = { working: 0, waiting: 1, stopped: 2, killed: 3 }
@@ -28,6 +29,7 @@ export function SwarmMembers({
   onOpenCoordinator: () => void
 }) {
   const [showKilled, setShowKilled] = useState(false)
+  const { width: drawerWidth, onResizeStart } = useDrawerResize()
   const sorted = useMemo(() => {
     return [...members]
       .filter(m => showKilled || m.state !== 'killed')
@@ -100,7 +102,13 @@ export function SwarmMembers({
       </div>
 
       {selected && selectedMember && (
-        <aside className="swarm-member-drawer">
+        <>
+          <div
+            className="swarm-drawer-resizer"
+            onMouseDown={onResizeStart}
+            title="拖动调整宽度（向左拉可加宽对话区）"
+          />
+        <aside className="swarm-member-drawer" style={{ ["--drawer-w" as string]: `${drawerWidth}px` }}>
           <div className="swarm-drawer-head">
             <span>@{selectedMember.name} 的会话</span>
             <button className="swarm-link" onClick={() => onSelect(null)}>
@@ -149,6 +157,7 @@ export function SwarmMembers({
             })}
           </div>
         </aside>
+        </>
       )}
     </div>
   )

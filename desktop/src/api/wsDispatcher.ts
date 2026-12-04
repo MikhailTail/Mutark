@@ -12,6 +12,7 @@ import { useSessionStore } from '../stores/sessionStore'
 import { useTeamStore } from '../stores/teamStore'
 import { usePlanStore } from '../stores/planStore'
 import { useSwarmStore } from '../stores/swarmStore'
+import { useSkillStore } from '../stores/skillStore'
 
 export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
   let pendingText = ''
@@ -232,6 +233,12 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         break
       case 'mailbox_event':
         ts.addComm(sessionId, { ...p, ts: msg.event.ts ?? Date.now() })
+        break
+      case 'skills_updated':
+        void useSkillStore.getState().reload()
+        break
+      case 'notice':
+        if (typeof p.text === 'string') ss.addSystem(sessionId, p.text)
         break
       case 'todo_updated':
         ss.setTodos(sessionId, Array.isArray(p.todos) ? p.todos : [])

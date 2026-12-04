@@ -10,6 +10,7 @@ import { useTeamAgent, useTeamAgentMessages, type AgentChatItem } from '../../st
 import type { ChatItem } from '../../stores/sessionStore'
 import { ToolCallRow } from '../chat/ToolCallRow'
 import { MarkdownContent } from '../chat/MarkdownContent'
+import { IconSend } from '../../components/icons'
 
 let seq = 0
 const nextId = () => `agent-item-${++seq}`
@@ -115,8 +116,13 @@ export function AgentChatPanel({
             disabled={running}
             rows={2}
           />
-          <button className="send-btn send" onClick={submit} disabled={running || !draft.trim()} title="发送">
-            ↑
+          <button
+            className="composer-send send"
+            onClick={submit}
+            disabled={running || !draft.trim()}
+            title="发送"
+          >
+            <IconSend size={18} />
           </button>
         </div>
       )}

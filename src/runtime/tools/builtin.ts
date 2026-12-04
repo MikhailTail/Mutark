@@ -263,12 +263,13 @@ export function detectCwdEscape(command: string, cwd: string): string | null {
 export const BashTool: Tool<{ command: string; timeout?: number }> = {
   name: 'Bash',
   description:
-    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。注意：Bash 仅拦截 cd 越界的常见误操作，不构成安全沙箱——读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
+    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。timeout 单位为秒（可选，默认 120，最大 600）。注意：Bash 仅拦截 cd 越界的常见误操作，不构成安全沙箱——读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
   category: 'shell',
   isReadOnly: false,
   inputSchema: z.object({
     command: z.string(),
-    timeout: z.number().int().positive().optional(),
+    /** 超时（秒）；默认 120，上限 600。此前按毫秒处理导致长命令被秒杀（exit 143）。 */
+    timeout: z.number().int().positive().optional().describe('超时时间（秒），默认 120，最大 600'),
   }),
   displayName: i => `Bash: ${i.command.slice(0, 80)}`,
   async execute(input, ctx): Promise<ToolResult> {
@@ -292,14 +293,18 @@ export const BashTool: Tool<{ command: string; timeout?: number }> = {
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const timeoutMs = input.timeout ?? 120_000
+    // input.timeout 单位是**秒**（默认 120s，夹在 1s..600s）；转毫秒。
+    // 历史上的 bug：直接当毫秒用，模型传 60/180 → 60/180ms 即被 kill，表现为 exit 143。
+    const timeoutSec = Math.min(600, Math.max(1, input.timeout ?? 120))
+    let timedOut = false
     const timer = setTimeout(() => {
+      timedOut = true
       try {
         proc.kill()
       } catch {
         /* ignore */
       }
-    }, timeoutMs)
+    }, timeoutSec * 1000)
 
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -317,8 +322,9 @@ export const BashTool: Tool<{ command: string; timeout?: number }> = {
       return `${s.slice(0, HEAD)}\n\n... [输出过长，已省略 ${omitted} 字符] ...\n\n${s.slice(-(MAX_OUT - HEAD))}`
     }
     const combined = truncate([truncate(stdout), truncate(stderr)].filter(Boolean).join('\n--- stderr ---\n'))
+    const timeoutNote = timedOut ? `\n[命令超过 ${timeoutSec}s 被终止；可传更大的 timeout（秒，最大 600）]` : ''
     return {
-      content: `exit ${code}\n${combined}`.trim(),
+      content: `exit ${code}${timeoutNote}\n${combined}`.trim(),
       isError: code !== 0,
     }
   },

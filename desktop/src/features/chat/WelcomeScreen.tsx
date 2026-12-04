@@ -4,10 +4,13 @@
  * 居中插画/标题 + 输入框（含附件 / 权限 / 模型工具栏，提交即新建会话）+ 快捷建议 + 最近会话。
  */
 
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionRow } from '../../api/client'
 import { RichSelect, type RichOption } from './RichSelect'
-import { IconChip, IconShield, IconBolt, IconPlay, IconBan, IconPick } from '../../components/icons'
+import { SlashMenu } from './SlashMenu'
+import { useSkillStore } from '../../stores/skillStore'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSend } from '../../components/icons'
+import { ModelIcon } from '../../components/BrandIcon'
 
 /** 权限模式选项（与主对话工具栏一致） */
 const PERMISSION_OPTIONS: RichOption[] = [
@@ -60,6 +63,8 @@ export function WelcomeScreen({
   onChangePermissionMode,
   reasoning,
   onChangeReasoning,
+  baseUrl,
+  cwd,
 }: {
   recentSessions: SessionRow[]
   onOpenSession: (id: string) => void
@@ -71,10 +76,59 @@ export function WelcomeScreen({
   onChangePermissionMode: (mode: string) => void
   reasoning: number | null
   onChangeReasoning: (level: number | null) => void
+  /** runtime 基址与工作目录：欢迎页 "/" 面板加载技能用 */
+  baseUrl?: string
+  cwd?: string
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  /** 斜杠命令面板状态（与主输入栏一致） */
+  const [slashQuery, setSlashQuery] = useState<string | null>(null)
+  const [slashIdx, setSlashIdx] = useState(0)
+  const slashSkills = useSkillStore(s => s.skills)
+  const slashCandidates = useMemo(() => {
+    if (slashQuery === null) return []
+    const q = slashQuery.toLowerCase()
+    return slashSkills
+      .filter(
+        s =>
+          s.enabled &&
+          s.userInvocable &&
+          (s.name.toLowerCase().startsWith(q) || (s.name.includes(':') && s.name.toLowerCase().split(':')[1]!.startsWith(q))),
+      )
+      .slice(0, 8)
+  }, [slashQuery, slashSkills])
+
+  // 挂载即预加载技能：避免 baseUrl 尚未就绪时输入导致首次加载被跳过
+  useEffect(() => {
+    if (baseUrl) void useSkillStore.getState().load(baseUrl, cwd ?? '')
+  }, [baseUrl, cwd])
+
+  /** 输入变化：以 / 开头且无空格 → 打开斜杠面板（技能未加载/列表为空时重试加载） */
+  const onTextChange = (value: string) => {
+    setText(value)
+    const m = /^\/([^\s]*)$/.exec(value)
+    if (m) {
+      setSlashQuery(m[1] ?? '')
+      setSlashIdx(0)
+      const sk = useSkillStore.getState()
+      if (baseUrl) {
+        if (!sk.loaded) void sk.load(baseUrl, cwd ?? '')
+        else if (sk.skills.length === 0) void sk.reload()
+      }
+    } else {
+      setSlashQuery(null)
+    }
+  }
+
+  /** 选中技能：回填 "/技能名 "（由后端解析展开），不自动发送 */
+  const pickSkill = (name: string) => {
+    setText(`/${name} `)
+    setSlashQuery(null)
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }
 
   const submit = () => {
     const t = text.trim()
@@ -112,7 +166,10 @@ export function WelcomeScreen({
   const modelOptions = modelChoices.map(c => c.model)
   const modelOpts: RichOption[] = (modelOptions.includes(activeModel) ? modelOptions : [activeModel, ...modelOptions])
     .filter(Boolean)
-    .map(m => ({ value: m, label: m, description: modelChoices.find(c => c.model === m)?.provider, icon: <IconChip /> }))
+    .map(m => {
+      const provider = modelChoices.find(c => c.model === m)?.provider
+      return { value: m, label: m, description: provider, icon: <ModelIcon model={m} providerName={provider} size={16} /> }
+    })
 
   return (
     <div className="welcome">
@@ -150,10 +207,11 @@ export function WelcomeScreen({
             </div>
           )}
           <textarea
+            ref={textareaRef}
             className="welcome-input"
-            placeholder="随便问点什么…"
+            placeholder="随便问点什么…（输入 / 选择技能）"
             value={text}
-            onChange={e => setText(e.target.value)}
+            onChange={e => onTextChange(e.target.value)}
             onPaste={e => {
               const pasted = Array.from(e.clipboardData.files)
               if (pasted.length > 0) {
@@ -161,7 +219,31 @@ export function WelcomeScreen({
                 addFiles(pasted)
               }
             }}
+            onBlur={() => setSlashQuery(null)}
             onKeyDown={e => {
+              // 斜杠面板打开时优先处理键盘（与主输入栏一致）
+              if (slashQuery !== null && slashCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setSlashIdx(i => (i + 1) % slashCandidates.length)
+                  return
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setSlashIdx(i => (i - 1 + slashCandidates.length) % slashCandidates.length)
+                  return
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  pickSkill(slashCandidates[slashIdx]?.name ?? slashCandidates[0]!.name)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setSlashQuery(null)
+                  return
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 submit()
@@ -169,6 +251,9 @@ export function WelcomeScreen({
             }}
             rows={3}
           />
+          {slashQuery !== null && slashCandidates.length > 0 && (
+            <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
+          )}
           <div className="welcome-composer-foot">
             <div className="welcome-tools">
               <button type="button" className="composer-icon-btn" title="添加文件" onClick={() => fileRef.current?.click()}>
@@ -198,7 +283,13 @@ export function WelcomeScreen({
                 value={activeModel}
                 options={modelOpts}
                 onChange={onChangeModel}
-                triggerIcon={<IconChip />}
+                triggerIcon={
+                  <ModelIcon
+                    model={activeModel}
+                    providerName={modelChoices.find(c => c.model === activeModel)?.provider}
+                    size={16}
+                  />
+                }
                 triggerLabel={activeModel}
                 title="选择模型"
               />
@@ -220,7 +311,7 @@ export function WelcomeScreen({
               />
             </div>
             <button className="welcome-send" onClick={submit} disabled={!text.trim() && files.length === 0} title="开始新对话">
-              ↑
+              <IconSend size={20} />
             </button>
           </div>
         </div>

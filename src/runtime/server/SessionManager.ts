@@ -36,6 +36,12 @@ import { AgentOrchestrator } from '../orchestrator/AgentOrchestrator.js'
 import { createOrchestratorTools } from '../orchestrator/orchestratorTools.js'
 import { AskUserQuestionTool } from '../tools/askUser.js'
 import { ExitPlanModeTool } from '../tools/planMode.js'
+import { SkillTool } from '../tools/skill.js'
+import { loadAll as loadAllSkills, setEnabled as setSkillEnabledCfg, getByName as getSkillByName } from '../skills/registry.js'
+import { setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
+import { AgentRegistry } from '../agents/registry.js'
+import type { AgentSummary } from '../agents/types.js'
+import type { SkillRecord } from '../skills/types.js'
 import { SwarmManager } from '../swarm/SwarmManager.js'
 import { swarmEnabled } from '../swarm/flags.js'
 
@@ -81,9 +87,12 @@ export class SessionManager {
   private baseDir: string
   private db: IndexDb
   private closed = false
+  /** 内置 agent 注册表（模型覆盖存 <baseDir>/agent-settings.json） */
+  private agentRegistry: AgentRegistry
 
   constructor(baseDir = join(homedir(), '.mutark')) {
     this.baseDir = baseDir
+    this.agentRegistry = new AgentRegistry(baseDir)
     this.db = new IndexDb(join(baseDir, 'index.sqlite'))
     // 恢复上次探测到的上下文窗口（例如 1M）。否则应用重启后会退回默认 200k。
     try {
@@ -185,8 +194,8 @@ export class SessionManager {
       cwd: params.cwd,
       allowedRoots: resolveAllowedRoots(params.provider),
       modelClient,
-      tools: getBuiltinTools(),
-      systemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+      tools: [...getBuiltinTools(), SkillTool],
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 8192,
       emitAgentSpawned: p => {
@@ -263,8 +272,8 @@ export class SessionManager {
       })
     })
 
-    // 主 agent 工具池 = 内置工具 + 编排工具
-    const tools = [...getBuiltinTools(), AskUserQuestionTool, ExitPlanModeTool, ...createOrchestratorTools(orchestrator)]
+    // 主 agent 工具池 = 内置工具 + 技能 + 编排工具
+    const tools = [...getBuiltinTools(), SkillTool, AskUserQuestionTool, ExitPlanModeTool, ...createOrchestratorTools(orchestrator, this.agentRegistry)]
 
     const opts: SessionRunnerOptions = {
       sessionId,
@@ -272,7 +281,7 @@ export class SessionManager {
       modelClient,
       tools,
       toolSpec: {},
-      systemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 8192,
       permissionMode: params.permissionMode,
@@ -315,8 +324,8 @@ export class SessionManager {
           modelClient,
           // 完整 legacy 工具集：退出 swarm 时原样恢复；进入 swarm 时由 SwarmManager 过滤掉编排工具
           coordinatorBaseTools: tools,
-          memberBaseTools: getBuiltinTools(),
-          baseSystemPrompt: params.systemPrompt ?? defaultSystemPrompt(),
+          memberBaseTools: [...getBuiltinTools(), SkillTool],
+          baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
           model,
           maxTokens: 8192,
           contextWindow,
@@ -374,6 +383,8 @@ export class SessionManager {
       updatedAt: now,
       lastSeq: eventLog.currentSeq,
     })
+    // 刷新全局活动 provider（有有效 apiKey 时），供旧会话恢复时回退使用
+    if (params.provider.apiKey) this.saveActiveProvider(params.provider)
     // 记录恢复所需的元信息（不覆盖已有标题）
     this.db.updateSessionMeta(sessionId, {
       model: params.model ?? params.provider.defaultModel,
@@ -451,6 +462,39 @@ export class SessionManager {
     }
   }
 
+  /** 全局活动 provider 文件（对齐 cc-haha：key 全局实时读取，会话不依赖旧快照） */
+  private activeProviderPath(): string {
+    return join(this.baseDir, 'active-provider.json')
+  }
+
+  /** 保存当前活动 provider（创建会话时刷新；apiKey 加密落盘） */
+  saveActiveProvider(provider: ProviderConfig): void {
+    try {
+      if (!existsSync(this.baseDir)) mkdirSync(this.baseDir, { recursive: true })
+      const data = {
+        providerId: provider.providerId,
+        apiFormat: provider.apiFormat,
+        apiKey: encryptSecret(provider.apiKey, this.baseDir),
+        baseURL: provider.baseURL,
+        defaultModel: provider.defaultModel,
+      }
+      writeFileSync(this.activeProviderPath(), JSON.stringify(data, null, 2), 'utf-8')
+    } catch {
+      /* 忽略写入失败 */
+    }
+  }
+
+  /** 读取全局活动 provider（解密 apiKey）；无则返回 null */
+  private loadActiveProvider(): { providerId: string; apiFormat: any; apiKey: string; baseURL?: string; defaultModel: string } | null {
+    try {
+      const p = JSON.parse(readFileSync(this.activeProviderPath(), 'utf-8'))
+      if (typeof p.apiKey === 'string') p.apiKey = decryptSecret(p.apiKey, this.baseDir)
+      return p
+    } catch {
+      return null
+    }
+  }
+
   /**
    * 恢复历史会话：若进程内已存在则直接复用；否则按 sqlite 里保存的
    * provider/model/permissionMode 重建 runner（jsonl 事件会自动回放）。
@@ -466,6 +510,19 @@ export class SessionManager {
       // apiKey 可能是密文（脱敏存储）；解密后重建 provider
       if (typeof p.apiKey === 'string') p.apiKey = decryptSecret(p.apiKey, this.baseDir)
       provider = p as ProviderConfig
+      // 对齐 cc-haha：会话旧快照若缺 apiKey（或用空 key 建的历史会话），
+      // 回退到全局活动 provider，避免"旧会话永久报无认证"。
+      const active = this.loadActiveProvider()
+      if (active) {
+        if (!provider.apiKey) {
+          provider.apiKey = active.apiKey
+          if (!provider.apiFormat) provider.apiFormat = active.apiFormat
+          if (!provider.providerId) provider.providerId = active.providerId
+          if (!provider.baseURL) provider.baseURL = active.baseURL
+        }
+        // 快照无 model 时也回退全局默认模型
+        if (!provider.defaultModel) provider.defaultModel = active.defaultModel
+      }
     } catch {
       return false
     }
@@ -667,15 +724,21 @@ export class SessionManager {
   }
 
   /** 用户消息入口：swarm 模式下允许排队（busy 不丢），legacy 保持互斥抛错 */
-  async submitUserMessage(sessionId: string, text: string, attachments?: import('../shared/events.js').UserAttachment[]): Promise<void> {
+  async submitUserMessage(
+    sessionId: string,
+    text: string,
+    attachments?: import('../shared/events.js').UserAttachment[],
+    skill?: { name: string },
+    displayText?: string,
+  ): Promise<void> {
     const runner = this.sessions.get(sessionId)
     if (!runner) throw new Error('会话不存在')
     const swarm = this.swarms.get(sessionId)
     if (swarm?.active) {
-      runner.enqueueInput(text, attachments ? { attachments } : undefined)
+      runner.enqueueInput(text, { ...(attachments ? { attachments } : {}), ...(skill ? { skill } : {}), ...(displayText ? { displayText } : {}) })
       return
     }
-    await runner.sendUserMessage(text, attachments)
+    await runner.sendUserMessage(text, attachments, skill, displayText)
   }
 
   /** 停止 swarm：全员 park、停 timer、不删板（可再唤醒） */
@@ -743,6 +806,150 @@ export class SessionManager {
     if (!runner) return false
     runner.setReasoning(level)
     return true
+  }
+
+  /** 列出某会话 cwd 下的技能（含已禁用，供设置页展示） */
+  listSkills(cwd: string): SkillRecord[] {
+    try {
+      return loadAllSkills({ cwd, baseDir: skillBaseDir() })
+    } catch {
+      return []
+    }
+  }
+
+  /** 内置 agent 列表（设置页 Agents 栏） */
+  listAgents(): AgentSummary[] {
+    return this.agentRegistry.listAgents()
+  }
+
+  /** 设置某 agent 的模型覆盖（null/空串 = 恢复继承会话模型）；返回 false 表示 agent 不存在 */
+  setAgentModel(agentType: string, model: string | null): boolean {
+    return this.agentRegistry.setAgentModel(agentType, model)
+  }
+
+  /** 读取某技能详情（正文去 frontmatter）；仅限注册表已知 name */
+  getSkillDetail(cwd: string, name: string): { record: SkillRecord; body: string } | null {
+    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    if (!rec) return null
+    try {
+      const raw = readFileSync(rec.file, 'utf-8')
+      const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+      return { record: rec, body }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 启用/禁用技能：写配置 → 对已打开会话热更新系统提示（禁用即时生效）→ 广播 skills_updated。
+   * 返回 false 表示技能不存在。
+   */
+  setSkillEnabled(cwd: string, name: string, enabled: boolean): boolean {
+    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    if (!rec) return false
+    setSkillEnabledCfg(skillBaseDir(), name, enabled)
+    const base = defaultSystemPrompt()
+    // 对每个已打开会话，按各自 cwd 重算提示并热更新（不丢历史）
+    for (const [sid, runner] of this.sessions) {
+      const scwd = this.sessionCwd.get(sid) ?? cwd
+      const b = skillsBlock(scwd)
+      const p = b ? `${base}\n\n${b}` : base
+      try {
+        const tp = runner.getToolsAndPrompt()
+        runner.setToolsAndPrompt(tp.tools, p)
+      } catch {
+        /* ignore */
+      }
+    }
+    // 广播让各会话的 / 面板与设置页刷新
+    this.broadcastSkillsUpdated('settings')
+    return true
+  }
+
+  /** 向所有已打开会话广播 skills_updated（统一热更新提示 + 通知前端） */
+  private broadcastSkillsUpdated(source: 'settings' | 'scan' | 'plugins'): void {
+    const base = defaultSystemPrompt()
+    for (const [sid, runner] of this.sessions) {
+      const scwd = this.sessionCwd.get(sid) ?? process.cwd()
+      const b = skillsBlock(scwd)
+      const p = b ? `${base}\n\n${b}` : base
+      try {
+        const tp = runner.getToolsAndPrompt()
+        runner.setToolsAndPrompt(tp.tools, p)
+      } catch {
+        /* ignore */
+      }
+      this.broadcast(sid, {
+        v: 1,
+        sessionId: sid,
+        seq: 0,
+        ts: Date.now(),
+        type: 'skills_updated',
+        payload: { source },
+      } as MutarkEvent)
+    }
+  }
+
+  /**
+   * 插件启停：写 installed_plugins.json → 热更新所有会话提示 → 广播。
+   * 返回 false 表示插件不存在。
+   */
+  setPluginEnabled(name: string, enabled: boolean): boolean {
+    try {
+      setPluginEnabledCfg(name, enabled, {})
+    } catch {
+      return false
+    }
+    this.broadcastSkillsUpdated('plugins')
+    return true
+  }
+
+  /** 重扫插件/技能（安装/卸载后调用），热更新并广播 */
+  reloadPlugins(): void {
+    this.broadcastSkillsUpdated('plugins')
+  }
+
+  /**
+   * 解析并展开 /技能名 命令为用户消息文本。
+   * 返回 { text, skill } 或 { error }。
+   */
+  expandSkillCommand(
+    sessionId: string,
+    name: string,
+    args: string,
+  ): { displayText: string; modelText: string; skill: { name: string } } | { error: string } {
+    const cwd = this.sessionCwd.get(sessionId) ?? process.cwd()
+    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    if (!rec) return { error: `未知技能命令 /${name}。可在 设置→技能 查看可用技能。` }
+    if (!rec.enabled) return { error: `技能「${rec.name}」已被禁用，请在 设置→技能 中启用。` }
+    if (!rec.userInvocable) return { error: `技能「${rec.name}」不开放用户直接触发（user-invocable: false）。` }
+    let raw: string
+    try {
+      raw = readFileSync(rec.file, 'utf-8')
+    } catch (err) {
+      return { error: `读取技能失败：${(err as Error).message}` }
+    }
+    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+    const parts = args.trim() ? args.trim().split(/\s+/) : []
+    const expanded = body
+      .replace(/\$ARGUMENTS|\$ARGS/g, args.trim())
+      .replace(/\$([1-9])/g, (_, n: string) => parts[Number(n) - 1] ?? '')
+    // 界面上只显示 /名称 参数；完整技能正文仅作为模型上下文（对齐 cc-haha）
+    const displayText = args.trim() ? `/${rec.name} ${args.trim()}` : `/${rec.name}`
+    const modelText = args.trim() ? `[技能 /${rec.name}] ${args.trim()}\n---\n${expanded}` : `[技能 /${rec.name}]\n---\n${expanded}`
+    return { displayText, modelText, skill: { name: rec.name } }
+  }
+
+  /** 向指定会话推一条瞬态提示（不落盘） */
+  emitNotice(sessionId: string, text: string, tone: 'info' | 'error' = 'info'): void {
+    this.broadcast(sessionId, {
+      v: 1,
+      sessionId,
+      seq: 0,
+      ts: Date.now(),
+      type: 'notice',
+      payload: { text, tone },
+    } as MutarkEvent)
   }
 
   subscribe(sessionId: string, fn: Subscriber): () => void {
@@ -853,6 +1060,7 @@ function makeSummarizer(
   }
 }
 
+/** 基础系统提示（不含技能清单） */
 export function defaultSystemPrompt(): string {
   return [
     '你是 Mutark 的编程助手，运行在用户本机的桌面应用中。',
@@ -861,4 +1069,50 @@ export function defaultSystemPrompt(): string {
     '需要澄清需求时用 AskUserQuestion 向用户提问（选项+自定义）。',
     '在计划模式（permission mode = plan）下：你只能只读探索，先充分调研并写出完整的实施计划，然后调用 ExitPlanMode 把计划提交给用户审批；用户批准后才可开始实施，被拒绝则按用户反馈修订计划后再次提交。',
   ].join('\n')
+}
+
+/** 本机技能根目录（与 registry 读取启停配置一致） */
+function skillBaseDir(): string {
+  return join(homedir(), '.mutark')
+}
+
+/** 读取 cwd 下可用技能（已启用、允许模型调用） */
+function availableSkills(cwd: string): SkillRecord[] {
+  try {
+    return loadAllSkills({ cwd, baseDir: skillBaseDir() }).filter(s => s.enabled && !s.disableModelInvocation)
+  } catch {
+    return []
+  }
+}
+
+/** 生成系统提示里的「可用技能」清单块（按约 4000 字符预算截断）；无技能返回空串 */
+export function skillsBlock(cwd: string): string {
+  const list = availableSkills(cwd)
+  if (list.length === 0) return ''
+  const lines = [
+    '<available_skills>（需要某技能时调用 Skill 工具获取正文；格式 Skill{skill:"名称", args:"可选参数"}）',
+  ]
+  const budget = 4000
+  let used = 0
+  let omitted = 0
+  for (const s of list) {
+    const line = `- ${s.name}: ${s.whenToUse || s.description || '(无描述)'}`
+    if (used + line.length > budget) {
+      omitted++
+      continue
+    }
+    lines.push(line)
+    used += line.length
+  }
+  if (omitted > 0) lines.push(`…另有 ${omitted} 个技能因篇幅截断`)
+  lines.push('用户也可直接以 /技能名 触发；插件技能名形如 plugin:skill。')
+  lines.push('</available_skills>')
+  return lines.join('\n')
+}
+
+/** 拼接基础提示 + 技能清单 */
+function composeSystemPrompt(cwd: string, custom?: string): string {
+  const base = custom ?? defaultSystemPrompt()
+  const block = skillsBlock(cwd)
+  return block ? `${base}\n\n${block}` : base
 }

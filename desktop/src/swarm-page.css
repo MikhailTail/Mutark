@@ -1,14 +1,16 @@
 /* Swarm UI —— 单色、低干扰，贴近 Antigravity swarm pane 的视觉语言 */
 
 .swarm-page {
-  /* 作为 .main（flex row）的子项，必须 flex:1 才能铺满主区域；
-     否则宽度按内容收缩，关系图会被挤在左边一小块。 */
+  /* 作为 .content-col（flex column）的子项：flex:1 填满上方标签栏之外的剩余空间。
+     不要再写 height:100%——那会按整个 content-col 高度计算，再多加上标签栏高度，
+     导致整页比窗口高、底部 Agent 输入栏被切掉一半。 */
   flex: 1 1 auto;
   width: 100%;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg, var(--background, #17181b));
   color: var(--text, var(--foreground, #e6e6e6));
 }
@@ -831,11 +833,42 @@
   padding: 6px 10px;
 }
 .swarm-member-drawer {
-  width: min(440px, 50%);
-  border-left: 1px solid var(--border, #2c2f34);
+  /* 宽度可由拖动条调节（--drawer-w 由 useDrawerResize 注入）；缺省 440px / 不超过一半。
+     不要再加 border-left：分隔线由左侧 .swarm-drawer-resizer::after 绘制，否则会出现两条边框。 */
+  width: var(--drawer-w, min(440px, 50%));
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+}
+/* 成员列表与对话抽屉之间的拖动条（向左拉 = 抽屉变宽） */
+.swarm-drawer-resizer {
+  flex: 0 0 auto;
+  width: 6px;
+  margin-left: -1px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 2;
+}
+.swarm-drawer-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border, #2c2f34);
+  transition: background 0.12s;
+}
+.swarm-drawer-resizer:hover::after {
+  width: 2px;
+  background: var(--accent, #4c8bf5);
+}
+body.col-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 .swarm-drawer-head {
   display: flex;

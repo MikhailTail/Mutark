@@ -27,7 +27,10 @@ import { ActivityDialog } from './features/teams/ActivityDialog'
 import { AskUserCard } from './features/chat/AskUserCard'
 import { PlanApprovalDialog } from './features/chat/PlanApprovalDialog'
 import { RichSelect, type RichOption } from './features/chat/RichSelect'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconChip, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor } from './components/icons'
+import { SlashMenu } from './features/chat/SlashMenu'
+import { useSkillStore } from './stores/skillStore'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconSend } from './components/icons'
+import { ModelIcon } from './components/BrandIcon'
 import { SplitPane } from './components/SplitPane'
 import { ToolCallRow } from './features/chat/ToolCallRow'
 import { TurnChangeSummary } from './features/chat/TurnChangeSummary'
@@ -38,6 +41,7 @@ import { WelcomeScreen } from './features/chat/WelcomeScreen'
 import { ProjectSidebar } from './features/sidebar/ProjectSidebar'
 import { MarkdownContent } from './features/chat/MarkdownContent'
 import { FilesPanel } from './features/workspace/FilesPanel'
+import { BrowserPreview } from './features/workspace/BrowserPreview'
 import { PreviewPanel } from './features/workspace/PreviewPanel'
 import { TrajectoryView } from './features/workspace/TrajectoryView'
 import { RequestTrace } from './features/workspace/RequestTrace'
@@ -73,6 +77,11 @@ export function App() {
   const [baseUrl, setBaseUrl] = useState('')
   const [connected, setConnected] = useState(false)
   const [input, setInput] = useState('')
+  /** "/" 斜杠命令面板：query 为 / 后的过滤词，null 表示关闭 */
+  const [slashQuery, setSlashQuery] = useState<string | null>(null)
+  const [slashIdx, setSlashIdx] = useState(0)
+  /** 当前引用的技能（选中后以 @技能 chip 嵌入输入框，发送时前置 /技能名） */
+  const [activeSkill, setActiveSkill] = useState<string | null>(null)
   /** 待发送附件（图片 / PDF / 文本文件），读取为 data URL 暂存 */
   const [files, setFiles] = useState<Array<{ name: string; mimeType: string; dataUrl: string }>>([])
   /** 上下文用量明细面板开关（点击工具栏上下文胶囊切换） */
@@ -198,8 +207,21 @@ export function App() {
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null)
   /** 主内容区视图：对话 / 团队独立页 */
   const [view, setView] = useState<'chat' | 'team'>('chat')
-  /** 主对话区视图：对话 / 轨迹 */
-  const [mainMode, setMainMode] = useState<'chat' | 'trajectory'>('chat')
+  /** 主对话区视图：对话 / 轨迹（持久化，重启后回到上次退出时的视图） */
+  const [mainMode, setMainMode] = useState<'chat' | 'trajectory'>(() => {
+    try {
+      return localStorage.getItem('mutark.mainMode') === 'trajectory' ? 'trajectory' : 'chat'
+    } catch {
+      return 'chat'
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.mainMode', mainMode)
+    } catch {
+      /* ignore */
+    }
+  }, [mainMode])
   /** 正在拖拽的对话 tab（用于拖拽排序） */
   const [dragTabId, setDragTabId] = useState<string | null>(null)
   /** 欢迎页发起、待新会话创建后自动发送的首条消息 */
@@ -239,8 +261,15 @@ export function App() {
       return next
     })
   /** 右侧标签页 */
-  const [rightTab, setRightTab] = useState<'files' | 'preview' | 'requests'>('files')
+  const [rightTab, setRightTab] = useState<'files' | 'preview' | 'browser' | 'requests'>('files')
   const [previewPath, setPreviewPath] = useState<string | null>(null)
+  /** 内置浏览器当前地址（点击回复里的外链会切到浏览器 tab 并打开它） */
+  const [browserUrl, setBrowserUrl] = useState<string>('')
+  const openInBrowser = (url: string) => {
+    setBrowserUrl(url)
+    setRightTab('browser')
+    setRightCollapsed(false) // 折叠时点击链接也自动展开右侧栏
+  }
   /** 左侧栏：历史会话列表（按项目分组） */
   const [sessions, setSessions] = useState<import('./api/client').SessionRow[]>([])
   /** 每个会话一个 socket */
@@ -386,10 +415,33 @@ export function App() {
     // 作为 onClick 直接传入时会拿到 MouseEvent，忽略非字符串
     const workDir = typeof cwdOverride === 'string' ? cwdOverride : cwd
     try {
+      // 新建会话的 provider：优先用该会话选定的默认供应商卡片（含其 apiKey/模型/baseURL），
+      // 避免与 provider state 失步导致 apiKey 为空；无卡片时回退 provider state。
+      const card = providers.find(p => p.id === defaultProviderId) ?? providers[0]
+      const base: ProviderInput = card
+        ? {
+            providerId: card.providerId,
+            apiFormat: card.apiFormat,
+            apiKey: card.apiKey,
+            baseURL: card.baseURL,
+            defaultModel: card.defaultModel,
+            ...(card.contextWindow ? { contextWindow: card.contextWindow } : {}),
+          }
+        : provider
       // 上下文一律用模型 API 返回的最大值（不传自定义窗口）
       const prov: ProviderInput = {
-        ...(baseURL.trim() ? { ...provider, baseURL: baseURL.trim() } : provider),
+        ...(baseURL.trim() ? { ...base, baseURL: baseURL.trim() } : base),
       }
+      console.error('[connect] provider →', JSON.stringify({
+        providerId: prov.providerId,
+        apiFormat: prov.apiFormat,
+        apiKeyLen: (prov.apiKey || '').length,
+        baseURL: prov.baseURL,
+        model: prov.defaultModel,
+        fromCard: !!card,
+        defaultProviderId,
+        providersCount: providers.length,
+      }))
       const sessionId = await createSession(baseUrl, { cwd: workDir, provider: prov, permissionMode })
       attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel)
       // 欢迎页发起的首条消息：连接完成后自动发送
@@ -719,10 +771,13 @@ export function App() {
 
   const send = () => {
     const sock = activeSock()
+    const skill = activeSkill
     const raw = input.trim()
     const atts = files
     if (!activeId || !sock) return
-    if (!raw && atts.length === 0) return
+    if (!raw && atts.length === 0 && !skill) return
+    // 选中技能时前置 /技能名，后端据此展开正文；气泡仍显示 /名称 参数
+    const text = skill ? (raw ? `/${skill} ${raw}` : `/${skill}`) : raw
 
     // legacy 运行中禁止并发；swarm 模式允许排队（后端入队）
     if (isRunning && swarmBucket.mode !== 'swarm') return
@@ -731,16 +786,55 @@ export function App() {
     const st = useSessionStore.getState()
     const tab = st.tabs.find(t => t.sessionId === activeId)
     if (tab && /^对话 \d+$/.test(tab.title)) {
-      const title = (raw || atts[0]?.name || '附件').split('\n')[0].slice(0, 30)
+      const title = (text || atts[0]?.name || '附件').split('\n')[0].slice(0, 30)
       st.renameTab(activeId, title)
     }
     sock.send({
       type: 'user_message',
-      text: raw,
+      text,
       ...(atts.length > 0 ? { attachments: atts.map(a => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })) } : {}),
     })
     setInput('')
     setFiles([])
+    setSlashQuery(null)
+    setActiveSkill(null)
+  }
+
+  /** 输入变化：检测以 / 开头且无空格 → 打开斜杠命令面板 */
+  const onInputChange = (value: string) => {
+    setInput(value)
+    const m = /^\/([^\s]*)$/.exec(value)
+    if (m) {
+      setSlashQuery(m[1] ?? '')
+      setSlashIdx(0)
+      // 首次输入 / 时确保技能已加载
+      const sk = useSkillStore.getState()
+      if (!sk.loaded && baseUrl) void sk.load(baseUrl, cwd)
+    } else {
+      setSlashQuery(null)
+    }
+  }
+
+  const skillSkills = useSkillStore(s => s.skills)
+  const slashCandidates = useMemo(() => {
+    if (slashQuery === null) return []
+    const q = slashQuery.toLowerCase()
+    return skillSkills
+      .filter(
+        s =>
+          s.enabled &&
+          s.userInvocable &&
+          // 前缀匹配全名，或命中冒号命名空间后段（如输 feishu 命中 office-feishu:xxx）
+          (s.name.toLowerCase().startsWith(q) || (s.name.includes(':') && s.name.toLowerCase().split(':')[1]!.startsWith(q))),
+      )
+      .slice(0, 8)
+  }, [slashQuery, skillSkills])
+
+  /** 选中某技能：以 @技能 chip 嵌入输入框（清空 / 触发文本），不自动发送 */
+  const pickSkill = (name: string) => {
+    setActiveSkill(name)
+    setInput('')
+    setSlashQuery(null)
   }
 
   const stop = () => {
@@ -1072,7 +1166,7 @@ export function App() {
         <SplitPane
           direction="horizontal"
           defaultSize="75%"
-          minSize={360}
+          minSize={480}
           storageKey="mutark.main.split.v5"
           secondCollapsed={rightCollapsed}
           first={
@@ -1094,6 +1188,8 @@ export function App() {
               onChangePermissionMode={changePermissionMode}
               reasoning={reasoning}
               onChangeReasoning={changeReasoning}
+              baseUrl={baseUrl}
+              cwd={cwd}
             />
           ) : (
           <>
@@ -1128,7 +1224,7 @@ export function App() {
                   </div>
                 ) : item.kind === 'assistant_text' ? (
                   <div key={item.id} className="msg msg-assistant_text">
-                    <MarkdownContent content={item.text ?? ''} />
+                    <MarkdownContent content={item.text ?? ''} onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
                   </div>
                 ) : (
                   <div
@@ -1156,7 +1252,7 @@ export function App() {
               {/* 流式输出中的临时气泡（content_delta 累积，定稿后由 assistant_message 取代） */}
               {session.streamingText && (
                 <div className="msg msg-assistant_text streaming">
-                  <MarkdownContent content={session.streamingText} />
+                  <MarkdownContent content={session.streamingText} onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
                   <span className="stream-caret" />
                 </div>
               )}
@@ -1242,6 +1338,18 @@ export function App() {
             }}
           >
             <div className="composer-box">
+              {/* 技能 chip：选中的斜杠技能以 @技能 嵌入，便于与普通输入区分 */}
+              {activeSkill && (
+                <div className="composer-skills">
+                  <span className="composer-skill-chip" title={`引用技能 /${activeSkill}`}>
+                    <span className="csc-at">@</span>
+                    <span className="csc-name">{activeSkill}</span>
+                    <button type="button" className="csc-del" title="移除技能" onClick={() => setActiveSkill(null)}>
+                      ×
+                    </button>
+                  </span>
+                </div>
+              )}
               {/* 附件 chip：置于框内顶部 */}
               {files.length > 0 && (
                 <div className="composer-files">
@@ -1265,7 +1373,7 @@ export function App() {
               <textarea
                 className="composer-input"
                 value={input}
-                onChange={e => setInput(e.target.value)}
+                onChange={e => onInputChange(e.target.value)}
                 onPaste={e => {
                   const pasted = Array.from(e.clipboardData.files)
                   if (pasted.length > 0) {
@@ -1273,16 +1381,43 @@ export function App() {
                     addFiles(pasted)
                   }
                 }}
+                onBlur={() => setSlashQuery(null)}
                 onKeyDown={e => {
+                  // 斜杠面板打开时优先处理键盘
+                  if (slashQuery !== null && slashCandidates.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      setSlashIdx(i => (i + 1) % slashCandidates.length)
+                      return
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setSlashIdx(i => (i - 1 + slashCandidates.length) % slashCandidates.length)
+                      return
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      e.preventDefault()
+                      pickSkill(slashCandidates[slashIdx]?.name ?? slashCandidates[0]!.name)
+                      return
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setSlashQuery(null)
+                      return
+                    }
+                  }
                   // Enter 发送；Shift+Enter 换行
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
                     if (!isRunning) send()
                   }
                 }}
-                placeholder="描述你要做的事…（Enter 发送，Shift+Enter 换行；可拖入/粘贴文件）"
+                placeholder="描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）"
                 disabled={!connected}
               />
+              {slashQuery !== null && slashCandidates.length > 0 && (
+                <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
+              )}
               {/* 底部工具栏：左 + 附件，右侧状态胶囊 + 圆形发送 */}
               <div className="composer-toolbar">
                 <button
@@ -1305,6 +1440,8 @@ export function App() {
                   }}
                 />
                 <div className="composer-spacer" />
+                {/* 状态胶囊区：窄栏时可收缩并横向滚动，保证发送按钮不被挤出 */}
+                <div className="composer-chips">
                 {/* 权限模式胶囊（cc-haha 风格自定义下拉） */}
                 <RichSelect
                   value={permissionMode}
@@ -1361,19 +1498,31 @@ export function App() {
                         value: x.model,
                         label: x.model,
                         description: x.provider,
-                        icon: <IconChip />,
+                        icon: <ModelIcon model={x.model} providerName={x.provider} size={16} />,
                       }))
                       if (activeModel && !opts.some(o => o.value === activeModel)) {
-                        opts.unshift({ value: activeModel, label: activeModel, description: '', icon: <IconChip /> })
+                        opts.unshift({
+                          value: activeModel,
+                          label: activeModel,
+                          description: '',
+                          icon: <ModelIcon model={activeModel} size={16} />,
+                        })
                       }
                       return opts
                     })()}
                     onChange={changeModel}
-                    triggerIcon={<IconChip />}
+                    triggerIcon={
+                      <ModelIcon
+                        model={activeModel}
+                        providerName={availableModels.find(x => x.model === activeModel)?.provider}
+                        size={16}
+                      />
+                    }
                     triggerLabel={activeModel}
                     title="切换模型（来自模型配置的供应商）"
                   />
                 )}
+                </div>
                 <button
                   className={`composer-send ${isRunning ? 'stop' : 'send'}`}
                   onClick={isRunning ? stop : send}
@@ -1381,7 +1530,7 @@ export function App() {
                   title={isRunning ? '停止当前任务' : '发送'}
                   aria-label={isRunning ? '停止' : '发送'}
                 >
-                  {isRunning ? <span className="stop-square" /> : '↑'}
+                  {isRunning ? <span className="stop-square" /> : <IconSend size={20} />}
                 </button>
               </div>
             </div>
@@ -1401,6 +1550,7 @@ export function App() {
               {([
                 ['files', '文件'],
                 ['preview', '预览'],
+                ['browser', '浏览器'],
                 ['requests', '请求'],
               ] as const).map(([key, label]) => (
                 <button
@@ -1419,7 +1569,7 @@ export function App() {
               sessionId={activeId}
               onOpenFile={p => {
                 setPreviewPath(p)
-                setRightTab('preview')
+                setRightTab('browser')
               }}
             />
           ) : rightTab === 'preview' ? (
@@ -1430,6 +1580,8 @@ export function App() {
               rootDir={sessions.find(s => s.id === activeId)?.cwd ?? cwd}
               onOpenFile={p => setPreviewPath(p)}
             />
+          ) : rightTab === 'browser' ? (
+            <BrowserPreview url={browserUrl} />
           ) : activeId ? (
             <RequestTrace baseUrl={baseUrl} sessionId={activeId} refreshKey={session.items.length} />
           ) : (

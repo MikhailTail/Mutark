@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- 智谱官方标志：圆角方块内镂空 Z（作为遮罩渲染时 = 当前色方块 + 透明 Z） -->
+  <path fill="#fff" fill-rule="evenodd" d="M6 2h12a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4Z M7 7h10v2h-3.2l-5.6 6H17v2H7v-2h3.2l5.6-6H7V7Z"/>
+</svg>
