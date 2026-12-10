@@ -261,9 +261,16 @@ const server = Bun.serve<WsData>({
         case 'set_permission_mode':
           manager.setPermissionMode(ws.data.sessionId, msg.mode as import('../permissions/mode.js').PermissionMode)
           break
-        case 'set_model':
-          manager.setModel(ws.data.sessionId, msg.model)
+        case 'set_model': {
+          // 附带供应商时做跨供应商热切换；非法 payload 只切模型
+          const p = msg.provider
+          const provider =
+            p && typeof p.apiKey === 'string' && (p.apiFormat === 'anthropic' || p.apiFormat === 'openai-compat') && typeof p.providerId === 'string'
+              ? { providerId: p.providerId, apiFormat: p.apiFormat, baseURL: p.baseURL, apiKey: p.apiKey, defaultModel: msg.model }
+              : undefined
+          manager.setModel(ws.data.sessionId, msg.model, provider)
           break
+        }
         case 'set_reasoning':
           manager.setReasoning(ws.data.sessionId, msg.level)
           break

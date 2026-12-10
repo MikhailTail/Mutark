@@ -6,7 +6,7 @@
  * 点击外部 / Esc 关闭。
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 export interface RichOption {
@@ -21,6 +21,8 @@ export interface RichOption {
   badge?: string
   /** 徽标的语义色 */
   badgeTone?: 'warn' | 'danger'
+  /** 分组标题（相邻且相同的 group 共用一个菜单分组标题，如「供应商 → 模型」） */
+  group?: string
 }
 
 export function RichSelect({
@@ -123,25 +125,27 @@ export function RichSelect({
               minWidth: pos.minWidth,
             }}
           >
-            {options.map(o => (
-              <button
-                type="button"
-                key={o.value}
-                role="menuitemradio"
-                aria-checked={o.value === value}
-                className={`rich-item ${o.value === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`}
-                onClick={() => pick(o.value)}
-              >
-                {o.icon && <span className="rich-item-icon">{o.icon}</span>}
-                <span className="rich-item-main">
-                  <span className="rich-item-title">
-                    {o.label}
-                    {o.badge && <span className={`rich-badge ${o.badgeTone ?? ''}`}>{o.badge}</span>}
+            {options.map((o, i) => (
+              <Fragment key={o.value}>
+                {o.group && o.group !== options[i - 1]?.group && <div className="rich-menu-group">{o.group}</div>}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={o.value === value}
+                  className={`rich-item ${o.value === value ? 'selected' : ''} ${o.danger ? 'danger' : ''}`}
+                  onClick={() => pick(o.value)}
+                >
+                  {o.icon && <span className="rich-item-icon">{o.icon}</span>}
+                  <span className="rich-item-main">
+                    <span className="rich-item-title">
+                      {o.label}
+                      {o.badge && <span className={`rich-badge ${o.badgeTone ?? ''}`}>{o.badge}</span>}
+                    </span>
+                    {o.description && <span className="rich-item-desc">{o.description}</span>}
                   </span>
-                  {o.description && <span className="rich-item-desc">{o.description}</span>}
-                </span>
-                {o.value === value && <span className="rich-item-check">✓</span>}
-              </button>
+                  {o.value === value && <span className="rich-item-check">✓</span>}
+                </button>
+              </Fragment>
             ))}
           </div>,
           document.body,

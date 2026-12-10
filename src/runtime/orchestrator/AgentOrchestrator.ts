@@ -133,6 +133,11 @@ export class AgentOrchestrator {
     this.model = model
   }
 
+  /** 热切换子 agent 的底层模型客户端（切换供应商时用） */
+  setModelClient(client: ModelClient): void {
+    this.deps.modelClient = client
+  }
+
   constructor(private deps: OrchestratorDeps) {
     this.permissionMode = deps.permissionMode ?? 'default'
     this.model = deps.model

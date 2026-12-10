@@ -35,6 +35,8 @@ export interface SavedProvider {
   apiKey: string
   baseURL?: string
   defaultModel: string
+  /** 已知模型清单（设置页「获取模型」成功后持久化，输入栏按供应商分组展示） */
+  models?: string[]
   contextWindow?: number
 }
 
@@ -154,6 +156,35 @@ export function useMutarkSettings(baseUrl: string) {
       /* ignore */
     }
   }, [providersStore])
+
+  // 供应商卡片缺模型清单时，后台静默拉取一次（让输入栏「供应商 → 模型」分组自动完整）。
+  // 每个卡片每次运行只尝试一次；失败不提示（可在设置页手动点「获取模型」重试）。
+  const autoFetchedProviders = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!baseUrl) return
+    for (const p of providersStore.providers) {
+      if (p.models?.length || !p.apiKey) continue
+      if (autoFetchedProviders.current.has(p.id)) continue
+      autoFetchedProviders.current.add(p.id)
+      void fetchModels(baseUrl, {
+        apiFormat: p.apiFormat,
+        baseURL: p.baseURL?.trim() || undefined,
+        apiKey: p.apiKey,
+        model: p.defaultModel || undefined,
+      })
+        .then(r => {
+          if (!r.ok || r.models.length === 0) return
+          setProvidersStore(s => ({
+            ...s,
+            providers: s.providers.map(x => (x.id === p.id ? { ...x, models: r.models } : x)),
+          }))
+        })
+        .catch(() => {
+          /* 静默失败 */
+        })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseUrl, providersStore.providers])
 
   // 编辑默认供应商（provider/baseURL 变更）时，同步回列表里该条目，保证持久化
   const syncedFromDefault = useRef<string | null>(null)

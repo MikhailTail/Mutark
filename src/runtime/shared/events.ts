@@ -475,7 +475,12 @@ export type ClientMessage =
   | { type: 'user_message'; text: string; attachments?: UserAttachment[]; skill?: { name: string } }
   | { type: 'agent_reply'; agentId: string; text: string }
   | { type: 'set_permission_mode'; mode: string }
-  | { type: 'set_model'; model: string }
+  | {
+      type: 'set_model'
+      model: string
+      /** 选中的模型属于另一张供应商卡片时，一并热切换供应商 */
+      provider?: { providerId: string; apiFormat: 'anthropic' | 'openai-compat'; baseURL?: string; apiKey: string }
+    }
   | { type: 'set_reasoning'; level: number | null }
   | { type: 'set_context_limit'; contextWindow: number }
   | { type: 'ask_user_response'; payload: AskUserResponsePayload }

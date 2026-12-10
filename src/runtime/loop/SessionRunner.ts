@@ -245,6 +245,11 @@ export class SessionRunner {
     this.model = model
   }
 
+  /** 热切换底层模型客户端（切换供应商时用；下一轮请求即生效） */
+  setModelClient(client: ModelClient): void {
+    this.opts.modelClient = client
+  }
+
   /** 当前推理强度挡位（0..4 / null=不启用） */
   private reasoning: number | null = null
   /** 运行时设置推理强度（0..4；null 关闭） */

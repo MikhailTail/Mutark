@@ -87,6 +87,8 @@ export function WelcomeScreen({
   /** 斜杠命令面板状态（与主输入栏一致） */
   const [slashQuery, setSlashQuery] = useState<string | null>(null)
   const [slashIdx, setSlashIdx] = useState(0)
+  /** 已选技能：以 @技能 chip 嵌入输入框（与主输入栏一致） */
+  const [activeSkill, setActiveSkill] = useState<string | null>(null)
   const slashSkills = useSkillStore(s => s.skills)
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return []
@@ -123,17 +125,21 @@ export function WelcomeScreen({
     }
   }
 
-  /** 选中技能：回填 "/技能名 "（由后端解析展开），不自动发送 */
+  /** 选中技能：以 @技能 chip 嵌入输入框（与主输入栏一致），不自动发送 */
   const pickSkill = (name: string) => {
-    setText(`/${name} `)
+    setActiveSkill(name)
+    setText('')
     setSlashQuery(null)
     requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
   const submit = () => {
-    const t = text.trim()
-    if (!t && files.length === 0) return
+    const raw = text.trim()
+    if (!raw && files.length === 0 && !activeSkill) return
+    // 有技能 chip 时前置 /技能名，后端解析展开正文；气泡仍只显示 /名称 参数
+    const t = activeSkill ? (raw ? `/${activeSkill} ${raw}` : `/${activeSkill}`) : raw
     onNewChat({ text: t, ...(files.length > 0 ? { attachments: files } : {}) })
+    setActiveSkill(null)
     setText('')
     setFiles([])
   }
@@ -168,7 +174,8 @@ export function WelcomeScreen({
     .filter(Boolean)
     .map(m => {
       const provider = modelChoices.find(c => c.model === m)?.provider
-      return { value: m, label: m, description: provider, icon: <ModelIcon model={m} providerName={provider} size={16} /> }
+      // 按供应商分组（与主输入栏一致）
+      return { value: m, label: m, group: provider, icon: <ModelIcon model={m} providerName={provider} size={16} /> }
     })
 
   return (
@@ -192,6 +199,18 @@ export function WelcomeScreen({
             }
           }}
         >
+          {/* 技能 chip：选中的斜杠技能以 @技能 嵌入，便于与普通输入区分 */}
+          {activeSkill && (
+            <div className="composer-skills">
+              <span className="composer-skill-chip" title={`引用技能 /${activeSkill}`}>
+                <span className="csc-at">@</span>
+                <span className="csc-name">{activeSkill}</span>
+                <button type="button" className="csc-del" title="移除技能" onClick={() => setActiveSkill(null)}>
+                  ×
+                </button>
+              </span>
+            </div>
+          )}
           {files.length > 0 && (
             <div className="composer-files">
               {files.map((f, i) => (
@@ -310,7 +329,12 @@ export function WelcomeScreen({
                 title="推理强度（仅对支持思考/推理的模型生效）"
               />
             </div>
-            <button className="welcome-send" onClick={submit} disabled={!text.trim() && files.length === 0} title="开始新对话">
+            <button
+              className="welcome-send"
+              onClick={submit}
+              disabled={!text.trim() && files.length === 0 && !activeSkill}
+              title="开始新对话"
+            >
               <IconSend size={20} />
             </button>
           </div>

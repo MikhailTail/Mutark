@@ -783,7 +783,7 @@ export class SessionManager {
   }
 
   /** 运行时热切换某会话的模型（主对话 + 子 agent + swarm 协调者） */
-  setModel(sessionId: string, model: string): boolean {
+  setModel(sessionId: string, model: string, provider?: ProviderConfig): boolean {
     const runner = this.sessions.get(sessionId)
     const orch = this.orchestrators.get(sessionId)
     if (!runner && !orch) return false
@@ -791,9 +791,48 @@ export class SessionManager {
     orch?.setModel(model)
     const swarm = this.swarms.get(sessionId)
     if (swarm?.active) swarm.setCoordinatorModel(model)
+
+    // 跨供应商热切换：重建底层模型客户端（下一轮请求即用新 endpoint/key）
+    let persistedProviderJson: string | undefined
+    if (provider) {
+      try {
+        const client = createModelClient({ ...provider, defaultModel: model })
+        runner?.setModelClient(client)
+        orch?.setModelClient(client)
+      } catch {
+        /* provider 配置非法时仅切模型 */
+      }
+      // 持久化 provider 快照（apiKey 加密），避免恢复历史会话时退回旧供应商导致 400/403
+      try {
+        const row = this.db.getSession(sessionId)
+        let merged: Record<string, unknown> = {}
+        if (row?.providerJson) {
+          try {
+            merged = JSON.parse(row.providerJson) as Record<string, unknown>
+          } catch {
+            merged = {}
+          }
+        }
+        merged = {
+          ...merged,
+          providerId: provider.providerId,
+          apiFormat: provider.apiFormat,
+          baseURL: provider.baseURL,
+          apiKey: encryptSecret(provider.apiKey, this.baseDir),
+          defaultModel: model,
+        }
+        persistedProviderJson = JSON.stringify(merged)
+      } catch {
+        /* 读取会话行失败时忽略 */
+      }
+    }
+
     // 持久化，避免下次恢复历史会话时又回到旧模型导致 400
     try {
-      this.db.updateSessionMeta(sessionId, { model })
+      this.db.updateSessionMeta(sessionId, {
+        model,
+        ...(persistedProviderJson ? { providerJson: persistedProviderJson } : {}),
+      })
     } catch {
       /* 会话记录可能尚未写入 */
     }
@@ -1067,6 +1106,7 @@ export function defaultSystemPrompt(): string {
     '你可以读写文件、执行命令来完成软件工程任务。',
     '修改文件前会由系统向用户请求批准。',
     '需要澄清需求时用 AskUserQuestion 向用户提问（选项+自定义）。',
+    '当你需要多条互不依赖的只读信息（读多个文件、查多个路径、跑多条只读命令）时，尽量在同一个回合里一次性并行发起所有调用，不要一条一条串行探测——每次串行往返都会额外消耗一次模型请求。',
     '在计划模式（permission mode = plan）下：你只能只读探索，先充分调研并写出完整的实施计划，然后调用 ExitPlanMode 把计划提交给用户审批；用户批准后才可开始实施，被拒绝则按用户反馈修订计划后再次提交。',
   ].join('\n')
 }

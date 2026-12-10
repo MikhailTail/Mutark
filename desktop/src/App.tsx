@@ -611,16 +611,20 @@ export function App() {
     attachSocket(sessionId, tab?.title)
   }
 
-  /** 切换模型：更新配置并热推送到当前会话（不新建 session） */
-  /** 聚合所有供应商卡片里的模型（用于输入栏模型选择），带所属供应商名 */
+  /** 聚合所有供应商卡片里的模型（用于输入栏模型选择），带所属供应商 id/名称 */
   const availableModels = useMemo(() => {
     const seen = new Set<string>()
-    const out: Array<{ model: string; provider: string }> = []
+    const out: Array<{ model: string; provider: string; providerId: string }> = []
     for (const p of providers) {
-      const m = p.defaultModel?.trim()
-      if (m && !seen.has(m)) {
-        seen.add(m)
-        out.push({ model: m, provider: p.name || p.providerId })
+      // 优先用「获取模型」拿到的完整清单；没有则至少包含 defaultModel
+      const list = [...(p.models ?? []), p.defaultModel]
+      for (const raw of list) {
+        const m = raw?.trim()
+        if (!m) continue
+        const key = `${p.id}::${m}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push({ model: m, provider: p.name || p.providerId, providerId: p.id })
       }
     }
     return out
@@ -679,11 +683,26 @@ export function App() {
     sock?.send({ type: 'set_reasoning', level })
   }
 
-  const changeModel = (model: string) => {
+  const changeModel = (model: string, providerCardId?: string) => {
     setProvider(prev => ({ ...prev, defaultModel: model }))
     if (activeId) useSessionStore.getState().setTabModel(activeId, model)
     const sock = activeId ? socketsRef.current.get(activeId) : undefined
-    sock?.send({ type: 'set_model', model })
+    // 选中模型来自特定供应商卡片时，一并热切换该卡片的 endpoint/key
+    const card = providerCardId ? providers.find(p => p.id === providerCardId) : undefined
+    sock?.send({
+      type: 'set_model',
+      model,
+      ...(card
+        ? {
+            provider: {
+              providerId: card.providerId,
+              apiFormat: card.apiFormat,
+              baseURL: card.baseURL?.trim() || undefined,
+              apiKey: card.apiKey,
+            },
+          }
+        : {}),
+    })
   }
 
   /** 权限模式选项（对齐 cc-haha 的图标 + 说明 + 风险标注） */
@@ -1488,45 +1507,52 @@ export function App() {
                     title="推理强度（仅对支持思考/推理的模型生效）"
                   />
                 )}
-                {/* 模型胶囊（cc-haha 风格自定义下拉） */}
-                {connected && (activeModel || provider.defaultModel) && (
-                  <RichSelect
-                    value={activeModel}
-                    options={(() => {
-                      // 以供应商卡片里的模型为来源；当前模型若不在其中也补一项
-                      const opts = availableModels.map(x => ({
-                        value: x.model,
-                        label: x.model,
-                        description: x.provider,
-                        icon: <ModelIcon model={x.model} providerName={x.provider} size={16} />,
-                      }))
-                      if (activeModel && !opts.some(o => o.value === activeModel)) {
-                        opts.unshift({
-                          value: activeModel,
-                          label: activeModel,
-                          description: '',
-                          icon: <ModelIcon model={activeModel} size={16} />,
-                        })
+                {/* 模型胶囊（cc-haha 风格：供应商分组 → 模型列表，可热切换） */}
+                {connected && (activeModel || provider.defaultModel) && (() => {
+                  // value 编码为「卡片id::模型」，避免不同供应商同名模型冲突；onChange 解出卡片与模型
+                  const enc = (pid: string, model: string) => `${pid}::${model}`
+                  const current = availableModels.find(x => x.model === activeModel)
+                  const opts = availableModels.map(x => ({
+                    value: enc(x.providerId, x.model),
+                    label: x.model,
+                    group: x.provider,
+                    icon: <ModelIcon model={x.model} providerName={x.provider} size={16} />,
+                  }))
+                  if (activeModel && !current) {
+                    opts.unshift({
+                      value: enc('', activeModel),
+                      label: activeModel,
+                      group: '当前模型',
+                      icon: <ModelIcon model={activeModel} size={16} />,
+                    })
+                  }
+                  return (
+                    <RichSelect
+                      value={current ? enc(current.providerId, current.model) : enc('', activeModel)}
+                      options={opts}
+                      onChange={v => {
+                        const idx = v.indexOf('::')
+                        const pid = idx >= 0 ? v.slice(0, idx) : ''
+                        const model = idx >= 0 ? v.slice(idx + 2) : v
+                        changeModel(model, pid || undefined)
+                      }}
+                      triggerIcon={
+                        <ModelIcon
+                          model={activeModel}
+                          providerName={current?.provider}
+                          size={16}
+                        />
                       }
-                      return opts
-                    })()}
-                    onChange={changeModel}
-                    triggerIcon={
-                      <ModelIcon
-                        model={activeModel}
-                        providerName={availableModels.find(x => x.model === activeModel)?.provider}
-                        size={16}
-                      />
-                    }
-                    triggerLabel={activeModel}
-                    title="切换模型（来自模型配置的供应商）"
-                  />
-                )}
+                      triggerLabel={activeModel}
+                      title="切换模型（按供应商分组，可在同一对话中热切换）"
+                    />
+                  )
+                })()}
                 </div>
                 <button
                   className={`composer-send ${isRunning ? 'stop' : 'send'}`}
                   onClick={isRunning ? stop : send}
-                  disabled={!connected || (!isRunning && !input.trim() && files.length === 0)}
+                  disabled={!connected || (!isRunning && !input.trim() && files.length === 0 && !activeSkill)}
                   title={isRunning ? '停止当前任务' : '发送'}
                   aria-label={isRunning ? '停止' : '发送'}
                 >
@@ -1569,7 +1595,8 @@ export function App() {
               sessionId={activeId}
               onOpenFile={p => {
                 setPreviewPath(p)
-                setRightTab('browser')
+                // 点击文件树打开的是内置预览，不是浏览器
+                setRightTab('preview')
               }}
             />
           ) : rightTab === 'preview' ? (

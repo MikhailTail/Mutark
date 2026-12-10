@@ -192,7 +192,13 @@ export function LegacySwarmView({
                 <button
                   key={a!.agentId}
                   className={`swarm-member-row ${stateClass(a!.status)} ${selected === a!.agentId ? 'selected' : ''}`}
-                  onClick={() => setSelected(selected === a!.agentId ? null : a!.agentId)}
+                  onClick={() => {
+                    // 同步通知外层 App：agent_reply 用的是 App 的 selectedAgent，
+                    // 之前只更新本地 selected，导致发送到 null、消息丢失（看起来像“输入不了”）。
+                    const next = selected === a!.agentId ? null : a!.agentId
+                    setSelected(next)
+                    legacy.onSelectAgent(next)
+                  }}
                 >
                   <span className={`swarm-dot ${stateClass(a!.status)}`} />
                   <div className="swarm-member-main">
@@ -220,7 +226,10 @@ export function LegacySwarmView({
                   <AgentChatPanel
                     agentId={selected}
                     onSend={text => legacy.onSendAgent(text)}
-                    onClose={() => setSelected(null)}
+                    onClose={() => {
+                      setSelected(null)
+                      legacy.onSelectAgent(null)
+                    }}
                     onStop={legacy.onStopAgent}
                   />
                 </aside>

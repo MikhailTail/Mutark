@@ -5,8 +5,8 @@
  * 模型（含获取列表）、测试连通、连接按钮。
  */
 
-import { useEffect, useState } from 'react'
-import { fetchSkillDetail, type ProviderInput, type ProviderPreset } from '../../api/client'
+import { useEffect, useRef, useState } from 'react'
+import { fetchModels, fetchSkillDetail, type ProviderInput, type ProviderPreset } from '../../api/client'
 import { RichSelect } from '../chat/RichSelect'
 import type { SavedProvider } from '../../hooks/useMutarkSettings'
 import { useSkillStore } from '../../stores/skillStore'
@@ -131,6 +131,27 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const [editId, setEditId] = useState<string | null>(null)
   const [dragProvId, setDragProvId] = useState<string | null>(null)
   const [testState, setTestState] = useState<Record<string, { ok: boolean; text: string } | 'loading'>>({})
+  /** 编辑面板：从当前卡片的 Base URL 拉取的模型列表 + 拉取状态 */
+  const [editorModels, setEditorModels] = useState<string[]>([])
+  const [editorProbe, setEditorProbe] = useState<{ ok: boolean; text: string } | null>(null)
+  const [fetchingModels, setFetchingModels] = useState(false)
+  /** 自绘模型下拉（原生 datalist 会按当前输入过滤，只剩一个候选，故弃用） */
+  const [modelMenuOpen, setModelMenuOpen] = useState(false)
+  const modelWrapRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    // 切换编辑目标时清空上一次的模型列表与提示
+    setEditorModels([])
+    setEditorProbe(null)
+    setModelMenuOpen(false)
+  }, [editId])
+  useEffect(() => {
+    if (!modelMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (modelWrapRef.current && !modelWrapRef.current.contains(e.target as Node)) setModelMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [modelMenuOpen])
 
   if (!props.open) return null
   const p = props.provider
@@ -360,14 +381,91 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       />
                     </label>
 
-                    <label className="settings-field">
+                    <div className="settings-field">
                       <span>模型</span>
                       <div className="model-combo">
-                        <input
-                          value={ed.defaultModel}
-                          onChange={e => props.updateProvider(ed.id, { defaultModel: e.target.value })}
-                          placeholder="如 deepseek-chat"
-                        />
+                        <div className="model-input-wrap" ref={modelWrapRef}>
+                          <input
+                            value={ed.defaultModel}
+                            onChange={e => props.updateProvider(ed.id, { defaultModel: e.target.value })}
+                            onFocus={() => editorModels.length > 0 && setModelMenuOpen(true)}
+                            placeholder="如 deepseek-chat"
+                          />
+                          {editorModels.length > 0 && (
+                            <button
+                              type="button"
+                              className="model-caret"
+                              title="选择已获取的模型"
+                              onClick={() => setModelMenuOpen(v => !v)}
+                            >
+                              ▾
+                            </button>
+                          )}
+                          {modelMenuOpen && editorModels.length > 0 && (
+                            <div className="model-menu" role="listbox">
+                              {editorModels.map(m => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={m === ed.defaultModel}
+                                  className={`model-menu-item ${m === ed.defaultModel ? 'active' : ''}`}
+                                  onMouseDown={e => {
+                                    e.preventDefault()
+                                    props.updateProvider(ed.id, { defaultModel: m })
+                                    setModelMenuOpen(false)
+                                  }}
+                                >
+                                  {m}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          className="settings-icon-btn"
+                          title="从 Base URL 获取模型列表"
+                          disabled={fetchingModels || !props.baseUrl}
+                          onClick={async () => {
+                            setFetchingModels(true)
+                            setEditorProbe(null)
+                            try {
+                              const r = await fetchModels(props.baseUrl, {
+                                apiFormat: ed.apiFormat,
+                                baseURL: ed.baseURL?.trim() || undefined,
+                                apiKey: ed.apiKey,
+                                model: ed.defaultModel || undefined,
+                              })
+                              if (r.ok && r.models.length > 0) {
+                                setEditorModels(r.models)
+                                setEditorProbe({ ok: true, text: `获取到 ${r.models.length} 个模型（点击输入框下拉选择）` })
+                                // 持久化模型清单（输入栏按供应商分组展示用）；当前模型不在列表里时自动切到第一个
+                                props.updateProvider(ed.id, {
+                                  models: r.models,
+                                  ...(r.models.includes(ed.defaultModel) ? {} : { defaultModel: r.models[0]! }),
+                                })
+                              } else {
+                                const preset = props.presets.find(p => p.id === ed.providerId)
+                                if (preset?.suggestedModels?.length) {
+                                  setEditorModels(preset.suggestedModels)
+                                  setEditorProbe({
+                                    ok: false,
+                                    text: `该端点不支持模型列表，已用预设候选（${preset.suggestedModels.length} 个）`,
+                                  })
+                                  props.updateProvider(ed.id, { models: preset.suggestedModels })
+                                } else {
+                                  setEditorProbe({ ok: false, text: r.error || '未获取到模型' })
+                                }
+                              }
+                            } catch (e) {
+                              setEditorProbe({ ok: false, text: (e as Error).message })
+                            } finally {
+                              setFetchingModels(false)
+                            }
+                          }}
+                        >
+                          {fetchingModels ? '获取中…' : '⇣ 获取模型'}
+                        </button>
                         <button
                           className="settings-icon-btn"
                           title="测试连通性"
@@ -380,7 +478,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           ⚡ 测试
                         </button>
                       </div>
-                    </label>
+                      {editorProbe && (
+                        <div className={`settings-probe ${editorProbe.ok ? 'ok' : 'err'}`} style={{ marginTop: 6 }}>
+                          {editorProbe.ok ? '✓' : '✗'} {editorProbe.text}
+                        </div>
+                      )}
+                    </div>
 
                     {testState[ed.id] && testState[ed.id] !== 'loading' && (
                       <div className={`settings-probe ${(testState[ed.id] as any).ok ? 'ok' : 'err'}`}>
