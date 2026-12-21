@@ -1,0 +1,1263 @@
+{
+  "schema_version": "1.0",
+  "valid_domains": [
+    "dcir",
+    "pdn",
+    "3d_em",
+    "2_5d_em",
+    "2d_xsect",
+    "quasistatic",
+    "macromodel",
+    "hsio",
+    "rf_circuit",
+    "ecad",
+    "thermal",
+    "circuit_transient"
+  ],
+  "valid_skills": [
+    "ansys-simulation",
+    "sigrity-simulation",
+    "ads-simulation",
+    "cst-simulation",
+    "cadence-allegro",
+    "em-tool-router"
+  ],
+  "valid_os_families": ["linux", "windows", "any"],
+  "routes": [
+    {
+      "route_id": "dc_ir_drop_and_loop_resistance",
+      "title": "PCB & Package Static DC IR-Drop and Resistance Measurement (RM)",
+      "domain": "dcir",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": [
+        "powerdc_irdrop",
+        "powerdc_resistance_measurement",
+        "parse_result"
+      ],
+      "solver": "Cadence Sigrity PowerDC",
+      "keywords": [
+        "dc",
+        "ir",
+        "irdrop",
+        "dcir",
+        "voltage",
+        "drop",
+        "resistance",
+        "rm",
+        "pdcrohm",
+        "powerdc",
+        "vrm",
+        "sink",
+        "current",
+        "density",
+        "via",
+        "joule",
+        "rail",
+        "milliohm"
+      ],
+      "strong_phrases": [
+        "dc ir",
+        "ir drop",
+        "ir-drop",
+        "voltage drop",
+        "resistance measurement",
+        "loop resistance",
+        "path resistance",
+        "pin to pin resistance",
+        "pin-to-pin resistance",
+        "vrm to sink",
+        "powerdc",
+        "current density"
+      ],
+      "input_formats": [".spd", ".brd"],
+      "output_formats": [".xml", ".csv", ".spd"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys SIwave-DC / Q3D Extractor",
+          "when_to_prefer": "Design is already in .aedb/.aedt format or requires independent cross-solver DC sign-off."
+        },
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight PIPro DC IR",
+          "when_to_prefer": "Design resides inside a Keysight ADS .wrk/.7zads workspace."
+        },
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST PCB Studio IR Drop",
+          "when_to_prefer": "Evaluating DC IR drop inside an existing CST PCB Studio project on Windows."
+        }
+      ],
+      "rationale": "PowerDC provides purpose-built VRM/sink/discrete modeling, pin-grouped loop resistance (RM), and electro-thermal DC IR convergence on .spd/.brd layouts across Linux and Windows.",
+      "handoff_notes": [
+        "Consult sigrity-simulation rules for -PSPowerDC batch flags, zeroing sink currents during pure RM runs, and .EndPowerDC block closure."
+      ],
+      "related_pipeline_ids": ["dc_ir_cross_solver_correlation"]
+    },
+    {
+      "route_id": "pdn_ac_impedance_and_decap",
+      "title": "PDN Broadband AC Impedance Z(f), SSN, and Decap Optimization",
+      "domain": "pdn",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": [
+        "powersi_extract_sparams",
+        "optimizepi_run",
+        "parse_result"
+      ],
+      "solver": "Cadence Sigrity PowerSI & OptimizePI",
+      "keywords": [
+        "pdn",
+        "impedance",
+        "target",
+        "zprofile",
+        "zf",
+        "decap",
+        "decoupling",
+        "capacitor",
+        "optimizepi",
+        "powersi",
+        "dcfitted",
+        "ssn",
+        "plane",
+        "resonance",
+        "anti-resonance"
+      ],
+      "strong_phrases": [
+        "pdn impedance",
+        "target impedance",
+        "decoupling capacitor",
+        "decap optimization",
+        "optimizepi",
+        "powersi",
+        "dcfitted_customized",
+        "power plane resonance",
+        "ac impedance",
+        "simultaneous switching noise"
+      ],
+      "input_formats": [".spd", ".brd"],
+      "output_formats": [".sNp", ".xml", ".csv"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys SIwave SYZ",
+          "when_to_prefer": "Layout is stored as an Ansys .aedb database."
+        },
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight PIPro AC",
+          "when_to_prefer": "PDN extraction is driven from an ADS workspace with PIPro."
+        }
+      ],
+      "rationale": "PowerSI hybrid 2.5D cavity/plane solver extracts DC-anchored multi-port PDN S/Z-parameters rapidly, while OptimizePI automates decoupling capacitor selection against target Z(f) masks.",
+      "handoff_notes": [
+        "Enable explicit 0 Hz DC point extraction (*_DCfitted_Customized.sNp) in sigrity-simulation before handing off to CST IdEM macromodeling."
+      ],
+      "related_pipeline_ids": ["pdn_transient_macromodel"]
+    },
+    {
+      "route_id": "powertree_topology_extraction",
+      "title": "Pre/Post-Layout PowerTree VRM-to-Sink Topology Extraction",
+      "domain": "pdn",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": ["powertree_run", "parse_result"],
+      "solver": "Cadence Sigrity PowerTree",
+      "keywords": [
+        "powertree",
+        "ammx",
+        "ammworkflow",
+        "topology",
+        "buck",
+        "regulator",
+        "inductor",
+        "ferrite",
+        "vrm",
+        "tree",
+        "sdareliability"
+      ],
+      "strong_phrases": [
+        "powertree",
+        "power tree",
+        "power delivery tree",
+        "vrm to sink topology",
+        "ammworkflow",
+        ".ammx"
+      ],
+      "input_formats": [".brd", ".spd", ".ammx"],
+      "output_formats": [".ammx", ".xml", ".html"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [],
+      "rationale": "PowerTree traces VRM, inductor, sense resistor, and discrete passive connectivity across power rails directly from Allegro/Sigrity databases.",
+      "handoff_notes": [
+        "Follow sigrity-simulation PowerTree CLI flags (-b -PSPowerDC -NoUI -py) and AMM component model mapping rules."
+      ],
+      "related_pipeline_ids": []
+    },
+    {
+      "route_id": "fullwave_3d_fem_hfss",
+      "title": "Arbitrary 3D Full-Wave FEM EM (Connectors, Antennas, Waveguides, Cavities)",
+      "domain": "3d_em",
+      "vendor_tag": "ansys",
+      "primary_skill": "ansys-simulation",
+      "mcp_server": "ansys-simulation",
+      "recommended_mcp_tools": [
+        "create_hfss_design",
+        "create_setup",
+        "add_sweep",
+        "start_analysis",
+        "export_touchstone"
+      ],
+      "solver": "Ansys HFSS 3D",
+      "keywords": [
+        "hfss",
+        "3d",
+        "fem",
+        "fullwave",
+        "full-wave",
+        "antenna",
+        "patch",
+        "horn",
+        "dipole",
+        "radome",
+        "farfield",
+        "radiation",
+        "waveguide",
+        "cavity",
+        "resonator",
+        "eigenmode",
+        "coaxial",
+        "coax",
+        "connector",
+        "mezzanine",
+        "bga",
+        "transition",
+        "sbr",
+        "rcs",
+        "pyaedt"
+      ],
+      "strong_phrases": [
+        "3d fem",
+        "ansys hfss",
+        "coaxial connector",
+        "mezzanine connector",
+        "patch antenna",
+        "horn antenna",
+        "waveguide transition",
+        "cavity resonance",
+        "eigenmode",
+        "far field",
+        "far-field",
+        "radiation pattern",
+        "bga via transition",
+        "3d full-wave"
+      ],
+      "input_formats": [".aedt", ".step", ".stp", ".sat"],
+      "output_formats": [".sNp", ".csv", ".aedt"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST Microwave Studio (Frequency Domain FEM / Time Domain FIT)",
+          "when_to_prefer": "Broadband pulse/time-domain response, curved PBA hexahedral meshing, or .cst archive is required on Windows."
+        },
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence Clarity 3D Workbench",
+          "when_to_prefer": "3D package/board transition originates from a Cadence .spd/.mcm layout."
+        },
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight RFPro / EMPro FEM",
+          "when_to_prefer": "3D IC/module structure lives inside an ADS OpenAccess workspace."
+        }
+      ],
+      "rationale": "Ansys HFSS adaptive tetrahedral FEM is the reference solver for arbitrary 3D geometries, modal/terminal wave ports, antennas, waveguides, and 3D connector launches.",
+      "handoff_notes": [
+        "Follow ansys-simulation rules for adaptive mesh frequency near f_max and passivity enforcement on frequency sweeps."
+      ],
+      "related_pipeline_ids": ["hsio_channel_extraction_to_eye"]
+    },
+    {
+      "route_id": "time_domain_3d_fit_pba_and_cst_specialty",
+      "title": "Broadband 3D Time-Domain EM (FIT/PBA), EMI/ESD Shielding & CST Specialty Solvers",
+      "domain": "3d_em",
+      "vendor_tag": "cst",
+      "primary_skill": "cst-simulation",
+      "mcp_server": "cst-simulation",
+      "recommended_mcp_tools": [
+        "open_project",
+        "add_history_vba",
+        "set_parameters",
+        "run_solver",
+        "export_touchstone",
+        "read_results"
+      ],
+      "solver": "CST Studio Suite (Time Domain FIT/PBA, FEST3D, SPARK3D, Opera, Antenna Magus)",
+      "keywords": [
+        "cst",
+        "fit",
+        "pba",
+        "hexahedral",
+        "time-domain",
+        "timedomain",
+        "uwb",
+        "ultra-wideband",
+        "esd",
+        "emi",
+        "emc",
+        "shielding",
+        "enclosure",
+        "tdr",
+        "fest3d",
+        "spark3d",
+        "multipactor",
+        "corona",
+        "opera",
+        "quench",
+        "magus",
+        "vba"
+      ],
+      "strong_phrases": [
+        "time domain solver",
+        "time-domain 3d",
+        "perfect boundary approximation",
+        "hexahedral mesh",
+        "emi shielding",
+        "shielding effectiveness",
+        "esd discharge",
+        "fest3d",
+        "spark3d",
+        "multipactor",
+        "rf breakdown",
+        "corona breakdown",
+        "antenna magus",
+        "cst studio",
+        "add_to_history",
+        ".cst"
+      ],
+      "input_formats": [".cst", ".step", ".stp", ".odb"],
+      "output_formats": [".sNp", ".cst", ".txt"],
+      "os_support": {
+        "linux_native": false,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys HFSS Transient / SBR+",
+          "when_to_prefer": "Only a Linux host is available (no Windows host)."
+        },
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence Clarity 3D Transient (FDTD)",
+          "when_to_prefer": "Package/PCB ESD or time-domain field visualization directly on .spd layout."
+        }
+      ],
+      "rationale": "CST Microwave Studio Time Domain (FIT with PBA conformal hexahedral cells) scales linearly for electrically large broadband/pulse/EMC structures, while FEST3D, SPARK3D, and Opera cover waveguide mode-matching, RF breakdown, and magnetostatics.",
+      "handoff_notes": [
+        "CST Studio Suite runs on Windows; follow cst-simulation rules: spawn DesignEnvironment.new() + set_quiet_mode(True) without --hide and persist edits via add_to_history."
+      ],
+      "related_pipeline_ids": ["pcb_cross_tool_correlation"]
+    },
+    {
+      "route_id": "pcb_3d_layout_hsio_extraction_ansys",
+      "title": "Ansys EDB / HFSS 3D Layout & SIwave PCB/Package S-Parameter Extraction",
+      "domain": "2_5d_em",
+      "vendor_tag": "ansys",
+      "primary_skill": "ansys-simulation",
+      "mcp_server": "ansys-simulation",
+      "recommended_mcp_tools": [
+        "inspect_edb",
+        "import_edb",
+        "create_setup",
+        "add_sweep",
+        "start_analysis",
+        "export_touchstone"
+      ],
+      "solver": "Ansys HFSS 3D Layout, SIwave & PyEDB",
+      "keywords": [
+        "aedb",
+        "edb",
+        "pyedb",
+        "hfss3dlayout",
+        "siwave",
+        "cutout",
+        "anstranslator",
+        "def",
+        "edb.def"
+      ],
+      "strong_phrases": [
+        "hfss 3d layout",
+        "hfss3dlayout",
+        "inspect edb",
+        "import edb",
+        "pyedb",
+        "siwave",
+        ".aedb",
+        "cell.cutout"
+      ],
+      "input_formats": [".aedb", ".brd", ".odb", ".ipc2581"],
+      "output_formats": [".sNp", ".aedb", ".aedt"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence Clarity 3D Layout / PowerSI",
+          "when_to_prefer": "Source database is native Cadence .spd/.brd without EDB translation."
+        }
+      ],
+      "rationale": "PyEDB + HFSS 3D Layout / SIwave operates directly on .aedb stackups, padstacks, net cutouts, and edge/coax ports for multi-gigabit PCB/package extraction.",
+      "handoff_notes": [
+        "Follow ansys-simulation rules: run Cell.cutout before stackup edits and use Hfss3dLayout port APIs rather than 3D Hfss.wave_port."
+      ],
+      "related_pipeline_ids": [
+        "hsio_channel_extraction_to_eye",
+        "pcb_cross_tool_correlation",
+        "dc_ir_cross_solver_correlation"
+      ]
+    },
+    {
+      "route_id": "pcb_3d_fem_clarity_sigrity",
+      "title": "Cadence Clarity 3D Layout & Workbench Multi-Gigabit Interconnect Extraction",
+      "domain": "3d_em",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": [
+        "clarity3d_layout_solve",
+        "clarity3d_workbench_solve",
+        "translate_to_spd",
+        "parse_result"
+      ],
+      "solver": "Cadence Clarity 3D Layout & Clarity 3D Workbench",
+      "keywords": [
+        "clarity",
+        "clarity3d",
+        "3dfemport",
+        "serdes",
+        "diffpair",
+        "via",
+        "backdrill",
+        "breakout",
+        "cutout",
+        "spd"
+      ],
+      "strong_phrases": [
+        "clarity 3d",
+        "clarity3d",
+        "clarity 3d layout",
+        "clarity 3d workbench",
+        "3d fem pcb cutout",
+        "via breakout s-parameters",
+        "serdes breakout"
+      ],
+      "input_formats": [".spd", ".brd", ".mcm"],
+      "output_formats": [".sNp", ".spd"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys HFSS 3D Layout",
+          "when_to_prefer": "Database is in .aedb format or cross-vendor 3D FEM correlation is needed."
+        }
+      ],
+      "rationale": "Clarity 3D Layout extracts true 3D FEM S-parameters directly from Cadence .spd/.brd differential pair ROI cutouts, BGA breakouts, and backdrilled vias.",
+      "handoff_notes": [
+        "Follow sigrity-simulation rules: run sigrity::process shape before saving cutouts, never pass -PSPowerSI_II to Clarity3DLayout, and omit -LumpPortHeight on coaxial 3DFEMPorts."
+      ],
+      "related_pipeline_ids": ["hsio_channel_extraction_to_eye"]
+    },
+    {
+      "route_id": "quasistatic_3d_rlcg_and_magnetics",
+      "title": "3D Quasi-Static Parasitic RLCG Matrix (Q3D) & Low-Frequency Magnetics (Maxwell)",
+      "domain": "quasistatic",
+      "vendor_tag": "ansys",
+      "primary_skill": "ansys-simulation",
+      "mcp_server": "ansys-simulation",
+      "recommended_mcp_tools": [
+        "create_design",
+        "create_setup",
+        "start_analysis",
+        "export_report_data",
+        "execute_pyaedt"
+      ],
+      "solver": "Ansys Q3D Extractor & Ansys Maxwell 2D/3D",
+      "keywords": [
+        "q3d",
+        "quasistatic",
+        "quasi-static",
+        "parasitic",
+        "rlcg",
+        "inductance",
+        "capacitance",
+        "busbar",
+        "leadframe",
+        "bondwire",
+        "maxwell",
+        "magnetostatic",
+        "eddy",
+        "transformer",
+        "motor",
+        "actuator",
+        "coil"
+      ],
+      "strong_phrases": [
+        "q3d extractor",
+        "quasi-static",
+        "parasitic rlcg",
+        "partial inductance",
+        "busbar inductance",
+        "bondwire parasitic",
+        "leadframe rlcg",
+        "ansys maxwell",
+        "eddy current",
+        "planar transformer"
+      ],
+      "input_formats": [".aedt", ".step", ".stp"],
+      "output_formats": [".csv", ".sp", ".cir", ".aedt"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST EM Studio / Opera",
+          "when_to_prefer": "Low-frequency superconducting quench or CST EM Studio workflow on Windows."
+        },
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence XtractIM",
+          "when_to_prefer": "Fast package pin-level RLC / IBIS-ICM extraction from .spd."
+        }
+      ],
+      "rationale": "Ansys Q3D Extractor solves 3D partial R, L, C, G matrices with skin/proximity effects, while Maxwell 2D/3D handles nonlinear magnetostatics, eddy currents, and electromechanical devices.",
+      "handoff_notes": [
+        "Follow ansys-simulation rules: call Q3d.auto_identify_nets before assigning source/sink terminals, and run Q3D COM batch solves on Windows when Linux COM shims hit OS library issues."
+      ],
+      "related_pipeline_ids": ["dc_ir_cross_solver_correlation"]
+    },
+    {
+      "route_id": "idem_passivity_and_macromodel_fitting",
+      "title": "S-Parameter Passivity Enforcement & Rational SPICE Macromodel Fitting (IdEM)",
+      "domain": "macromodel",
+      "vendor_tag": "cst",
+      "primary_skill": "cst-simulation",
+      "mcp_server": "cst-simulation",
+      "recommended_mcp_tools": [
+        "idem_fit",
+        "idem_passivity",
+        "idem_export_cir",
+        "idem_check_accuracy"
+      ],
+      "solver": "CST IdEM (idemmp_fitting / idemmp_passivity / idemmp_export)",
+      "keywords": [
+        "idem",
+        "idemmp",
+        "macromodel",
+        "macromodeling",
+        "vector",
+        "fitting",
+        "rational",
+        "passivity",
+        "enforcement",
+        "causality",
+        "poles",
+        "residues",
+        "subcircuit",
+        "state-space"
+      ],
+      "strong_phrases": [
+        "cst idem",
+        "idem macromodel",
+        "rational macromodel",
+        "vector fitting",
+        "passivity enforcement",
+        "enforce passivity",
+        "passive spice subcircuit",
+        "idemmp_fitting",
+        "idemmp_passivity",
+        "idemmp_export"
+      ],
+      "input_formats": [".sNp", ".h5"],
+      "output_formats": [".cir", ".sNp", ".mod.h5"],
+      "os_support": {
+        "linux_native": false,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence Broadband SPICE (bbscon)",
+          "when_to_prefer": "Linux-only environment or native Sigrity Broadband SPICE .lib/.cir flow."
+        },
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight ADS Broadband SPICE (spice_model_generate)",
+          "when_to_prefer": "Generating SPICE macromodels directly inside Keysight ADS."
+        }
+      ],
+      "rationale": "CST IdEM fits high-order multi-port S-parameters into guaranteed passive, causal, DC-preserving SPICE subcircuits (.cir) suitable for stiff PDN and HSIO transient solvers.",
+      "handoff_notes": [
+        "Follow cst-simulation rules: ensure input .sNp includes a 0 Hz DC point, preserve DC (-DC 0), treat idemmp_*.exe exit codes 0 or 1 with non-empty output as success, and verify .subckt ... .ends closure."
+      ],
+      "related_pipeline_ids": ["pdn_transient_macromodel"]
+    },
+    {
+      "route_id": "hsio_channel_ibis_ami_eye",
+      "title": "High-Speed Serial Channel Simulation (IBIS-AMI, Eye Diagram, BER, COM)",
+      "domain": "hsio",
+      "vendor_tag": "ads",
+      "primary_skill": "ads-simulation",
+      "mcp_server": "ads-simulation",
+      "recommended_mcp_tools": [
+        "touchstone_audit",
+        "run_circuit_netlist",
+        "parse_dataset"
+      ],
+      "solver": "Keysight ADS Channel Simulator (IBIS-AMI / BusSim)",
+      "keywords": [
+        "ibis",
+        "ami",
+        "ibis-ami",
+        "eye",
+        "bathtub",
+        "ber",
+        "jitter",
+        "ctle",
+        "dfe",
+        "ffe",
+        "equalization",
+        "pam4",
+        "nrz",
+        "pcie",
+        "serdes",
+        "channelsim",
+        "bussim",
+        "ddr",
+        "dq",
+        "dqs"
+      ],
+      "strong_phrases": [
+        "ibis-ami",
+        "ibis ami",
+        "eye diagram",
+        "channel simulation",
+        "bathtub curve",
+        "ber contour",
+        "eye height",
+        "eye width",
+        "serdes channel",
+        "pam4 channel",
+        "ddr bus simulation"
+      ],
+      "input_formats": [".sNp", ".ibs", ".ami", ".ckt", ".wrk"],
+      "output_formats": [".ds", ".csv", ".sNp"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys Circuit (Nexxim QuickEye / VerifEye / AMI)",
+          "when_to_prefer": "Channel schematic is already built inside an Ansys .aedt project."
+        }
+      ],
+      "rationale": "Keysight ADS Channel Simulator (`hpeesofsim` ChannelSim/BusSim) is the industry benchmark for cascading multi-port S-parameters with statistical and bit-by-bit TX/RX IBIS-AMI equalization.",
+      "handoff_notes": [
+        "Audit all cascaded .sNp blocks with ads-simulation.touchstone_audit before channel convolution, and quote IbisFile / AMI shared-library paths per ads-simulation rules."
+      ],
+      "related_pipeline_ids": ["hsio_channel_extraction_to_eye"]
+    },
+    {
+      "route_id": "rf_microwave_circuit_and_momentum",
+      "title": "RF/MMIC Circuit (Harmonic Balance, LNA/PA) & Planar Momentum EM",
+      "domain": "rf_circuit",
+      "vendor_tag": "ads",
+      "primary_skill": "ads-simulation",
+      "mcp_server": "ads-simulation",
+      "recommended_mcp_tools": [
+        "run_circuit_netlist",
+        "run_momentum_batch",
+        "parse_dataset",
+        "ads_workspace_summary",
+        "xxpro_configure_analysis",
+        "xxpro_run_analysis"
+      ],
+      "solver": "Keysight ADS Circuit (hpeesofsim) & Momentum / RFPro",
+      "keywords": [
+        "ads",
+        "hpeesofsim",
+        "harmonic",
+        "balance",
+        "hb",
+        "lna",
+        "pa",
+        "mixer",
+        "vco",
+        "oscillator",
+        "mmic",
+        "rfic",
+        "noise",
+        "loadpull",
+        "load-pull",
+        "ip3",
+        "p1db",
+        "momentum",
+        "momengine",
+        "rfpro",
+        "wrk",
+        "7zads",
+        "ael",
+        "dataset"
+      ],
+      "strong_phrases": [
+        "harmonic balance",
+        "hpeesofsim",
+        "ads momentum",
+        "momengine",
+        "noise figure",
+        "load pull",
+        "load-pull",
+        "rf amplifier",
+        "low noise amplifier",
+        "power amplifier",
+        "ads workspace",
+        ".7zads",
+        "ads dataset",
+        "rfpro"
+      ],
+      "input_formats": [".ckt", ".wrk", ".7zads", ".ds"],
+      "output_formats": [".ds", ".sNp", ".cti", ".afs"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys Circuit (Nexxim HB / LNA)",
+          "when_to_prefer": "RF circuit co-simulation is tightly coupled to an Ansys HFSS 3D dynamic link."
+        }
+      ],
+      "rationale": "Keysight ADS provides native Harmonic Balance, envelope, S-parameter, and planar 2.5D Momentum/RFPro EM co-simulation with direct .ds dataset post-processing.",
+      "handoff_notes": [
+        "Follow ads-simulation rules for hpeesofsim batch flags, MomEngine substrate setup, and importing keysight.ads.dds before Design Environment modules when scripting."
+      ],
+      "related_pipeline_ids": ["pdn_transient_macromodel"]
+    },
+    {
+      "route_id": "touchstone_audit_and_snp_validation",
+      "title": "Touchstone (.sNp) Passivity, Causality, DC-Point, and Z0 Quality Audit",
+      "domain": "macromodel",
+      "vendor_tag": "ads",
+      "primary_skill": "ads-simulation",
+      "mcp_server": "ads-simulation",
+      "recommended_mcp_tools": ["touchstone_audit", "parse_result"],
+      "solver": "Keysight ADS Touchstone Auditor & Parser",
+      "keywords": [
+        "touchstone",
+        "snp",
+        "s2p",
+        "s4p",
+        "audit",
+        "reciprocity",
+        "singular",
+        "renormalize",
+        "z0",
+        "insertion",
+        "return",
+        "loss"
+      ],
+      "strong_phrases": [
+        "touchstone audit",
+        "audit touchstone",
+        "validate touchstone",
+        "check touchstone passivity",
+        "snp passivity",
+        "touchstone z0",
+        "s-parameter quality check"
+      ],
+      "input_formats": [".sNp", ".s2p", ".s4p"],
+      "output_formats": [".json", ".sNp"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST IdEM Passivity Check",
+          "when_to_prefer": "Passivity violation must also be corrected and exported as a passive macromodel."
+        }
+      ],
+      "rationale": "ads-simulation.touchstone_audit inspects Touchstone header impedance, frequency monotonicity, 0 Hz DC presence, reciprocity, and singular-value passivity in milliseconds without consuming solver seats.",
+      "handoff_notes": [
+        "Run touchstone_audit between 3D EM extraction and time-domain channel or transient SPICE simulation."
+      ],
+      "related_pipeline_ids": [
+        "pdn_transient_macromodel",
+        "hsio_channel_extraction_to_eye",
+        "pcb_cross_tool_correlation"
+      ]
+    },
+    {
+      "route_id": "xsect_2d_fem_q2d",
+      "title": "2D Cross-Section FEM RLGC, Differential Zdiff/Z0 & Causal Roughness (Q2D)",
+      "domain": "2d_xsect",
+      "vendor_tag": "ansys",
+      "primary_skill": "ansys-simulation",
+      "mcp_server": "ansys-simulation",
+      "recommended_mcp_tools": [
+        "create_design",
+        "create_setup",
+        "start_analysis",
+        "export_report_data",
+        "execute_pyaedt"
+      ],
+      "solver": "Ansys 2D Extractor (Q2D)",
+      "keywords": [
+        "q2d",
+        "2d",
+        "cross-section",
+        "xsect",
+        "rlgc",
+        "per-unit-length",
+        "pul",
+        "huray",
+        "djordjevic",
+        "roughness",
+        "trapezoidal",
+        "etch",
+        "stripline",
+        "microstrip",
+        "cpw",
+        "zdiff"
+      ],
+      "strong_phrases": [
+        "2d cross-section",
+        "2d extractor",
+        "ansys q2d",
+        "per-unit-length rlgc",
+        "huray roughness",
+        "copper roughness",
+        "trapezoidal cross section",
+        "differential stripline rlgc"
+      ],
+      "input_formats": [".aedt"],
+      "output_formats": [".csv", ".sp", ".sNp"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight ADS LineCalc / CILD",
+          "when_to_prefer": "Fast closed-form trace width/spacing synthesis for target Z0/Zdiff."
+        },
+        {
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "solver": "Cadence PowerSI TraceCheck",
+          "when_to_prefer": "Screening impedance and crosstalk across hundreds of routed nets in .spd/.brd."
+        }
+      ],
+      "rationale": "Ansys Q2D solves arbitrary 2D cross-sections (trapezoidal etch, solder mask, Huray snowball roughness, Djordjevic-Sarkar dispersion) for broadband per-unit-length R(f), L(f), G(f), C(f).",
+      "handoff_notes": [
+        "Follow ansys-simulation rules: set SolveOnBoundary when Huray finite conductivity is assigned on conductor edges and pass freq_unit=None (Hz) on matrix export."
+      ],
+      "related_pipeline_ids": []
+    },
+    {
+      "route_id": "linecalc_analytical_transmission_line",
+      "title": "Fast Analytical Microstrip / Stripline / CPW Impedance Synthesis (LineCalc)",
+      "domain": "2d_xsect",
+      "vendor_tag": "ads",
+      "primary_skill": "ads-simulation",
+      "mcp_server": "ads-simulation",
+      "recommended_mcp_tools": ["linecalc_compute"],
+      "solver": "Keysight ADS LineCalc (MLIN / SCLIN / CPW)",
+      "keywords": [
+        "linecalc",
+        "cild",
+        "mlin",
+        "sclin",
+        "mclin",
+        "synthesize",
+        "width",
+        "electrical",
+        "length",
+        "effective",
+        "permittivity",
+        "analytical"
+      ],
+      "strong_phrases": [
+        "linecalc",
+        "synthesize trace width",
+        "trace width for 50 ohm",
+        "analytical microstrip",
+        "analytical stripline",
+        "electrical length",
+        "controlled impedance line designer"
+      ],
+      "input_formats": [],
+      "output_formats": [".json", ".ckt"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys 2D Extractor (Q2D)",
+          "when_to_prefer": "Inhomogeneous dielectrics, trapezoidal etch, or Huray surface roughness require 2D FEM."
+        }
+      ],
+      "rationale": "LineCalc computes closed-form characteristic impedance Z0/Zdiff/Zeven/Zodd and synthesizes trace width/gap in milliseconds.",
+      "handoff_notes": [
+        "Verify coupled stripline (SCLIN) 4-port node ordering per ads-simulation rules when placing synthesized lines into netlists."
+      ],
+      "related_pipeline_ids": []
+    },
+    {
+      "route_id": "board_tracecheck_impedance_crosstalk",
+      "title": "Post-Layout Board-Wide Trace Impedance & Coupling Screening (TraceCheck)",
+      "domain": "2d_xsect",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": ["powersi_tracecheck", "parse_result"],
+      "solver": "Cadence Sigrity PowerSI TraceCheck",
+      "keywords": [
+        "tracecheck",
+        "traceckresult",
+        "impedancecheck",
+        "couplingcheck",
+        "crosstalk",
+        "screening",
+        "routed"
+      ],
+      "strong_phrases": [
+        "tracecheck",
+        "trace impedance check",
+        "board-wide impedance",
+        "coupling check",
+        "crosstalk screening"
+      ],
+      "input_formats": [".spd", ".brd"],
+      "output_formats": [".xml"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys SIwave Impedance / Crosstalk Scan",
+          "when_to_prefer": "Board is stored as an Ansys .aedb layout."
+        }
+      ],
+      "rationale": "PowerSI TraceCheck sweeps routed PCB/package signal nets in batch to flag Z0 discontinuities and coupled-line crosstalk hotspots (`TraceCKResult_*.xml`).",
+      "handoff_notes": [
+        "Follow sigrity-simulation verified TraceCheck workflow commands (`-workflowkey {TraceCheck}`) rather than legacy switch syntax."
+      ],
+      "related_pipeline_ids": []
+    },
+    {
+      "route_id": "allegro_pcb_layout_authoring",
+      "title": "Cadence Allegro PCB Layout Authoring & Editing (.brd via SKILL / .scr)",
+      "domain": "ecad",
+      "vendor_tag": "allegro",
+      "primary_skill": "cadence-allegro",
+      "mcp_server": null,
+      "recommended_mcp_tools": [],
+      "solver": "Cadence Allegro PCB Editor (SKILL .il & batch .scr)",
+      "keywords": [
+        "allegro",
+        "skill",
+        "axl",
+        "padstack",
+        "cline",
+        "clines",
+        "etch",
+        "void",
+        "copper",
+        "shape",
+        "symbol",
+        "footprint",
+        "drc",
+        "route",
+        "draw",
+        "reconstruct",
+        ".il",
+        ".scr"
+      ],
+      "strong_phrases": [
+        "allegro skill",
+        "edit .brd",
+        "create .brd",
+        "draw pcb layout",
+        "reconstruct pcb in allegro",
+        "padstack creation",
+        "axldbcreate",
+        "copper shape void",
+        "allegro batch script"
+      ],
+      "input_formats": [".brd", ".il", ".scr"],
+      "output_formats": [".brd", ".txt"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST PCB Studio (cst.eda.pcb_api)",
+          "when_to_prefer": "Programmatically building a PCB layout directly inside CST PCB Studio (`build_pcb_layout`)."
+        }
+      ],
+      "rationale": "cadence-allegro drives Cadence Allegro PCB Editor directly via SKILL (.il) and batch (.scr) scripts to construct stackups, padstacks, vias, clines, shapes, voids, and constraints.",
+      "handoff_notes": [
+        "Once .brd authoring completes, hand off to sigrity-simulation (`allegro_extracta` / `translate_to_spd`) for EM/DCIR extraction."
+      ],
+      "related_pipeline_ids": ["pcb_cross_tool_correlation"]
+    },
+    {
+      "route_id": "ecad_brd_extracta_and_spd_translation",
+      "title": "Allegro .brd ASCII Table Extraction (extracta) & .spd / CST PCB Translation",
+      "domain": "ecad",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": ["allegro_extracta", "translate_to_spd"],
+      "solver": "Cadence extracta & Sigrity brd2spd / spd2spd Translators",
+      "keywords": [
+        "extracta",
+        "brd2spd",
+        "spd2spd",
+        "mcm2spd",
+        "odb2spd",
+        "translate",
+        "convert",
+        "import",
+        "netlist",
+        "stackup",
+        "bom"
+      ],
+      "strong_phrases": [
+        "extracta",
+        "brd to spd",
+        "brd2spd",
+        "translate .brd",
+        "convert .brd to .spd",
+        "extract stackup from .brd",
+        "odb++ to spd"
+      ],
+      "input_formats": [".brd", ".mcm", ".odb", ".ipc2581"],
+      "output_formats": [".spd", ".txt", ".csv"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "solver": "CST PCB Studio (`build_pcb_layout` / `archive_inspect`)",
+          "when_to_prefer": "Reconstructing or inspecting PCB geometry inside CST Studio Suite on Windows."
+        },
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys anstranslator / PyEDB (`import_edb`, `inspect_edb`)",
+          "when_to_prefer": "Translating ECAD databases into Ansys .aedb format."
+        }
+      ],
+      "rationale": "allegro_extracta dumps deterministic ASCII views from binary .brd files, while translate_to_spd converts Allegro/ODB++/MCM layouts into .spd for PowerDC, PowerSI, and Clarity 3D.",
+      "handoff_notes": [
+        "Ensure CDS_SPB_ROOT/tools/bin is on PATH for extracta; enforce CW void polygon winding when reconstructing extracted geometry in CST (`build_pcb_layout`)."
+      ],
+      "related_pipeline_ids": ["pcb_cross_tool_correlation"]
+    },
+    {
+      "route_id": "electro_thermal_pcb_package_celsius",
+      "title": "PCB, Package & Enclosure Electro-Thermal Co-Simulation (Celsius / Icepak)",
+      "domain": "thermal",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": ["celsius_run", "powerdc_irdrop", "parse_result"],
+      "solver": "Cadence Celsius Thermal Solver",
+      "keywords": [
+        "thermal",
+        "celsius",
+        "temperature",
+        "heating",
+        "heatsink",
+        "convection",
+        "airflow",
+        "cfd",
+        "ambient",
+        "electro-thermal",
+        "electrothermal",
+        "junction"
+      ],
+      "strong_phrases": [
+        "electro-thermal",
+        "electrothermal",
+        "celsius thermal",
+        "joule heating",
+        "temperature rise",
+        "thermal simulation",
+        "convection coefficient"
+      ],
+      "input_formats": [".spd", ".brd", ".ipc2581"],
+      "output_formats": [".xml", ".csv"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys Icepak",
+          "when_to_prefer": "3D system/enclosure CFD airflow simulation coupled to Ansys SIwave/Maxwell losses in .aedt."
+        }
+      ],
+      "rationale": "Cadence Celsius couples solid FEA conduction in PCB/IC packages with 3D CFD airflow and PowerDC Joule heating maps.",
+      "handoff_notes": [
+        "Follow sigrity-simulation Celsius Tcl / Commander JSON setup rules for ambient temperature and convection boundary conditions."
+      ],
+      "related_pipeline_ids": []
+    },
+    {
+      "route_id": "spice_transient_and_package_ibis",
+      "title": "SPICE Time-Domain Transient Netlist (PSpice) & Package IBIS/ICM Extraction",
+      "domain": "circuit_transient",
+      "vendor_tag": "sigrity",
+      "primary_skill": "sigrity-simulation",
+      "mcp_server": "sigrity-simulation",
+      "recommended_mcp_tools": [
+        "pspice_run",
+        "broadband_spice_fit",
+        "xtractim_run",
+        "parse_result"
+      ],
+      "solver": "Cadence PSpice, Broadband SPICE & XtractIM",
+      "keywords": [
+        "pspice",
+        "psp_cmd",
+        "xtractim",
+        "bbscon",
+        "icm",
+        "subckt",
+        "numdgt",
+        "transient",
+        "droop"
+      ],
+      "strong_phrases": [
+        "pspice",
+        "psp_cmd",
+        "broadband spice",
+        "xtractim",
+        "ibis package model",
+        "spice transient"
+      ],
+      "input_formats": [".cir", ".net", ".spd", ".sNp"],
+      "output_formats": [".dat", ".out", ".ibs", ".lib"],
+      "os_support": {
+        "linux_native": true,
+        "windows_native": true,
+        "windows_via_bridge": false
+      },
+      "fallback_skills": [
+        {
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "solver": "Keysight ADS Transient / Convolution (`run_circuit_netlist`)",
+          "when_to_prefer": "Simulating multi-port S-parameter or IdEM .cir macromodels with fast state-space/convolution transient in ADS."
+        },
+        {
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "solver": "Ansys Circuit (Nexxim Transient)",
+          "when_to_prefer": "Running SPICE/Nexxim transient inside an Ansys .aedt project."
+        }
+      ],
+      "rationale": "PSpice runs batch SPICE `.cir` decks (`psp_cmd`), Broadband SPICE converts `.sNp` to rational SPICE models, and XtractIM generates package IBIS/ICM models.",
+      "handoff_notes": [
+        "Follow sigrity-simulation PSpice rules: bracket node names where required and set .OPTIONS NUMDGT=8 for high-precision waveforms."
+      ],
+      "related_pipeline_ids": ["pdn_transient_macromodel"]
+    }
+  ]
+}

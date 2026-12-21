@@ -16,6 +16,7 @@ import { ComputerUseTab } from './ComputerUseTab'
 import { BrowserUseTab } from './BrowserUseTab'
 import { McpTab } from './McpTab'
 import { MemoryTab } from './MemoryTab'
+import { StorageTab } from './StorageTab'
 import { ProviderIcon } from '../../components/BrandIcon'
 
 const SKILL_SOURCE_LABEL: Record<string, string> = {
@@ -98,6 +99,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     { key: 'memory', label: '记忆', icon: <IconBookmark size={15} /> },
     { key: 'plugins', label: '插件', icon: <IconPlug size={15} /> },
     { key: 'mcp', label: 'MCP', icon: <IconServer size={15} /> },
+    { key: 'storage', label: '存储路径', icon: <IconBookmark size={15} /> },
     { key: 'browser', label: '浏览器操控', icon: <IconGlobe size={15} /> },
     { key: 'computer', label: '操作电脑', icon: <IconMonitor size={15} /> },
     { key: 'agents', label: 'Agents', icon: <IconUsers size={15} /> },
@@ -532,6 +534,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
           {activeTab === 'plugins' && <PluginsTab baseUrl={props.baseUrl} />}
 
           {activeTab === 'mcp' && <McpTab baseUrl={props.baseUrl} />}
+
+          {activeTab === 'storage' && <StorageTab baseUrl={props.baseUrl} />}
 
           {activeTab === 'browser' && <BrowserUseTab baseUrl={props.baseUrl} />}
 

@@ -1,0 +1,45 @@
+{
+  "schema": "cross_tool.geometry/v1",
+  "name": "straight_trace",
+  "units": "mm",
+  "coordinate_system": "x along the conductor from terminal inner edge (x=0) to (x=length); y centred on the conductor (-width/2 .. +width/2); z=0 at the conductor bottom",
+  "params": {
+    "length": 10.0,
+    "width": 0.1,
+    "thickness": 0.035,
+    "pad_length": 0.1,
+    "return_strip_y_min": 1.0,
+    "return_strip_y_max": 3.0
+  },
+  "material": {
+    "conductor": "Cu_sim",
+    "sigma_S_per_m": 58004640.0,
+    "temperature_C": 20.0
+  },
+  "terminals": {
+    "source": {
+      "x": 0.0,
+      "kind": "full cross-section (3D face) or pad inner edge (layout)"
+    },
+    "sink": {
+      "x": 10.0,
+      "kind": "full cross-section (3D face) or pad inner edge (layout)"
+    }
+  },
+  "expected": {
+    "conductor_bbox_between_terminals": [
+      [
+        0.0,
+        -0.05,
+        0.0
+      ],
+      [
+        10.0,
+        0.05,
+        0.035
+      ]
+    ],
+    "conductor_top_area_between_terminals_mm2": 1.0,
+    "analytic_R_ohm": 0.0492571
+  }
+}

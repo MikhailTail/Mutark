@@ -1,0 +1,18 @@
+{
+  "status_dir": "<local_sim_root>/<study>/review",
+  "aedt": {
+    "app": "Q3d",
+    "project": "<local_sim_root>/<study>/ansys_q3d/<study>_q3d.aedt",
+    "version": "2026.1",
+    "designs": ["D1_midplane", "D2_pad_surface", "D3_barrel_only"],
+    "leave_open_on": "D1_midplane",
+    "pictures_dir": "<local_sim_root>/<study>/review/pics",
+    "orientations": ["isometric", "front"],
+    "width": 1600,
+    "height": 900
+  },
+  "powerdc": {
+    "exe": "<Sigrity install>/tools/bin/PowerDC.exe",
+    "spd": "<local_sim_root>/<study>/cadence_powerdc/<study>_powerdc.spd"
+  }
+}

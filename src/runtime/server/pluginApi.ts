@@ -14,7 +14,7 @@
  * 风格同 skillApi：返回 Response 或 null（不处理则继续由上层 404）。
  */
 
-import { loadInstalledPlugins, uninstallPlugin, assertSafeId } from '../plugins/registry.js'
+import { loadAllPlugins, uninstallPlugin, assertSafeId } from '../plugins/registry.js'
 import { listConnectors, prepareConnector, authenticateConnector, removeConnector, connectorSkillPreview } from '../plugins/connectors.js'
 import type { SessionManager } from './SessionManager.js'
 
@@ -42,14 +42,18 @@ export async function handlePluginsHttp(
   // /api/plugins/*
   if (url.pathname.startsWith('/api/plugins')) {
     if (url.pathname === '/api/plugins' && req.method === 'GET') {
-      const plugins = loadInstalledPlugins({}).map(p => ({
+      const plugins = loadAllPlugins({}).map(p => ({
         name: p.name,
+        displayName: p.displayName,
         version: p.version,
         description: p.description,
         enabled: p.enabled,
+        builtin: !!p.builtin,
         marketplace: p.marketplace,
         connectorId: p.connectorId,
         skills: p.skills.map(s => ({ name: `${p.name}:${s}`, dir: s })),
+        rules: p.rules ?? [],
+        mcpServers: p.mcpServers ?? [],
         skillTokens: p.skillTokens,
       }))
       return json({ plugins }, 200, corsHeaders)
@@ -86,7 +90,7 @@ export async function handlePluginsHttp(
 
     if (url.pathname === '/api/plugins/detail' && req.method === 'GET') {
       const name = url.searchParams.get('name') || ''
-      const p = loadInstalledPlugins({}).find(x => x.name === name)
+      const p = loadAllPlugins({}).find(x => x.name === name)
       if (!p) return json({ error: '插件不存在' }, 404, corsHeaders)
       const skills = p.skills.map(s => ({
         name: `${p.name}:${s}`,

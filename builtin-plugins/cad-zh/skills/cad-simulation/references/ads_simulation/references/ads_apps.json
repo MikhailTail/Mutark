@@ -1,0 +1,550 @@
+{
+  "schema_version": "1.0",
+  "server_name": "ads-simulation",
+  "start_menu_app_count": 5,
+  "app_count": 9,
+  "total_apps": 9,
+  "description": "Application registry for Keysight Advanced Design System covering all 5 non-destructive Start Menu applications plus 4 companion batch solvers and runtimes.",
+  "excluded_apps": [
+    "Uninstall Advanced Design System"
+  ],
+  "apps": [
+    {
+      "index": 1,
+      "key": "ads_main",
+      "name": "Advanced Design System",
+      "display_name": "Advanced Design System",
+      "slug": "01_ads_main",
+      "shortcut_name": "Advanced Design System",
+      "shortcut_rel_path": "Advanced Design System.lnk",
+      "aliases": [
+        "Advanced Design System",
+        "01_ads_main",
+        "ADS",
+        "ads",
+        "ads_main",
+        "ads.exe",
+        "bin\\ads.exe",
+        "hpeesofde",
+        "hpeesofde.exe",
+        "bin\\hpeesofde.exe"
+      ],
+      "category": "GUI",
+      "group": "Start_Menu",
+      "exe_rel": "bin\\ads.exe",
+      "linux_exe_rel": "bin/ads",
+      "gui_exe_rel": "bin\\ads.exe",
+      "batch_exe_rel": "tools\\python\\python.exe",
+      "linux_batch_exe_rel": "tools/python/bin/python3",
+      "console_companion_exe_rel": "tools\\python\\python.exe",
+      "spawned_child_exe_rel": "bin\\hpeesofde.exe",
+      "cli_family": "ads_de_python",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\python\\python.exe <script.py> (with HPEESOF_DIR=<install_root> and PYTEST_ADDOPTS=-p no:cacheprovider)",
+      "batch_flags": [],
+      "headless_probe_flags": [
+        "--version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "ads_schematic",
+      "script_languages": [
+        "python",
+        "ael",
+        "cli"
+      ],
+      "exit_command": "de_exit()",
+      "gui_window_title": "Advanced Design System",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ]
+    },
+    {
+      "index": 2,
+      "key": "ads_manuals",
+      "name": "ADS Manuals",
+      "display_name": "ADS Manuals",
+      "slug": "02_ads_manuals",
+      "shortcut_name": "ADS Manuals",
+      "shortcut_rel_path": "ADS Manuals.lnk",
+      "aliases": [
+        "ADS Manuals",
+        "02_ads_manuals",
+        "ads_manuals",
+        "manuals",
+        "html5helplauncher",
+        "html5helplauncher.exe",
+        "bin\\Help\\html5helplauncher.exe"
+      ],
+      "category": "Documentation",
+      "group": "Start_Menu",
+      "exe_rel": "bin\\Help\\html5helplauncher.exe",
+      "linux_exe_rel": "bin/Help/html5helplauncher",
+      "gui_exe_rel": "bin\\Help\\html5helplauncher.exe",
+      "batch_exe_rel": "bin\\Help\\html5helplauncher.exe",
+      "linux_batch_exe_rel": "bin/Help/html5helplauncher",
+      "console_companion_exe_rel": "bin\\Help\\html5helplauncher.exe",
+      "spawned_child_exe_rel": null,
+      "cli_family": "help_launcher",
+      "modes": [
+        "headless",
+        "browser_launcher"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "--docRoot",
+        "{install_root}\\doc\\ads"
+      ],
+      "working_batch_form": "bin\\Help\\html5helplauncher.exe --help",
+      "batch_flags": [
+        "--help"
+      ],
+      "headless_probe_flags": [
+        "--help"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "--help"
+      ],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": "ADS Help",
+      "verify_level": "L1+L2",
+      "expected_levels": [
+        "L1",
+        "L2"
+      ]
+    },
+    {
+      "index": 3,
+      "key": "ads_license_manager",
+      "name": "ADS License Manager",
+      "display_name": "ADS License Manager",
+      "slug": "03_ads_license_manager",
+      "shortcut_name": "ADS License Manager",
+      "shortcut_rel_path": "ADS Tools\\ADS License Manager.lnk",
+      "aliases": [
+        "ADS License Manager",
+        "03_ads_license_manager",
+        "ads_license_manager",
+        "license_manager",
+        "aglmmgr",
+        "aglmmgr.exe",
+        "aglmutil",
+        "aglmutil.exe",
+        "lmutil",
+        "lmutil.exe",
+        "EEsof_License_Tools\\bin\\aglmmgr.exe",
+        "..\\EEsof_License_Tools\\bin\\aglmmgr.exe"
+      ],
+      "category": "License",
+      "group": "Start_Menu",
+      "exe_rel": "..\\EEsof_License_Tools\\bin\\aglmmgr.exe",
+      "linux_exe_rel": "Licensing/bin/aglmmgr",
+      "gui_exe_rel": "..\\EEsof_License_Tools\\bin\\aglmmgr.exe",
+      "batch_exe_rel": "..\\EEsof_License_Tools\\bin\\aglmutil.exe",
+      "linux_batch_exe_rel": "Licensing/bin/aglmutil",
+      "console_companion_exe_rel": "..\\EEsof_License_Tools\\bin\\aglmutil.exe",
+      "spawned_child_exe_rel": null,
+      "cli_family": "license_utility",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-a",
+        "ADS",
+        "-p",
+        "{install_root}\\bin"
+      ],
+      "working_batch_form": "..\\EEsof_License_Tools\\bin\\aglmutil.exe -h (never pass -v because -v blocks waiting for Enter on stdin)",
+      "batch_flags": [
+        "-h"
+      ],
+      "headless_probe_flags": [
+        "-h"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-h"
+      ],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": "License Manager",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ]
+    },
+    {
+      "index": 4,
+      "key": "linecalc",
+      "name": "Linecalc",
+      "display_name": "Linecalc",
+      "slug": "04_linecalc",
+      "shortcut_name": "Linecalc",
+      "shortcut_rel_path": "ADS Tools\\Linecalc.lnk",
+      "aliases": [
+        "Linecalc",
+        "LineCalc",
+        "04_linecalc",
+        "linecalc",
+        "linecalc.exe",
+        "bin\\linecalc.exe",
+        "linecalcui",
+        "linecalcui.exe",
+        "bin\\linecalcui.exe"
+      ],
+      "category": "Tools",
+      "group": "Start_Menu",
+      "exe_rel": "bin\\linecalc.exe",
+      "linux_exe_rel": "bin/linecalc",
+      "gui_exe_rel": "bin\\linecalc.exe",
+      "batch_exe_rel": "bin\\hpeesofsim.exe",
+      "linux_batch_exe_rel": "bin/hpeesofsim",
+      "console_companion_exe_rel": "bin\\hpeesofsim.exe",
+      "spawned_child_exe_rel": "bin\\linecalcui.exe",
+      "cli_family": "hpeesofsim_netlist",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "bin\\hpeesofsim.exe <linecalc_mline.ckt> (omit -r so dataset .ds is written)",
+      "batch_flags": [],
+      "headless_probe_flags": [
+        "-version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "e_linecalc",
+      "script_languages": [
+        "netlist",
+        "ael",
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": "LineCalc",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ]
+    },
+    {
+      "index": 5,
+      "key": "spice_model_generator",
+      "name": "SPICE Model Generator",
+      "display_name": "SPICE Model Generator",
+      "slug": "05_spice_model_generator",
+      "shortcut_name": "SPICE Model Generator",
+      "shortcut_rel_path": "ADS Tools\\SPICE Model Generator.lnk",
+      "aliases": [
+        "SPICE Model Generator",
+        "Spice Model Generator",
+        "05_spice_model_generator",
+        "spice_model_generator",
+        "smg",
+        "smg.exe",
+        "bin\\smg.exe",
+        "hpeesofsmgui",
+        "hpeesofsmgui.exe",
+        "bin\\hpeesofsmgui.exe"
+      ],
+      "category": "Tools",
+      "group": "Start_Menu",
+      "exe_rel": "bin\\smg.exe",
+      "linux_exe_rel": "bin/smg",
+      "gui_exe_rel": "bin\\smg.exe",
+      "batch_exe_rel": null,
+      "linux_batch_exe_rel": null,
+      "console_companion_exe_rel": null,
+      "spawned_child_exe_rel": "bin\\hpeesofsmgui.exe",
+      "cli_family": "gui_only_desktop",
+      "modes": [
+        "gui"
+      ],
+      "batch_capable": false,
+      "gui_only": true,
+      "gui_args": [],
+      "working_batch_form": null,
+      "batch_flags": [],
+      "headless_probe_flags": [],
+      "batch_argv_template": null,
+      "license_flag": null,
+      "license_suite": "e_broadband_spice",
+      "script_languages": [],
+      "exit_command": null,
+      "gui_window_title": "Spice Model Generator",
+      "verify_level": "L1+L3",
+      "expected_levels": [
+        "L1",
+        "L3"
+      ]
+    },
+    {
+      "index": 6,
+      "key": "hpeesofsim",
+      "name": "hpeesofsim",
+      "display_name": "ADS Circuit Simulator (hpeesofsim)",
+      "slug": "07_hpeesofsim",
+      "shortcut_name": null,
+      "shortcut_rel_path": null,
+      "aliases": [
+        "hpeesofsim",
+        "07_hpeesofsim",
+        "hpeesofsim.exe",
+        "bin\\hpeesofsim.exe",
+        "bin/hpeesofsim",
+        "ads_circuit_simulator"
+      ],
+      "category": "Solver",
+      "group": "Companion_Solvers",
+      "exe_rel": "bin\\hpeesofsim.exe",
+      "linux_exe_rel": "bin/hpeesofsim",
+      "gui_exe_rel": null,
+      "batch_exe_rel": "bin\\hpeesofsim.exe",
+      "linux_batch_exe_rel": "bin/hpeesofsim",
+      "console_companion_exe_rel": "bin\\hpeesofsim.exe",
+      "spawned_child_exe_rel": null,
+      "cli_family": "hpeesofsim_netlist",
+      "modes": [
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "bin\\hpeesofsim.exe <netlist.ckt> (omit -r; passing -r suppresses dataset .ds output)",
+      "batch_flags": [],
+      "headless_probe_flags": [
+        "-version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "sim_linear",
+      "script_languages": [
+        "netlist",
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": null,
+      "verify_level": "L1+L2",
+      "expected_levels": [
+        "L1",
+        "L2"
+      ]
+    },
+    {
+      "index": 7,
+      "key": "momengine",
+      "name": "MomEngine",
+      "display_name": "ADS Momentum 3D Planar EM Solver",
+      "slug": "08_momengine",
+      "shortcut_name": null,
+      "shortcut_rel_path": null,
+      "aliases": [
+        "MomEngine",
+        "Momentum",
+        "08_momengine",
+        "momengine",
+        "MomEngine.exe",
+        "adsMomWrapper",
+        "adsMomWrapper.bat",
+        "bin\\adsMomWrapper.bat",
+        "bin/adsMomWrapper.sh"
+      ],
+      "category": "Solver",
+      "group": "Companion_Solvers",
+      "exe_rel": "bin\\adsMomWrapper.bat",
+      "linux_exe_rel": "bin/adsMomWrapper.sh",
+      "gui_exe_rel": null,
+      "batch_exe_rel": "bin\\adsMomWrapper.bat",
+      "linux_batch_exe_rel": "bin/adsMomWrapper.sh",
+      "console_companion_exe_rel": "bin\\adsMomWrapper.bat",
+      "spawned_child_exe_rel": null,
+      "cli_family": "momentum_wrapper",
+      "modes": [
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "bin\\adsMomWrapper.bat -O -3D --dsName=<name> --dsDir=<dir> proj proj",
+      "batch_flags": [
+        "-O",
+        "-3D"
+      ],
+      "headless_probe_flags": [
+        "--version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-O",
+        "-3D"
+      ],
+      "license_flag": null,
+      "license_suite": "sim_mom",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": null,
+      "verify_level": "L1+L2",
+      "expected_levels": [
+        "L1",
+        "L2"
+      ]
+    },
+    {
+      "index": 8,
+      "key": "data_display",
+      "name": "ADS Data Display",
+      "display_name": "ADS Data Display",
+      "slug": "09_hpeesofdds",
+      "shortcut_name": null,
+      "shortcut_rel_path": null,
+      "aliases": [
+        "ADS Data Display",
+        "Data Display",
+        "09_hpeesofdds",
+        "data_display",
+        "dds",
+        "dds.exe",
+        "bin\\dds.exe",
+        "hpeesofdds",
+        "hpeesofdds.exe",
+        "bin\\hpeesofdds.exe"
+      ],
+      "category": "GUI",
+      "group": "Companion_GUI",
+      "exe_rel": "bin\\dds.exe",
+      "linux_exe_rel": "bin/dds",
+      "gui_exe_rel": "bin\\dds.exe",
+      "batch_exe_rel": "tools\\python\\python.exe",
+      "linux_batch_exe_rel": "tools/python/bin/python3",
+      "console_companion_exe_rel": "tools\\python\\python.exe",
+      "spawned_child_exe_rel": "bin\\hpeesofdds.exe",
+      "cli_family": "ads_de_python",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\python\\python.exe <dds_script.py> (using keysight.ads.dds and keysight.ads.dataset)",
+      "batch_flags": [],
+      "headless_probe_flags": [
+        "--version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "ads_data_display",
+      "script_languages": [
+        "python",
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": "Data Display",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ]
+    },
+    {
+      "index": 9,
+      "key": "bundled_python",
+      "name": "ADS Bundled Python",
+      "display_name": "ADS Bundled Python Runtime",
+      "slug": "10_bundled_python",
+      "shortcut_name": null,
+      "shortcut_rel_path": null,
+      "aliases": [
+        "ADS Bundled Python",
+        "10_bundled_python",
+        "bundled_python",
+        "ads_python",
+        "tools\\python\\python.exe",
+        "tools/python/bin/python3"
+      ],
+      "category": "Runtime",
+      "group": "Companion_Runtimes",
+      "exe_rel": "tools\\python\\python.exe",
+      "linux_exe_rel": "tools/python/bin/python3",
+      "gui_exe_rel": null,
+      "batch_exe_rel": "tools\\python\\python.exe",
+      "linux_batch_exe_rel": "tools/python/bin/python3",
+      "console_companion_exe_rel": "tools\\python\\python.exe",
+      "spawned_child_exe_rel": null,
+      "cli_family": "ads_de_python",
+      "modes": [
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\python\\python.exe <script.py> (requires HPEESOF_DIR=<install_root> and PYTEST_ADDOPTS=-p no:cacheprovider)",
+      "batch_flags": [],
+      "headless_probe_flags": [
+        "--version"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [
+        "python",
+        "ael",
+        "cli"
+      ],
+      "exit_command": null,
+      "gui_window_title": null,
+      "verify_level": "L1+L2",
+      "expected_levels": [
+        "L1",
+        "L2"
+      ]
+    }
+  ]
+}

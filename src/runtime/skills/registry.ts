@@ -15,7 +15,8 @@ import { join, dirname, basename } from 'node:path'
 import { homedir } from 'node:os'
 import { parseSkillFile } from './frontmatter.js'
 import type { SkillRecord, SkillSettingsFile, SkillSource } from './types.js'
-import { loadInstalledPlugins, pluginsRoot, loadPluginSkillSettings } from '../plugins/registry.js'
+import { loadAllPlugins, loadPluginSkillSettings } from '../plugins/registry.js'
+import { getEffectiveSkillsDir, shouldIncludeExternalSkills } from '../persist/storagePaths.js'
 
 export interface DiscoverOptions {
   /** 会话工作目录（项目级技能向上查找的起点） */
@@ -45,22 +46,22 @@ export function discoverDirs(opts: DiscoverOptions): DirSpec[] {
     specs.push({ dir, source, pluginName, pluginEnabled })
   }
 
-  // 1) mutark-user
-  push(join(home, '.mutark', 'skills'), 'mutark-user')
-  // 2) mutark-project：cwd 逐级向上到 home
+  // 1) mutark-user（独立目录，可在设置中自定义，默认 ~/.mutark/skills）
+  push(getEffectiveSkillsDir(home), 'mutark-user')
+  // 2) mutark-project：cwd 逐级向上到 home（仅扫描 Mutark 自有的 .mutark/skills）
   for (const anc of ancestors(opts.cwd, home)) push(join(anc, '.mutark', 'skills'), 'mutark-project')
-  // 3) claude-user / agents-user
-  push(join(home, '.claude', 'skills'), 'claude-user')
-  push(join(home, '.agents', 'skills'), 'agents-user')
-  // 4) claude-project / agents-project
-  for (const anc of ancestors(opts.cwd, home)) {
-    push(join(anc, '.claude', 'skills'), 'claude-project')
-    push(join(anc, '.agents', 'skills'), 'agents-project')
+  // 3-4) 外部 ~/.claude/skills 与 ~/.agents/skills 默认关闭，需在设置中显式开启
+  if (shouldIncludeExternalSkills(home)) {
+    push(join(home, '.claude', 'skills'), 'claude-user')
+    push(join(home, '.agents', 'skills'), 'agents-user')
+    for (const anc of ancestors(opts.cwd, home)) {
+      push(join(anc, '.claude', 'skills'), 'claude-project')
+      push(join(anc, '.agents', 'skills'), 'agents-project')
+    }
   }
-  // 5) 插件携带技能（~/.mutark/plugins/installed/<name>/skills，禁用插件也扫，注入靠 enabled 控制）
+  // 5) 插件携带技能（含内置插件 builtin-plugins/<name>/skills 与已安装插件，禁用插件也扫，注入靠 enabled 控制）
   try {
-    const root = pluginsRoot(home)
-    for (const plugin of loadInstalledPlugins({ homeDir: home })) {
+    for (const plugin of loadAllPlugins({ homeDir: home })) {
       push(join(plugin.dir, 'skills'), 'plugin', plugin.name, plugin.enabled)
     }
   } catch {

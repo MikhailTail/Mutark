@@ -4,7 +4,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
+import { getEffectiveMcpConfigPath } from '../persist/storagePaths.js'
 
 export type McpTransport = 'stdio' | 'http'
 
@@ -32,7 +33,7 @@ interface McpConfigFile {
 }
 
 export function getMcpConfigPath(homeDir = homedir()): string {
-  return join(homeDir, '.mutark', 'mcp.json')
+  return getEffectiveMcpConfigPath(homeDir)
 }
 
 function sanitizeStringMap(raw: unknown): Record<string, string> | undefined {

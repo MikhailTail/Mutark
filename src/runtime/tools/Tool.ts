@@ -69,12 +69,19 @@ export interface ToolResult {
    * 目前仅 AskUserQuestion 的图片回答使用。
    */
   images?: Array<{ name?: string; mediaType: string; data: string }>
+  /** MCP App 元信息（如 _meta.ui.resourceUri 与 structuredContent，用于对话内嵌 UI 渲染） */
+  mcpMeta?: {
+    _meta?: Record<string, unknown>
+    structuredContent?: Record<string, unknown>
+  }
 }
 
 export interface Tool<TInput = unknown> {
   name: string
   description: string
   inputSchema: z.ZodType<TInput>
+  /** 可选：原始 JSON Schema（如 MCP 工具直接透传，跳过 zod.toJSONSchema 转换） */
+  jsonSchema?: Record<string, unknown>
   category: ToolCategory
   /**
    * 只读工具可并行执行；写工具作为栅栏串行。

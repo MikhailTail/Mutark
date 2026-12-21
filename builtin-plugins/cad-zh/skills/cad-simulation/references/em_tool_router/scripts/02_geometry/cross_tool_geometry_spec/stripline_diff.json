@@ -1,0 +1,51 @@
+{
+  "schema": "cross_tool.geometry/v1",
+  "name": "stripline_diff",
+  "units": "mm",
+  "coordinate_system": "2D cross-section in x-y: x=0 midway between the two traces; y=0 at the top of the lower plane; traces from y=h_below to y=h_below+t at x = +/-(S+W)/2 (centres); upper plane bottom at y=b=h_below+t+h_above; homogeneous dielectric fills 0<y<b; rectangular traces",
+  "params": {
+    "trace_width": 0.09,
+    "trace_spacing": 0.18,
+    "trace_thickness": 0.017,
+    "h_below": 0.1415,
+    "h_above": 0.1415,
+    "er": 4.3,
+    "tan_delta": 0.0,
+    "plane_thickness": 0.035,
+    "plane_width": 10.0,
+    "dielectric_width": 10.0,
+    "b_dielectric": 0.29999999999999993
+  },
+  "material": {
+    "conductor": "Cu_sim",
+    "sigma_S_per_m": 58004640.0,
+    "dielectric": "Diel_er4p3",
+    "er": 4.3,
+    "tan_delta": 0.0
+  },
+  "solve": {
+    "frequency_Hz": 1000000000.0,
+    "note": "quasi-TEM 2D solve; Zdiff = 2 x odd-mode impedance"
+  },
+  "terminals": {
+    "P": "left trace (SignalLine)",
+    "N": "right trace (SignalLine)",
+    "reference": "both planes (ReferenceGround)"
+  },
+  "target": {
+    "Zdiff_ohm": 100.0,
+    "tolerance_pct": 7.0
+  },
+  "expected": {
+    "trace_width_mm": 0.09,
+    "trace_spacing_mm": 0.18,
+    "trace_thickness_mm": 0.017,
+    "b_dielectric_mm": 0.29999999999999993,
+    "er": 4.3,
+    "analytic_Zdiff_cohn_t0_ohm": 117.03367493990947,
+    "analytic_Z0odd_cohn_t0_ohm": 58.51683746995474,
+    "analytic_Z0even_cohn_t0_ohm": 66.17112597005719,
+    "analytic_Zdiff_ipc2141a_ohm": 100.91789435006578,
+    "analytic_Z0_ipc2141a_ohm": 53.7314949886071
+  }
+}

@@ -10,6 +10,7 @@ import {
   IconList, IconMonitor, IconSearch, IconTerminal, IconUsers,
 } from '../../components/icons'
 import { DiffViewer } from './DiffViewer'
+import { McpAppFrame } from './McpAppFrame'
 import { openImageLightbox } from '../../components/ImageLightbox'
 import './activity.css'
 
@@ -116,6 +117,9 @@ export function ToolCallRow({ item, live = true }: { item: ChatItem; live?: bool
         {timing.durationMs != null && <span className="tool-meta">{formatDuration(timing.durationMs)}</span>}
         <span className={`tool-chevron ${expanded ? 'open' : ''}`} aria-hidden>›</span>
       </button>
+      {item.result && name.startsWith('mcp__') && (
+        <McpAppFrame toolName={name} input={input} result={item.result} />
+      )}
       {expanded && <div id={detailsId} className="tool-details"><ToolDetails item={item} /></div>}
     </div>
   )

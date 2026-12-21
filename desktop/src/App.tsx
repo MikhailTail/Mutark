@@ -14,6 +14,7 @@ import {
   type ProviderInput,
   listSessions,
   restoreSession,
+  setRuntimeBaseUrl,
   setRuntimeToken,
 } from './api/client'
 import { SessionSocket } from './api/websocket'
@@ -28,6 +29,7 @@ import { SwarmPage } from './features/swarm/SwarmPage'
 import { ActivityDialog } from './features/teams/ActivityDialog'
 import { AskUserCard } from './features/chat/AskUserCard'
 import { PlanApprovalDialog } from './features/chat/PlanApprovalDialog'
+import { MCP_APP_ATTACH_EVENT, type McpAppAttachDetail } from './features/chat/mcpAppProtocol'
 import { RichSelect, type RichOption } from './features/chat/RichSelect'
 import { SlashMenu } from './features/chat/SlashMenu'
 import { ComposerPlusMenu } from './features/chat/ComposerPlusMenu'
@@ -366,6 +368,20 @@ export function App() {
       setBaseUrl(envUrl || 'http://127.0.0.1:39999')
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (baseUrl) setRuntimeBaseUrl(baseUrl)
+  }, [baseUrl])
+
+  useEffect(() => {
+    const onAttach = (e: Event) => {
+      const detail = (e as CustomEvent<McpAppAttachDetail>).detail
+      if (!detail?.text) return
+      setInput(prev => (prev.trim() ? `${prev.trimEnd()}\n\n${detail.text}` : detail.text))
+    }
+    window.addEventListener(MCP_APP_ATTACH_EVENT, onAttach)
+    return () => window.removeEventListener(MCP_APP_ATTACH_EVENT, onAttach)
   }, [])
 
   // 加载历史会话列表（左侧栏）；baseUrl 就绪后拉一次，之后按需刷新

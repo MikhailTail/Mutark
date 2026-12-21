@@ -1,0 +1,2126 @@
+{
+  "schema_version": "1",
+  "pack_version": "2026.12.09",
+  "hints": [
+    {
+      "hint_id": "sw-33-selectbyid2-callout-nothing",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_TYPEMISMATCH:SelectByID2",
+      "working_pattern": "doc.Extension.SelectByID2(name, 'FACE', x, y, z, False, 0, None, 0)",
+      "gotcha": "Pass None (VT_DISPATCH Nothing), never 0, for the Callout argument in SelectByID2.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "IModelDocExtension.SelectByID2"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-featureextrusion2-args",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_BADPARAMCOUNT:FeatureExtrusion2",
+      "working_pattern": "fm.FeatureExtrusion2(True, False, False, 0, 0, depth_m, 0.0, False, False, False, False, 0.0, 0.0, False, False, False, False, True, True, True, 0, 0.0, False)",
+      "gotcha": "FeatureExtrusion2 expects 23 positional arguments and lengths in meters (not mm).",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "IFeatureManager.FeatureExtrusion2"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-sketch-createcircle-meters",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "ISketchManager.CreateCircleByRadius",
+      "working_pattern": "doc.SketchManager.CreateCircleByRadius(cx_m, cy_m, 0.0, radius_m)",
+      "gotcha": "SolidWorks COM sketch coordinates and radii are always in meters; divide mm by 1000.0.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "ISketchManager.CreateCircleByRadius"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-29-activatedoc3-drawing-type",
+      "suite": "solidworks",
+      "version": "29.5.1",
+      "version_range": ">=29,<40",
+      "symbol_or_error_fingerprint": "AttributeError:InsertModelAnnotations3",
+      "alias_fingerprints": [
+        "solidworks:InsertModelAnnotations3",
+        "solidworks:EditSheet",
+        "solidworks:ActivateSheet",
+        "solidworks:<unknown>.ActivateSheet"
+      ],
+      "working_pattern": "drw = next(d for d in (sw_app.GetDocuments() or []) if d.GetType() == 3); sw_app.ActivateDoc3(drw.GetTitle(), False, 0, e)",
+      "gotcha": "Stem ActivateDoc3 or ActiveDoc binds PartDoc (GetType==1); filter GetDocuments() for GetType()==3 and pass the full .SLDDRW title.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "ISldWorks.ActivateDoc3"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-29-insertholetable3-args",
+      "suite": "solidworks",
+      "version": "29.5.1",
+      "version_range": ">=29,<40",
+      "symbol_or_error_fingerprint": "DISP_E_PARAMNOTOPTIONAL:InsertHoleTable3",
+      "alias_fingerprints": [
+        "solidworks:InsertHoleTable3"
+      ],
+      "working_pattern": "drw.Extension.SelectByID2('','FACE',fx,fy,0,False,2,None,0); ht=view.InsertHoleTable3(False,x,y,1,'A',tpl,1,1,None) # marks 1=Orig,2=Face,4=X,8=Y",
+      "gotcha": "InsertHoleTable3 takes 9 args (...,TagOrder,TagType,ManualTags=None), marks 1=Origin,2=Face,4=X,8=Y; CombineTags on IHoleTable.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "IView.InsertHoleTable3"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-29-wizardholefeaturedata2-holefit",
+      "suite": "solidworks",
+      "version": "29.5.1",
+      "version_range": ">=29,<40",
+      "symbol_or_error_fingerprint": "COM_PROPERTY_CANNOT_BE_SET:FastenerFit",
+      "working_pattern": "hd = feat.GetDefinition(); hd.AccessSelections(doc, None); hd.HoleFit = 1; feat.ModifyDefinition(hd, doc, None)",
+      "gotcha": "IWizardHoleFeatureData2 exposes .HoleFit and .HeadClearance (not .FastenerFit) after AccessSelections(...).",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "IWizardHoleFeatureData2.HoleFit"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-booleanbuilder-type-enum",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.Features.BooleanBuilder.Type",
+      "working_pattern": "builder.Operation = NXOpen.Features.Feature.BooleanType.Unite",
+      "gotcha": "BooleanBuilder.Type does not exist in NX 2412; use NXOpen.Features.Feature.BooleanType.*.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Features.Feature.BooleanType.Unite"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-extrudebuilder-section-commit",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "NXOpen.Features.ExtrudeBuilder.Commit",
+      "working_pattern": "eb = work_part.Features.CreateExtrudeBuilder(NXOpen.Features.Feature.Null); eb.Section = section; eb.Commit(); eb.Destroy()",
+      "gotcha": "Always pass NXOpen.Features.Feature.Null when creating a new builder and call eb.Destroy() after Commit().",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Features.FeatureCollection.CreateExtrudeBuilder"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-expression-righthandside",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "NXOpen.Expression.SetRightHandSide",
+      "working_pattern": "expr.RightHandSide = '25.0'; session.UpdateManager.DoUpdate(mark_id)",
+      "gotcha": "Assign a string to expr.RightHandSide and call session.UpdateManager.DoUpdate(mark_id) (not work_part.UpdateManager).",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Expression.RightHandSide"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-ask-face-props-data",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AskFaceProps",
+      "alias_fingerprints": [
+        "AskFaceData"
+      ],
+      "working_pattern": "face.SolidFaceType; face.GetEdges(); uf.ModlGeneral.AskBoundingBoxExact(face.Tag, 0); ev = uf.Evalsf.Initialize2(face.Tag)",
+      "gotcha": "UF.Modl/ModlGeneral lack AskFaceData/AskFaceProps in NX 2412; use NXOpen.Face methods, AskBoundingBoxExact, or Evalsf.Initialize2.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Face.SolidFaceType"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-curve-edge-sampling",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "EvaluateUnitScaled",
+      "working_pattern": "L = edge.GetLength(); dim = NXOpen.Scalar.DimensionalityType.Length; sc = wp.Scalars.CreateScalar(s, dim, upd); wp.Points.CreatePoint(edge, sc, upd)",
+      "gotcha": "UF.Eval lacks Evaluate/EvaluateUnitScaled and DimensionalityType lacks .None/.None_; use GetLength() + DimensionalityType.Length.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Scalar.DimensionalityType.Length"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-scalar-dimensionality-length",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "ScalarDimensionalityType",
+      "working_pattern": "sc = wp.Scalars.CreateScalar(edge.GetLength() * u, NXOpen.Scalar.DimensionalityType.Length, NXOpen.SmartObject.UpdateOption.WithinModeling)",
+      "gotcha": "ScalarDimensionalityType has neither .None_ nor .None in NX 2412; use DimensionalityType.Length with edge.GetLength() (or Line.StartPoint).",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Scalar.DimensionalityType.Length"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-tracearay-intersection-curve",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "TraceARay",
+      "working_pattern": "ic = wp.Features.CreateIntersectionCurveBuilder(None); ic.FirstFace.ReplaceRules([rule], False); ic.SecondPlane = plane; ic.Commit(); ic.Destroy()",
+      "gotcha": "UF.Modl has no TraceARay in NX 2412; use CreateIntersectionCurveBuilder(None) with Planes.CreatePlane or MeasureManager.NewDistance.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Features.FeatureCollection.CreateIntersectionCurveBuilder"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-createsketchinplacebuilder2",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "Expecting NXOpen.Plane type, found NXOpen.DatumPlane:PlaneReference",
+      "working_pattern": "p = wp.Planes.CreatePlane(dp.Origin, dp.Normal, NXOpen.SmartObject.UpdateOption.WithinModeling); sb = wp.Sketches.CreateSketchInPlaceBuilder2(NXOpen.Sketch.Null); sb.PlaneReference = p",
+      "gotcha": "PlaneReference starts None (no .Value) and expects NXOpen.Plane via Planes.CreatePlane, not DatumPlane; use NXOpen.AxisOrientation.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.SketchCollection.CreateSketchInPlaceBuilder2",
+        "NXOpen.PlaneCollection.CreatePlane"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-pfc-create-model-descriptor",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "CO_E_CLASSSTRING:pfcModelDescriptor.CreateFromFileName",
+      "working_pattern": "desc = dispatch_pfcls('ModelDescriptor').CreateFromFileName('part.prt')",
+      "gotcha": "Creo 10 registers pfcls.pfc* ProgIDs (use dispatch_pfcls('ModelDescriptor')), never pfcls.CCpfc* (fails with CO_E_CLASSSTRING).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "CreateFromFileName"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-xunknown-model-extension",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "XUnknownModelExtension",
+      "working_pattern": "creo_open_or_import(path)  # or strip trailing .<N> before CreateFromFileName",
+      "gotcha": "XUnknownModelExtension means a .prt.N/.asm.N version suffix or exchange extension (.stp/.igs); use creo_open_or_import(path) or strip .<N>.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "CreateFromFileName"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-paramvalue-double",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "CO_E_CLASSSTRING:MpfcModelItem.CreateDoubleParamValue",
+      "working_pattern": "pv = dispatch_pfcls('MpfcModelItem').CreateDoubleParamValue(float(val)); param.Value = pv",
+      "gotcha": "Creo 10 uses dispatch_pfcls('MpfcModelItem') (pfcls.MpfcModelItem, not CMpfcModelItem) for typed IpfcParamValue wrappers.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "CreateDoubleParamValue"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-export-step-instructions",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "STEP3DExportInstructions.Create",
+      "working_pattern": "gflags = dispatch_pfcls('GeometryFlags').Create(); gflags.AsSolids = True; instr = dispatch_pfcls('STEP3DExportInstructions').Create(1, gflags); model.Export('out.step', instr)",
+      "gotcha": "Use dispatch_pfcls('STEP3DExportInstructions').Create(1, gflags) with GeometryFlags(AsSolids=True), never CCpfc* or Create(0, None).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "STEP3DExportInstructions.Create"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-unknown-pfcfeaturetype",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "Unknown pfcFeatureType",
+      "working_pattern": "feats = creo_iter(mdl.ListItems(0))  # ITEM_FEATURE = 0 (or creo_list_features(mdl))",
+      "gotcha": "ListFeaturesByType(True, None) throws Unknown pfcFeatureType on Creo 10; use creo_iter(mdl.ListItems(0)) or creo_list_features(mdl).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "ListItems"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-invalid-class-string",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "Invalid class string",
+      "alias_fingerprints": [
+        "pfcls.CCpfc",
+        "pfcls.CMpfc",
+        "CO_E_CLASSSTRING"
+      ],
+      "working_pattern": "obj = dispatch_pfcls('Point2D')  # maps to pfcls.pfcPoint2D; never Dispatch('pfcls.CCpfc*'/'pfcls.Point2D')",
+      "gotcha": "Invalid class string (-2147221005): use dispatch_pfcls('<Class>') in scripts (never raw CCpfc/CMpfc ProgIDs), or check vb_api_register.bat.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-componentfeat-getmodel",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": ".GetModel",
+      "working_pattern": "sub_mdl = creo_session.GetModelFromDescr(feat.ModelDescr) if getattr(feat, 'ModelDescr', None) is not None else None",
+      "gotcha": "ComponentFeat/Feature lacks .GetModel(); resolve sub-models via creo_session.GetModelFromDescr(feat.ModelDescr).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "GetModelFromDescr"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axlsetfindfilter-lists",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlSetFindFilter",
+      "working_pattern": "axlClearSelSet() axlSetFindFilter(?enabled list(\"noall\" \"vias\" \"pins\") ?onButtons list(\"noall\" \"vias\" \"pins\"))",
+      "gotcha": "Always include \"noall\" first in both ?enabled and ?onButtons lists so stale filter flags do not leak.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlSetFindFilter"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axldbgetdesign-dbid-arrow",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlDBGetDesign",
+      "working_pattern": "dsn = axlDBGetDesign() nets = dsn->nets components = dsn->components",
+      "gotcha": "Inspect valid dbid attributes via obj->? before dereferencing; SKILL property names are case-sensitive.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlDBGetDesign"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-rexreplace-three-args",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "rexReplace",
+      "working_pattern": "rexCompile(\"[\\\\r\\\\n]+\") out = rexReplace(src \"\" 0)",
+      "gotcha": "SKILL rexReplace takes 3 args (source replacement index) after rexCompile(pattern); index 0 replaces all matches (or use pcreReplace).",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "rexCompile",
+        "rexReplace"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-export-step-function",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "AttributeError:Part.export_step",
+      "working_pattern": "from build123d import export_step; export_step(part, 'out.step')",
+      "gotcha": "Use top-level export_step(shape, path) in build123d >=0.7; shape.export_step() was removed.",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.export_step"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-locations-rot-compose",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "TypeError:Locations*Rotation",
+      "working_pattern": "with Locations(Location(Vector(x, y, z)) * Rot(0, 0, angle)):",
+      "gotcha": "Compose Location/Pos with Rot inside Locations(...) rather than multiplying Locations(...) * Rot(...).",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.Locations"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-fillet-edge-list",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "ValueError:fillet",
+      "working_pattern": "fillet(part.edges().filter_by(Axis.Z), radius=1.5)",
+      "gotcha": "Filter edges explicitly and ensure fillet radius is strictly less than half the adjacent face width.",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.fillet"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "cadquery-24-exporters-export",
+      "suite": "cadquery",
+      "version": "2.4",
+      "version_range": ">=2.1,<3.0",
+      "symbol_or_error_fingerprint": "cadquery.exporters.export",
+      "working_pattern": "cq.exporters.export(result, 'out.step')",
+      "gotcha": "Pass a Workplane or Shape to cq.exporters.export; use .val().wrapped (TopoDS_Shape) when calling raw OCP.* APIs.",
+      "verified_source": "verified_cadquery_smoke",
+      "required_symbols": [
+        "cadquery.exporters.export"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-ask-body-faces",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AskBodyFaces",
+      "working_pattern": "faces = body.GetFaces()",
+      "gotcha": "NXOpen.UF.Modl lacks AskBodyFaces in NX 2412 Python; call body.GetFaces() directly on NXOpen.Body.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Body.GetFaces"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-no-nxopen-utilities",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "NXOpen.Utilities",
+      "working_pattern": "obj = NXOpen.TaggedObjectManager.GetTaggedObject(tag)  # or uf = NXOpen.UF.UFSession.GetUFSession()",
+      "gotcha": "NXOpen.Utilities is .NET-only and absent in NX 2412 Python; use NXOpen.TaggedObjectManager.GetTaggedObject(tag).",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.TaggedObjectManager.GetTaggedObject"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-part-close-responses",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "PartCloseResponses",
+      "working_pattern": "resp = session.Parts.NewPartCloseResponses(); part.Close(NXOpen.BasePart.CloseWholeTree.FalseValue, NXOpen.BasePart.CloseModified.UseResponses, resp)",
+      "gotcha": "NXOpen.PartCloseResponses has no .Null attribute in NX 2412 Python; use session.Parts.NewPartCloseResponses().",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.PartCollection.NewPartCloseResponses"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-proplist-member",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "propList",
+      "working_pattern": "props = obj->prop; keys = props->??; val = props->NET_PHYSICAL_TYPE  ; or get(props 'NET_PHYSICAL_TYPE)",
+      "gotcha": "obj->prop returns a disembodied propList, not a list for member(); use obj->prop->?? or obj->prop-><PROP_NAME>.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-transaction-commit-rollback",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlDBTransaction",
+      "working_pattern": "mark = axlDBTransactionStart(); ... axlDBTransactionCommit(mark)  ; or axlDBTransactionRollback(mark)",
+      "gotcha": "Both axlDBTransactionCommit(mark) and axlDBTransactionRollback(mark) require the mark from axlDBTransactionStart().",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlDBTransactionStart",
+        "axlDBTransactionCommit",
+        "axlDBTransactionRollback"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-constraint-manager-cns",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlCns",
+      "working_pattern": "axlCNSDesignValueGet(...) axlCNSEcsetValueGet(...) axlCNSGetPhysical(...) axlCNSGetSpacing(...) axlCnsList(...)",
+      "gotcha": "SPB 24.1 splits Constraint Manager APIs into axlCNS* (uppercase) and axlCns* (mixed-case); check callables first.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlCNSGetPhysical",
+        "axlCNSGetSpacing"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axlcnscreate-signature",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlCNSCreate",
+      "working_pattern": "axlCNSCreate('physical \"HSSL_100\" nil)  ; args: (domain_sym cns_name copy_from_or_nil)",
+      "gotcha": "axlCNSCreate takes 3 positional args (domain name copy_from); domain symbol ('physical/'spacing/'electrical) goes first.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlCNSCreate"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axlshapefreezeall-zero-args",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlShapeFreezeAll",
+      "working_pattern": "axlShapeFreezeAll()  ; zero arguments in SPB 24.1 SKILL",
+      "gotcha": "axlShapeFreezeAll takes 0 arguments in SPB 24.1 (passing t raises too many arguments); call axlShapeFreezeAll() directly.",
+      "verified_source": "verified_allegro_smoke",
+      "required_symbols": [
+        "axlShapeFreezeAll"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-pfcuvparams-set",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "pfcUVParams.Create",
+      "working_pattern": "uv = dispatch_pfcls('UVParams'); uv.Set(0, u); uv.Set(1, v); ev = surf.Eval3DData(uv)",
+      "gotcha": "pfcls.pfcUVParams lacks .Create in Creo 10; instantiate via dispatch_pfcls('UVParams') and call .Set(0, u) and .Set(1, v).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "Eval3DData"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-evalspline-struct-order",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "EvalSpline_Struct",
+      "working_pattern": "sp_data = uf.Eval.AskSpline(ev); order = sp_data.Order; poles = sp_data.Poles",
+      "gotcha": "NXOpen.UF.EvalSpline_Struct uses PascalCase .Order, .Poles, and .Knots in NX 2412 Python (never lowercase .order or .num_poles).",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.UF.EvalSpline_Struct.Order"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-ask-point-containment",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AskPointContainment",
+      "working_pattern": "status = uf.Modeling.AskPointContainment([x, y, z], body.Tag)  # 1=in, 2=out, 3=on",
+      "gotcha": "UF.Modl and UF.ModlGeneral lack AskPointContainment in NX 2412; call uf.Modeling.AskPointContainment(pt, body.Tag).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.UF.Modeling.AskPointContainment"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-intersection-curve-firstface",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "SelectObjectList.ReplaceRules",
+      "working_pattern": "icb = wp.Features.CreateIntersectionCurveBuilder(None); icb.FirstFace.ReplaceRules([rule], False); icb.SecondPlane = pl",
+      "gotcha": "IntersectionCurveBuilder uses .FirstFace (not .FirstSet) for ReplaceRules([sc_rule], False) in NX 2412 Python.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.Features.IntersectionCurveBuilder.FirstFace"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-simple-interference-results",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "NumberOfInterferenceResults",
+      "working_pattern": "rc = si.PerformCheck(); res_objs = si.GetInterferenceResults(); si.Destroy()",
+      "gotcha": "SimpleInterference has no NumberOfInterferenceResults in NX 2412; call si.GetInterferenceResults() after PerformCheck().",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.GeometricAnalysis.SimpleInterference.GetInterferenceResults"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-get-principal-units",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "PrincipalUnits",
+      "working_pattern": "usys = model.GetPrincipalUnits(); len_unit = usys.GetUnit(0).Name; mass_unit = usys.GetUnit(1).Name",
+      "gotcha": "Creo 10 COM IpfcModel exposes .GetPrincipalUnits() method (not .PrincipalUnits property).",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "IpfcModel.GetPrincipalUnits"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-typed-builder-null",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "Expecting NXOpen.Features.BooleanFeature",
+      "alias_fingerprints": [
+        "Expecting NXOpen.Features.HolePackage",
+        "Expecting NXOpen.Features.EdgeBlend",
+        "Expecting NXOpen.Features.DatumPlaneFeature",
+        "Expecting NXOpen.Features.Swept"
+      ],
+      "working_pattern": "bb = wp.Features.CreateBooleanBuilderUsingCollector(NXOpen.Features.BooleanFeature.Null); hp = wp.Features.CreateHolePackageBuilder(NXOpen.Features.HolePackage.Null)",
+      "gotcha": "Pass the builder's typed <FeatureClass>.Null (e.g. BooleanFeature.Null, HolePackage.Null) instead of generic Feature.Null.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Features.FeatureCollection.CreateBooleanBuilderUsingCollector"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-enum-membertype-int",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "TypeError:MemberType",
+      "alias_fingerprints": [
+        "not 'MemberType'"
+      ],
+      "working_pattern": "val = nx_enum_val(enum_obj)  # or enum_obj.value; never int(enum_obj)",
+      "gotcha": "NX 2412 enum MemberType cannot be cast with int(); read enum_obj.value or call nx_enum_val(enum_obj).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-modl-unite-bodies",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "UniteBodies",
+      "working_pattern": "nx_boolean(work_part, target_body, [tool_body], op='Unite')  # or CreateBooleanBuilderUsingCollector(NXOpen.Features.BooleanFeature.Null)",
+      "gotcha": "NXOpen.UF.Modl lacks UniteBodies in NX 2412 Python; use nx_boolean(...) or CreateBooleanBuilderUsingCollector.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Features.FeatureCollection.CreateBooleanBuilderUsingCollector"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-item-getname-setname",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:Item.Name",
+      "alias_fingerprints": [
+        "creo:GetItemById.Name",
+        "creo:<unknown>.Name",
+        "creo:IpfcFeature.Name",
+        "creo:IpfcModelItem.Name"
+      ],
+      "working_pattern": "name = item.GetName(); item.SetName(new_name)",
+      "gotcha": "IpfcModelItem/Feature has no .Name property; use item.GetName() to read and item.SetName(new_name) to rename.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "GetName",
+        "SetName"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-window-repaint",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:CreateModelWindow.Refit",
+      "alias_fingerprints": [
+        "creo:OpenFile.Refit",
+        "creo:Window.Refit",
+        "creo:IpfcWindow.Refit",
+        "creo:IDpfcWindow.Refit",
+        "creo:GetModelWindow.Refit"
+      ],
+      "working_pattern": "win.Repaint()  # or win.Refresh()",
+      "gotcha": "IpfcWindow has no .Refit() method; call win.Repaint() (or win.Refresh()) after view/geometry updates.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "Repaint"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-matrix3d-item",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:IpfcMatrix3D.Get",
+      "alias_fingerprints": [
+        "creo:Matrix3D.Get",
+        "creo:GetMatrix.Get"
+      ],
+      "working_pattern": "val = mat.Item(r, c); mat.Set(r, c, new_val)",
+      "gotcha": "IpfcMatrix3D has no .Get(r,c); index cells with mat.Item(r, c) and write with mat.Set(r, c, val).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "IpfcMatrix3D"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-checkin-skip-upload",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:XToolkitCheckoutConflict",
+      "alias_fingerprints": [
+        "creo:CheckinObjects transient state",
+        "creo:UploadObjects transient state"
+      ],
+      "working_pattern": "srv.CheckinObjects(mdl, opts)  # skip calling srv.UploadObjects(mdl) right before checkin",
+      "gotcha": "Do not call srv.UploadObjects(mdl) right before srv.CheckinObjects(); call srv.CheckinObjects(mdl, opts) directly.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "CheckinObjects"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-asm-component-path",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:Assembly reference must have Assembly Component Path",
+      "alias_fingerprints": [
+        "creo:Assembly Component Path"
+      ],
+      "working_pattern": "cpath = mpfc_asm.CreateComponentPath(asm, idseq); sel = mpfc_sel.CreateModelItemSelection(item, cpath)",
+      "gotcha": "Subcomponent selections need a path: cpath = mpfc_asm.CreateComponentPath(asm, idseq), then CreateModelItemSelection(item, cpath).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "CreateComponentPath"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-component-selection",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:CreateModelItemSelection Type mismatch",
+      "alias_fingerprints": [
+        "creo:CreateModelItemSelection DISP_E_TYPEMISMATCH",
+        "creo:CreateModelItemSelection -2147352571"
+      ],
+      "working_pattern": "sel = mpfc_sel.CreateComponentSelection(cpath)  # use CreateComponentSelection for assembly components",
+      "gotcha": "CreateModelItemSelection expects IpfcModelItem, not IpfcModel; select an assembly component via mpfc_sel.CreateComponentSelection(cpath).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "CreateComponentSelection"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-multibody-list-subitems",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:XToolkitMultibodyUnsupported",
+      "working_pattern": "for feat in creo_iter(part.ListItems(0)): sub = creo_iter(feat.ListSubItems(1))",
+      "gotcha": "part.ListItems(1) fails on multibody parts; iterate features and call feat.ListSubItems(1) per feature instead.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "ListSubItems"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-raster-dpi-enum",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:Unknown pfcDotsPerInch",
+      "working_pattern": "instr = dispatch_pfcls('JPEGImageExportInstructions').Create(w, h); instr.DotsPerInch = 2  # 0=100,1=200,2=300,3=400",
+      "gotcha": "Raster DPI takes EpfcDotsPerInch enum int (0=100, 1=200, 2=300, 3=400), not literal 200/300.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-session-selection-buffer",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:GetModelFromFileName.CurrentSelectionBuffer",
+      "alias_fingerprints": [
+        "creo:IpfcPart.CurrentSelectionBuffer",
+        "creo:IpfcModel.CurrentSelectionBuffer",
+        "creo:IpfcSolid.CurrentSelectionBuffer"
+      ],
+      "working_pattern": "buf = creo_session.CurrentSelectionBuffer",
+      "gotcha": "CurrentSelectionBuffer is on creo_session (creo_session.CurrentSelectionBuffer), not on IpfcModel.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "CurrentSelectionBuffer"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-server-listfiles-wtws",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:GetActiveServer.ListObjects",
+      "alias_fingerprints": [
+        "creo:IpfcServer.ListObjects"
+      ],
+      "working_pattern": "files = creo_iter(creo_session.ListFiles('*', 1, f'wtws://{alias}/{ws}'))",
+      "gotcha": "IpfcServer has no .ListObjects(); list workspace models via creo_session.ListFiles('*', 1, f'wtws://{alias}/{ws}').",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "ListFiles"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-window-model-prop",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:Window.GetModel",
+      "alias_fingerprints": [
+        "creo:GetCurrentWindow.GetModel",
+        "creo:IpfcWindow.GetModel"
+      ],
+      "working_pattern": "mdl = win.Model  # property on IpfcWindow",
+      "gotcha": "IpfcWindow exposes .Model as a property (win.Model), not a .GetModel() method.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "IpfcWindow.Model"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-retrieve-changedir",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:XToolkitNotFound RetrieveModel",
+      "working_pattern": "creo_session.ChangeDirectory(src_dir); descr = dispatch_pfcls('ModelDescriptor').CreateFromFileName('part.prt'); mdl = creo_session.RetrieveModel(descr)",
+      "gotcha": "Setting descr.Path can fail RetrieveModel; call creo_session.ChangeDirectory(src_dir) first, then RetrieveModel(descr).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "ChangeDirectory",
+        "RetrieveModel"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-holewizard-holefit",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "solidworks:IWizardHoleFeatureData2.FastenerFit",
+      "alias_fingerprints": [
+        "solidworks:<unknown>.FastenerFit",
+        "solidworks:FastenerFit"
+      ],
+      "working_pattern": "hw_data.HoleFit = swHoleFit_Normal  # IWizardHoleFeatureData2 uses HoleFit, not FastenerFit",
+      "gotcha": "IWizardHoleFeatureData2 uses HoleFit (not FastenerFit) for clearance fit; verify writable props via GetTypeInfo.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "IWizardHoleFeatureData2.HoleFit"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-ibody2-getbodybox",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "solidworks:IBody2.GetBox",
+      "alias_fingerprints": [
+        "solidworks:<unknown>.GetBox"
+      ],
+      "working_pattern": "bbox = sw_safe_get_box(body)  # calls body.GetBodyBox() safely",
+      "gotcha": "IBody2 has GetBodyBox() (not GetBox); prefer sw_safe_get_box(body) to handle COM tuple/array returns safely.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "IBody2.GetBodyBox"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-assembly-no-getbodies2",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "solidworks:IAssemblyDoc.GetBodies2",
+      "alias_fingerprints": [
+        "solidworks:<unknown>.GetBodies2"
+      ],
+      "working_pattern": "comps = doc.GetComponents(False) if doc.GetType() == 2 else []; bodies = doc.GetBodies2(0, True) if doc.GetType() == 1 else []",
+      "gotcha": "STEP LoadFile4 often opens an Assembly (doc.GetType()==2), which lacks GetBodies2; iterate doc.GetComponents(False) instead.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "IAssemblyDoc.GetComponents"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-loadfile4-unicode-path",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "solidworks:LoadFile4 61704",
+      "alias_fingerprints": [
+        "solidworks:61704 Internal application error"
+      ],
+      "working_pattern": "shutil.copy2(src_path, ascii_tmp_stp); doc = swApp.LoadFile4(ascii_tmp_stp, 'r', import_data, err_ref)",
+      "gotcha": "SolidWorks LoadFile4 fails with (61704, Internal application error) on non-ASCII paths; copy part.stp to an ASCII temp path first.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "ISldWorks.LoadFile4"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-geterrorcode2-byref-bool",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_TYPEMISMATCH:GetErrorCode2",
+      "alias_fingerprints": [
+        "solidworks:IFeature.GetErrorCode2",
+        "solidworks:GetErrorCode2"
+      ],
+      "working_pattern": "is_warn = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BOOL, False); code = feat.GetErrorCode2(is_warn)",
+      "gotcha": "IFeature.GetErrorCode2 requires VARIANT(pythoncom.VT_BYREF | pythoncom.VT_BOOL, False) for IsWarning, not bare bool.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "IFeature.GetErrorCode2"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-insertcutsurface-args",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_PARAMNOTOPTIONAL:InsertCutSurface",
+      "alias_fingerprints": [
+        "solidworks:IFeatureManager.InsertCutSurface",
+        "solidworks:InsertCutSurface"
+      ],
+      "working_pattern": "err = win32com.client.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0); fm.InsertCutSurface(False, 0, False, True, False, err)",
+      "gotcha": "IFeatureManager.InsertCutSurface requires all positional args (BFlip, KeepPieceIndex, BFeatureScope, BAutoSelect, BPropagate, Error).",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [
+        "IFeatureManager.InsertCutSurface"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axldiffpair-arg-order-crash",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlDiffPair",
+      "working_pattern": "axlDiffPair(\"DP_NAME\" \"POS_NET\" \"NEG_NET\")  ; 3 strings, never a list",
+      "gotcha": "axlDiffPair(dpName posNetName negNetName) takes 3 string args; passing a list crashes allegro.exe (0xC0000005).",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [
+        "axlDiffPair"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-make-axlpadstackdrill-slots",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "make_axlPadStackDrill",
+      "alias_fingerprints": [
+        "iliMakeDefstruct: defstruct field name not known - plated",
+        "iliMakeDefstruct: defstruct field name not known - startLayer"
+      ],
+      "working_pattern": "make_axlPadStackDrill(?usage \"bbvia\" ?drillDiameter d ?figure 'CIRCLE ?figureSize list(d d) ?plating 'PLATED ?spanLockCount t)",
+      "gotcha": "make_axlPadStackDrill uses ?plating 'PLATED (not ?plated) and has no ?startLayer/?endLayer slots; pass layer span to padstack API.",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axlopendesign-keyword",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlOpenDesign",
+      "working_pattern": "axlOpenDesign(?design \"board.brd\" ?mode \"wf\")  ; or axlOpenDesignForBatch(\"board.brd\" \"wf\")",
+      "gotcha": "axlOpenDesign requires ?design keyword (not positional path) and rejects ?noConfirm; omit ?noConfirm or use axlOpenDesignForBatch.",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [
+        "axlOpenDesign"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-drc-nullable-fields",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "allegro:d->name drcs",
+      "alias_fingerprints": [
+        "allegro:d->xy drcs",
+        "allegro:drcs is nil"
+      ],
+      "working_pattern": "foreach(d dsn->drcs let((nm xy) nm = (d->name || \"\") xy = d->xy when(xy fprintf(fp \"%s|%.3f|%.3f\\n\" nm car(xy) cadr(xy)))))",
+      "gotcha": "DRC dbids in dsn->drcs can have d->name == nil and d->xy == nil; guard with (d->name || \"\") and when(d->xy ...).",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-axlcmdlist-and-skilldev",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "axlCmdList",
+      "alias_fingerprints": [
+        "skillDev not enabled",
+        "listVariables"
+      ],
+      "working_pattern": "foreach(c axlCmdList() nm = if(listp(c) car(c) c))  ; use listFunctions(\"axl\") or oblist() instead of listVariables()",
+      "gotcha": "axlCmdList() returns (cmdName form) lists (use car); listVariables() needs skillDev (use listFunctions()/oblist() instead).",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-specctra-nog-and-batch-drc",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "allegro:batch_drc",
+      "alias_fingerprints": [
+        "allegro:specctra -nog"
+      ],
+      "working_pattern": "specctra -nog ... ; or allegro_query_drc_and_dfm(recompute_drc=True) / dbdoctor -drc -no_backup",
+      "gotcha": "Pass -nog to specctra/router batch CLI; use allegro_query_drc_and_dfm(recompute_drc=True) or dbdoctor -drc instead of batch_drc.",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-ocp-tdocstd-extended-string",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "TDocStd_Document",
+      "working_pattern": "from OCP.TCollection import TCollection_ExtendedString; from OCP.TDocStd import TDocStd_Document; doc = TDocStd_Document(TCollection_ExtendedString('MDTV-XCAF'))",
+      "gotcha": "OCP TDocStd_Document requires TCollection_ExtendedString('MDTV-XCAF'), not a raw Python str.",
+      "verified_source": "verified_ocp_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-ocp-bnd-box-corner-min-max",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "Bnd_Box::Limits",
+      "alias_fingerprints": [
+        "Bnd_Box.Get"
+      ],
+      "working_pattern": "cmin, cmax = box.CornerMin(), box.CornerMax(); bbox = (cmin.X(), cmin.Y(), cmin.Z(), cmax.X(), cmax.Y(), cmax.Z())",
+      "gotcha": "OCP Bnd_Box.Get() raises Unregistered type Bnd_Box::Limits; use box.CornerMin() and box.CornerMax() (.X(), .Y(), .Z()).",
+      "verified_source": "verified_ocp_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-arrayislocked-variant-safe-array",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_ARRAYISLOCKED:CreateBodyFromBox3",
+      "working_pattern": "v = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x) for x in vals]); modeler.CreateBodyFromBox3(v)",
+      "gotcha": "Never pass VT_BYREF or untyped Python lists to IModeler array methods; wrap as by-value VARIANT(VT_ARRAY | VT_R8, ...).",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "IModeler.CreateBodyFromBox3"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-badindex-getselectedobject6",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_BADINDEX:GetSelectedObject6",
+      "working_pattern": "sm = doc.SelectionManager; obj = sm.GetSelectedObject6(1, -1) if sm.GetSelectedObjectCount2(-1) >= 1 else None",
+      "gotcha": "SelectionMgr.GetSelectedObject6(idx, mark) is 1-based; check GetSelectedObjectCount2(-1) first to avoid DISP_E_BADINDEX.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "ISelectionMgr.GetSelectedObject6"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-bool-property-not-callable",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "TypeError:EnableFeatureTree",
+      "working_pattern": "fm.EnableFeatureTree = False  # or sw_safe_call(obj, 'EnableFeatureTree')",
+      "gotcha": "Under win32com late binding, EnableFeatureTree, AddToDB, IsSuppressed, and Visible are bool properties, not callable methods.",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-byref-tuple-opendoc6-saveas3",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=30,<40",
+      "symbol_or_error_fingerprint": "DISP_E_TYPEMISMATCH:OpenDoc6",
+      "working_pattern": "res = sw_app.OpenDoc6(path, doc_type, opts, '', err_v, warn_v); doc = res[0] if isinstance(res, tuple) else res",
+      "gotcha": "COM methods with [out] params (OpenDoc6, SaveAs3, CreateNewStudy3) return (retval, out1, ...); unwrap tuple[0].",
+      "verified_source": "verified_solidworks_smoke",
+      "required_symbols": [
+        "ISldWorks.OpenDoc6"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-xtoolkit-found-assembly",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "XToolkitFound:CreateAssembly",
+      "working_pattern": "asm = creo_get_or_create_assembly(name)  # reuses existing in-session model before CreateAssembly",
+      "gotcha": "XToolkitFound means the model name already exists in Creo session memory; use creo_get_or_create_assembly or GetModel.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-xtoolkit-invalid-name-chdir",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "XToolkitInvalidName:ChangeDirectory",
+      "working_pattern": "creo_session.ChangeDirectory(local_work_dir)  # local filesystem path only, never Windchill URLs",
+      "gotcha": "XToolkitInvalidName on ChangeDirectory means a Windchill URL or invalid path was passed; use a local working directory.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [
+        "ChangeDirectory"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-xtoolkit-bad-context-comm",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "XToolkitBadContext",
+      "working_pattern": "mdl = creo_session.CurrentModel; mdl.Regenerate(None)  # confirm or close open Creo dashboards first",
+      "gotcha": "XToolkitBadContext means Creo is in an incompatible UI state or open dashboard; finish modal dialogs or run headless.",
+      "verified_source": "verified_creo_smoke",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-uf-modeling-modlgeneral",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.Modeling",
+      "alias_fingerprints": [
+        "module 'NXOpen.UF' has no attribute 'Modeling'"
+      ],
+      "working_pattern": "uf = NXOpen.UF.UFSession.GetUFSession(); bbox = uf.ModlGeneral.AskBoundingBox(tag)",
+      "gotcha": "NXOpen.UF.Modeling does not exist in NX 2412; use uf = UFSession.GetUFSession() with uf.ModlGeneral and uf.Modl.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.UF.UFSession.GetUFSession"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-uf-modl-askmassprops3d",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:AskMassProps3d",
+      "working_pattern": "mp = work_part.MeasureManager.NewMassProperties(units, 0.99, bodies)  # or uf.Weight.AskProps",
+      "gotcha": "UF.Modl lacks AskMassProps3d in NX 2412; use work_part.MeasureManager.NewMassProperties or uf.Weight.AskProps.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.MeasureManager.NewMassProperties"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-dexmanager-instance-stepcreator",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.DexManager.CreateStepCreator",
+      "alias_fingerprints": [
+        "Step214Creator",
+        "nx:NXOpen.Step214Creator"
+      ],
+      "working_pattern": "creator = session.DexManager.CreateStepCreator(); creator.Commit(); creator.Destroy()",
+      "gotcha": "Call CreateStepCreator, CreateStep214Creator, or CreateDxfdwgCreator on session.DexManager instance, not NXOpen.DexManager.",
+      "verified_source": "verified_nx_smoke",
+      "required_symbols": [
+        "NXOpen.DexManager.CreateStepCreator"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-loadoptions-components-to-load",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:LoadOptions.LoadComponents",
+      "alias_fingerprints": [
+        "AttributeError:LoadOptions.Option",
+        "'NXOpen.LoadOptions' object has no attribute 'Option'"
+      ],
+      "working_pattern": "session.Parts.LoadOptions.ComponentsToLoad = NXOpen.LoadOptions.LoadComponents.All",
+      "gotcha": "Set LoadOptions.ComponentsToLoad (not LoadComponents =); assign NXOpen.LoadOptions.LoadComponents.All enum value.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.LoadOptions.ComponentsToLoad"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-loadoptions-loadmethod-fromdirectory",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:LoadOptionsLoadOption.FromDirectory",
+      "alias_fingerprints": [
+        "LoadOptionsLoadOption.FromDirectory",
+        "LoadOptions.LoadOption.FromDirectory"
+      ],
+      "working_pattern": "session.Parts.LoadOptions.ComponentLoadMethod = NXOpen.LoadOptions.LoadMethod.FromDirectory",
+      "gotcha": "Directory loading uses LoadOptions.ComponentLoadMethod = NXOpen.LoadOptions.LoadMethod.FromDirectory (not LoadOptions.LoadOption).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.LoadOptions.ComponentLoadMethod"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-align-enum-tuple",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "TypeError:Align",
+      "working_pattern": "Box(60.0, 40.0, 10.0, align=(Align.CENTER, Align.CENTER, Align.MIN))",
+      "gotcha": "Pass Align enum members (Align.MIN, CENTER, MAX) as a single Align or 3-tuple; string names like 'center' raise TypeError.",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.Align"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-location-vs-locations-context",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "TypeError:Location",
+      "working_pattern": "with Locations(Location((10, 0, 5), (0, 0, 45))): Cylinder(5.0, 10.0)  # or shape.moved(Location(...))",
+      "gotcha": "Location is not a context manager; wrap placements in with Locations(...): or call shape.moved(Location(...)).",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.Location",
+        "build123d.Locations"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-buildline-2d-shape-error",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "BuildLine:make_face",
+      "working_pattern": "with BuildSketch(): with BuildLine(): Polyline((0, 0), (10, 0), (10, 5), close=True); make_face()",
+      "gotcha": "BuildLine accepts 1D edges only (never Circle or Rectangle); close wires inside BuildSketch and call make_face().",
+      "verified_source": "verified_build123d_smoke",
+      "required_symbols": [
+        "build123d.BuildLine",
+        "build123d.make_face"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-analysismanager-simpleinterference",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.Part.GeometricAnalysisManager",
+      "alias_fingerprints": [
+        "'Part' object has no attribute 'GeometricAnalysisManager'",
+        "GeometricAnalysisManager"
+      ],
+      "working_pattern": "si = work_part.AnalysisManager.CreateSimpleInterferenceObject(); si.FirstBody.Value = b1; si.SecondBody.Value = b2; si.PerformCheck()",
+      "gotcha": "Part exposes AnalysisManager (not GeometricAnalysisManager) for CreateSimpleInterferenceObject() in NX 2412.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Part.AnalysisManager"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-modlmotion-delta-enum",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:ModlMotion.DeltaEnum",
+      "alias_fingerprints": [
+        "'getset_descriptor' object has no attribute 'ReferenceWcsWorkPart'",
+        "ModlMotion.DeltaEnum.ReferenceWcsWorkPart"
+      ],
+      "working_pattern": "tm.Option = NXOpen.GeometricUtilities.ModlMotion.Options.DeltaXyz; tm.DeltaEnum = NXOpen.GeometricUtilities.ModlMotion.Delta.ReferenceWcsWorkPart",
+      "gotcha": "On ModlMotion, .DeltaEnum is the instance property (getset_descriptor) and .Delta is the nested enum class.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.GeometricUtilities.ModlMotion.Delta"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-deletebodybuilder-bodytodelete",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:DeleteBodyBuilder.BodyToDelete",
+      "alias_fingerprints": [
+        "BodyToDelete"
+      ],
+      "working_pattern": "mark = session.SetUndoMark(NXOpen.Session.MarkVisibility.Invisible, 'del'); session.UpdateManager.AddObjectsToDeleteList([body]); session.UpdateManager.DoUpdate(mark)",
+      "gotcha": "DeleteBodyBuilder has no BodyToDelete; use session.UpdateManager.AddObjectsToDeleteList([body]) + DoUpdate(mark).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.UpdateManager.AddObjectsToDeleteList"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-component-prototype-leaf",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.NXObject.Leaf",
+      "alias_fingerprints": [
+        "'NXOpen.NXObject' object has no attribute 'Leaf'",
+        "'NXOpen.Assemblies.Component' object has no attribute 'Leaf'"
+      ],
+      "working_pattern": "parts_by_leaf = {p.Leaf: p for p in session.Parts}; leaf = comp.Prototype.OwningPart.Leaf",
+      "gotcha": "NXObject and Component lack .Leaf; read p.Leaf from session.Parts or comp.Prototype.OwningPart.Leaf.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.BasePart.Leaf"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-intfstep-name-32char",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "CREO_XSTRING_TOO_LONG:IntfData.Name",
+      "alias_fingerprints": [
+        "pfcExceptions::XStringTooLong",
+        "IntfData.Name ; actual length"
+      ],
+      "working_pattern": "creo_session.ChangeDirectory(step_dir); intf = dispatch_pfcls('IntfStep').Create(short_step_basename)  # <=32 chars",
+      "gotcha": "IntfData.Name allows <=32 chars; ChangeDirectory(step_dir) first and pass a <=32-char basename (never a full path).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-selectobjectlist-add",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "SelectObjectList.Append",
+      "working_pattern": "select_obj_list.Add(obj)  # SelectObjectList exposes .Add(...), not .Append(...)",
+      "gotcha": "NXOpen.SelectObjectList has no .Append() method in NX 2412; call .Add(obj) or .Add(objs).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.SelectObjectList.Add"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-body-translucency-display",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "Body.Translucency",
+      "working_pattern": "dm = session.DisplayManager.NewDisplayModification(); dm.NewTranslucency = int(pct); dm.Apply([body]); dm.Dispose()",
+      "gotcha": "NXOpen.Body has no .Translucency property; apply translucency via session.DisplayManager.NewDisplayModification().",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.DisplayManager.NewDisplayModification"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-partmodeling-distance-tolerance",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "PartModeling.DistanceTolerance",
+      "working_pattern": "work_part.Preferences.Modeling.DistanceToleranceData = 0.0005",
+      "gotcha": "PartModeling exposes .DistanceToleranceData (not .DistanceTolerance) in NX 2412.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Preferences.PartModeling.DistanceToleranceData"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-dynamicsection-showcurves",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "ShowSectionCurves",
+      "working_pattern": "sec_b.ShowCurves = True",
+      "gotcha": "DynamicSectionBuilder uses .ShowCurves (not .ShowSectionCurves) in NX 2412.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Display.DynamicSectionBuilder.ShowCurves"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-minimumdist3-askmindist",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "ModlGeneral.MinimumDist3",
+      "alias_fingerprints": [
+        "MinimumDist3"
+      ],
+      "working_pattern": "dist = nx_ask_min_dist(body_a, body_b)",
+      "gotcha": "UF.ModlGeneral has no MinimumDist3 in NX 2412 Python; call the injected nx_ask_min_dist(a, b) helper.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-studiospline-no-associative",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "StudioSplineBuilderEx.Associative",
+      "working_pattern": "sb = wp.Features.CreateStudioSplineBuilderEx(NXOpen.NXObject.Null); sb.Type = NXOpen.Features.StudioSplineBuilderEx.Types.ThroughPoints; sb.Degree = 3; sb.IsPeriodic = False",
+      "gotcha": "StudioSplineBuilderEx has no .Associative property in NX 2412; omit .Associative and configure Type/Degree/IsPeriodic/ConstraintManager.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Features.StudioSplineBuilderEx"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-modl-askboundingboxexact",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "Modl.AskBoundingBoxExact",
+      "working_pattern": "bbox = uf.ModlGeneral.AskBoundingBox(body.Tag)  # or uf.ModlGeneral.AskBoundingBoxExact(body.Tag, 0)",
+      "gotcha": "AskBoundingBoxExact and AskBoundingBox live on uf.ModlGeneral (not uf.Modl) in NX 2412.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.UF.ModlGeneral.AskBoundingBox"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-orientationmethod-options",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "OrientationMethodBuilder.Vector",
+      "alias_fingerprints": [
+        "OrientationMethodBuilderOrientationOptions.Vector"
+      ],
+      "working_pattern": "swb.OrientationMethod.OrientationOption = NXOpen.GeometricUtilities.OrientationMethodBuilder.OrientationOptions.ByVectorDirection",
+      "gotcha": "OrientationMethodBuilder uses nested OrientationOptions.ByVectorDirection (not OrientationMethodBuilder.Vector).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.GeometricUtilities.OrientationMethodBuilder.OrientationOptions.ByVectorDirection"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-feature-no-color",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "nx:Cylinder.Color",
+      "alias_fingerprints": [
+        "nx:Block.Color",
+        "NXOpen.Features.Cylinder' object has no attribute 'Color",
+        "NXOpen.Features.Block' object has no attribute 'Color"
+      ],
+      "working_pattern": "body = list(feat.GetBodies())[0]; body.Color = 130; body.RedisplayObject()",
+      "gotcha": "NXOpen Features (Cylinder, Block) have no .Color attribute; assign .Color on the Body returned by feat.GetBodies().",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Body.Color"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-datumplanebuilder-getplane",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "DatumPlaneBuilder.SetPlane",
+      "working_pattern": "pl = dpb.GetPlane(); pl.SetMethod(NXOpen.PlaneTypes.MethodType.Fixed); pl.Origin = pt; pl.Normal = vec; pl.Evaluate(); feat = dpb.CommitFeature()",
+      "gotcha": "DatumPlaneBuilder has no .SetPlane() in NX 2412; configure the Plane returned by dpb.GetPlane() and call pl.Evaluate().",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Features.DatumPlaneBuilder.GetPlane"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-material-property-value",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:IDpfcMaterial.SetProperty",
+      "alias_fingerprints": [
+        "creo:CreateMaterial.SetProperty",
+        "creo:SetPropertyValue XToolkitBadContext",
+        "creo:SetPropertyValue XToolkitBadInputs"
+      ],
+      "working_pattern": "mat.SetPropertyValue(26, dispatch_pfcls('pfcMaterialProperty').Create(7.85e-6, 'kg/mm^3')); mat.SetPropertyValue(24, dispatch_pfcls('pfcMaterialProperty').Create(205000.0, 'MPa')); mat.SetCurrent()",
+      "gotcha": "IpfcMaterial uses .SetPropertyValue(prop_id, pfcMaterialProperty.Create(val, units)) (26=MASS_DENSITY, 24=YOUNG_MODULUS; non-empty units).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "SetPropertyValue"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-retrieve-material",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:IDpfcPart.RetrieveMaterialByDirectory",
+      "alias_fingerprints": [
+        "creo:RetrieveModel.RetrieveMaterialByDirectory"
+      ],
+      "working_pattern": "mat_obj = mdl.RetrieveMaterial(mat_name); mdl.CurrentMaterial = mat_obj",
+      "gotcha": "IpfcPart has no .RetrieveMaterialByDirectory(); call mdl.RetrieveMaterial(mat_name) and assign mdl.CurrentMaterial.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "RetrieveMaterial"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-checkinoptions-comments",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:IDpfcCheckinOptions.Comments",
+      "alias_fingerprints": [
+        "creo:Create.Comments"
+      ],
+      "working_pattern": "ci_opts = dispatch_pfcls('CheckinOptions').Create(); srv.CheckinObjects(mdl, ci_opts)",
+      "gotcha": "IpfcCheckinOptions.Comments cannot be assigned via win32com; pass CheckinOptions.Create() directly to srv.CheckinObjects.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "CheckinObjects"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "allegro-24-spif-batch-flags",
+      "suite": "allegro",
+      "version": "24.1",
+      "version_range": ">=17.4,<26.0",
+      "symbol_or_error_fingerprint": "spif_batch",
+      "alias_fingerprints": [
+        "Switch 'e' is invalid",
+        "Layout (*.brd):"
+      ],
+      "working_pattern": "spif_batch -i {board} -o <out.dsn>  # valid switches: [iorch]",
+      "gotcha": "spif_batch takes -i <input.brd> -o <out.dsn> (never -e); omitting -i prompts 'Layout (*.brd):' until timeout.",
+      "verified_source": "verified_allegro_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-session-display-manager",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.Part.DisplayManager",
+      "alias_fingerprints": [
+        "'NXOpen.Part' object has no attribute 'DisplayManager'"
+      ],
+      "working_pattern": "session.DisplayManager.BlankObjects(objs)  # DisplayManager lives on session, not work_part",
+      "gotcha": "NXOpen.Part has no .DisplayManager in NX 2412; call session.DisplayManager (e.g. session.DisplayManager.BlankObjects(objs)).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.DisplayManager.BlankObjects"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-referenceset-addobjects",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.ReferenceSet.AddObjects",
+      "alias_fingerprints": [
+        "'NXOpen.ReferenceSet' object has no attribute 'AddObjects'"
+      ],
+      "working_pattern": "rs.AddObjectsToReferenceSet(objs)",
+      "gotcha": "NXOpen.ReferenceSet lacks .AddObjects() in NX 2412; call rs.AddObjectsToReferenceSet(objs).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.ReferenceSet.AddObjectsToReferenceSet"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-uf-modl-askminimumdist",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.Modl.AskMinimumDist",
+      "alias_fingerprints": [
+        "'NXOpen.UF.Modl' object has no attribute 'AskMinimumDist'"
+      ],
+      "working_pattern": "dist = nx_ask_min_dist(obj_a, obj_b)[0]",
+      "gotcha": "NXOpen.UF.Modl lacks .AskMinimumDist() in NX 2412; call nx_ask_min_dist(obj_a, obj_b).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-checkinoptions-create",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:pfcls.pfcCheckinOptions.AutoresolveOption",
+      "alias_fingerprints": [
+        "Property 'pfcls.pfcCheckinOptions.AutoresolveOption' can not be set",
+        "pfcls.pfcCheckinOptions"
+      ],
+      "working_pattern": "ci = dispatch_pfcls('CheckinOptions').Create(); ci.AutoresolveOption = 2; srv.CheckinObjects(mdl, ci)",
+      "gotcha": "dispatch_pfcls('CheckinOptions') returns a factory; call .Create() before setting .AutoresolveOption or .KeepCheckedOut.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-export-raster-image",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:CreateModelWindow.ExportCurrentRasterImage",
+      "alias_fingerprints": [
+        "creo:IpfcWindow.ExportCurrentRasterImage",
+        "ExportCurrentRasterImage"
+      ],
+      "working_pattern": "instr = dispatch_pfcls('JPEGImageExportInstructions').Create(w, h); instr.DotsPerInch = 0; win.ExportRasterImage(path, instr)",
+      "gotcha": "IpfcWindow has no .ExportCurrentRasterImage(); call win.ExportRasterImage(path, instr) with DotsPerInch in {0,1,2,3}.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-eval-outline-vs-getxyzextents",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:Item.GetXYZExtents",
+      "alias_fingerprints": [
+        "creo:IDpfcCompositeCurve.GetXYZExtents",
+        "creo:GetXYZExtents"
+      ],
+      "working_pattern": "outline = mdl.EvalOutline(None, None)  # model outline; solid.EvalOutline(None, None) for solid bbox",
+      "gotcha": "IpfcModelItem/CompositeCurve has no .GetXYZExtents(); call mdl.EvalOutline(None, None) for model extents.",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-setactivedisplay-tuple",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:tuple.Dispose",
+      "alias_fingerprints": [
+        "'tuple' object has no attribute 'Dispose'"
+      ],
+      "working_pattern": "res = session.Parts.SetActiveDisplay(part, disp_opt, wp_opt); [x.Dispose() for x in (res if isinstance(res, tuple) else (res,)) if hasattr(x, 'Dispose')]",
+      "gotcha": "PartCollection.SetActiveDisplay returns a tuple in NX 2412 Python; iterate items and call .Dispose() only if hasattr(x, 'Dispose').",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.PartCollection.SetActiveDisplay"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-displayed-part-setactivedisplay",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "NXException:This operation can only be performed on a displayed part",
+      "alias_fingerprints": [
+        "This operation can only be performed on a displayed part"
+      ],
+      "working_pattern": "session.Parts.SetActiveDisplay(part, NXOpen.DisplayPartOption.AllowAdditional, NXOpen.PartDisplayPartWorkPartOption.SameAsDisplay)",
+      "gotcha": "Use session.Parts.SetActiveDisplay(...), or ExportFromOption.ExistingPart with InputFile = work_part.FullPath.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.PartCollection.SetActiveDisplay"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-annotations-axisorientation",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.Annotations.AxisOrientation",
+      "alias_fingerprints": [
+        "module 'NXOpen.Annotations' has no attribute 'AxisOrientation'"
+      ],
+      "working_pattern": "orient = NXOpen.AxisOrientation.Horizontal  # or NXOpen.AxisOrientation.Vertical",
+      "gotcha": "AxisOrientation lives at top-level NXOpen.AxisOrientation in NX 2412, not NXOpen.Annotations.AxisOrientation.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.AxisOrientation.Horizontal"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-letteringstylebuilder-alignmentposition",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:LetteringStyleBuilder.AnchorLocationType",
+      "alias_fingerprints": [
+        "type object 'NXOpen.Annotations.LetteringStyleBuilder' has no attribute 'AnchorLocationType'"
+      ],
+      "working_pattern": "origin_builder.Anchor = NXOpen.Annotations.OriginBuilder.AlignmentPosition.TopLeft",
+      "gotcha": "LetteringStyleBuilder has no .AnchorLocationType in NX 2412; use NXOpen.Annotations.OriginBuilder.AlignmentPosition.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [
+        "NXOpen.Annotations.OriginBuilder.AlignmentPosition.TopLeft"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-matrix3d-dispatch",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:pfcls.pfcMatrix3D.Create",
+      "alias_fingerprints": [
+        "pfcls.pfcMatrix3D.Create",
+        "creo:IpfcMatrix3D.Create",
+        "creo:pfcMatrix3D.Create"
+      ],
+      "working_pattern": "m = dispatch_pfcls('CpfcMatrix3D'); m.Set(0, 0, 1.0)",
+      "gotcha": "dispatch_pfcls('CpfcMatrix3D') returns an initialized IpfcMatrix3D instance directly (no .Create() factory method).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [
+        "IpfcMatrix3D"
+      ],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-mpfcinterference-global",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:pfcls.MpfcInterference.ComputeGlobalInterference",
+      "alias_fingerprints": [
+        "pfcls.MpfcInterference.ComputeGlobalInterference",
+        "creo:MpfcInterference.ComputeGlobalInterference"
+      ],
+      "working_pattern": "ge = dispatch_pfcls('MpfcInterference').CreateGlobalEvaluator(asm); gi = ge.ComputeGlobalInterference(True)",
+      "gotcha": "MpfcInterference has no ComputeGlobalInterference; use CreateGlobalEvaluator(asm) or CreateSelectionEvaluator(pair).",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "creo-10-interference-volumes",
+      "suite": "creo",
+      "version": "10.0",
+      "version_range": ">=9.0,<12.0",
+      "symbol_or_error_fingerprint": "creo:ComputeGlobalInterference.InterferenceVolumes",
+      "alias_fingerprints": [
+        "ComputeGlobalInterference.InterferenceVolumes",
+        "creo:IpfcInterferenceVolume.InterferenceVolumes"
+      ],
+      "working_pattern": "for i in range(gi.Count): it = gi.Item(i); vol = it.Volume.ComputeVolume(); s1 = it.SelParts.Sel1.SelModel.FileName",
+      "gotcha": "ComputeGlobalInterference returns a sequence (not .InterferenceVolumes); read gi.Item(i).Volume.ComputeVolume().",
+      "verified_source": "verified_creo_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-31-viewdisplay-mode",
+      "suite": "solidworks",
+      "version": "31.5.0",
+      "version_range": ">=29,<40",
+      "symbol_or_error_fingerprint": "solidworks:CDispatch.ViewDisplayShadedWithEdges",
+      "alias_fingerprints": [
+        "solidworks:GetDocuments.ViewDisplayShadedWithEdges",
+        "solidworks:IModelDoc2.ViewDisplayShadedWithEdges",
+        "ViewDisplayShadedWithEdges"
+      ],
+      "working_pattern": "mv = doc.ActiveView; mv.DisplayMode = 5  # swViewDisplayMode_ShadedWithEdges",
+      "gotcha": "IModelDoc2 has no .ViewDisplayShadedWithEdges() method; set doc.ActiveView.DisplayMode = 5 (swViewDisplayMode_ShadedWithEdges).",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-display-modification-dispose",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:DisplayModification.Destroy",
+      "alias_fingerprints": [
+        "'NXOpen.DisplayModification' object has no attribute 'Destroy'",
+        "DisplayModification.Destroy",
+        "NXOpen.DisplayModification.Destroy"
+      ],
+      "working_pattern": "dm = session.DisplayManager.NewDisplayModification(); dm.Apply(objs); dm.Dispose()",
+      "gotcha": "NXOpen.DisplayModification has no .Destroy() method in NX 2412 Python; call dm.Dispose() after dm.Apply(...).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-sccollector-replacerules",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:ScCollector.Add",
+      "alias_fingerprints": [
+        "'NXOpen.ScCollector' object has no attribute 'Add'",
+        "ScCollector.Add",
+        "NXOpen.ScCollector.Add"
+      ],
+      "working_pattern": "col = wp.ScCollectors.CreateCollector(); col.ReplaceRules([wp.ScRuleFactory.CreateRuleEdgeDumb([edge])], False)",
+      "gotcha": "NXOpen.ScCollector has no .Add() method; populate it via col.ReplaceRules([wp.ScRuleFactory.CreateRuleEdgeDumb(...)], False).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-createmovebodybuilder",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:FeatureCollection.CreateMoveObjectBuilder",
+      "alias_fingerprints": [
+        "'NXOpen.Features.FeatureCollection' object has no attribute 'CreateMoveObjectBuilder'",
+        "FeatureCollection.CreateMoveObjectBuilder",
+        "CreateMoveObjectBuilder"
+      ],
+      "working_pattern": "mb = wp.Features.CreateMoveBodyBuilder(NXOpen.Features.MoveBody.Null)",
+      "gotcha": "FeatureCollection uses CreateMoveBodyBuilder(NXOpen.Features.MoveBody.Null) (not CreateMoveObjectBuilder) to move solid bodies.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-vertex-tuple",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "AttributeError:Vertex.to_tuple",
+      "alias_fingerprints": [
+        "'Vertex' object has no attribute 'to_tuple'",
+        "Vertex.to_tuple"
+      ],
+      "working_pattern": "pt = (v.X, v.Y, v.Z)  # or tuple(v.center())",
+      "gotcha": "build123d Vertex has no .to_tuple() method; read (v.X, v.Y, v.Z) or tuple(v.center()) instead.",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-geom-plane-downcast",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "AttributeError:Geom_Plane.DownCast",
+      "alias_fingerprints": [
+        "type object 'OCP.Geom.Geom_Plane' has no attribute 'DownCast'",
+        "Geom_Plane.DownCast"
+      ],
+      "working_pattern": "if f.geom_type == GeomType.PLANE: n = f.normal_at(f.center())",
+      "gotcha": "OCP Geom_Plane has no .DownCast(); use f.geom_type, f.normal_at(f.center()), and getattr(f, 'radius', None).",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-uf-trns-transformobjects",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.Trns.TransformObjects",
+      "alias_fingerprints": [
+        "'NXOpen.UF.Trns' object has no attribute 'TransformObjects'",
+        "UF.Trns.TransformObjects",
+        "Trns.TransformObjects"
+      ],
+      "working_pattern": "mob = wp.BaseFeatures.CreateMoveObjectBuilder(NXOpen.Features.MoveObject.Null); mob.TransformMotion.Option = NXOpen.GeometricUtilities.ModlMotion.Options.CsysToCsys",
+      "gotcha": "UF.Trns lacks TransformObjects() in NX 2412; use wp.BaseFeatures.CreateMoveObjectBuilder or wp.Features.CreateMoveBodyBuilder.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-uf-eval-evaluateunitvectors",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.Eval.Evaluate",
+      "alias_fingerprints": [
+        "'NXOpen.UF.Eval' object has no attribute 'Evaluate'",
+        "UF.Eval.Evaluate"
+      ],
+      "working_pattern": "ev = uf.Eval.Initialize(edge.Tag); lim = uf.Eval.AskLimits(ev); vecs = uf.Eval.EvaluateUnitVectors(ev, t)",
+      "gotcha": "UF.Eval has no Evaluate() in NX 2412; use uf.Eval.EvaluateUnitVectors(ev, t) for edges or uf.Evalsf.Evaluate for faces.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-offsetfacebuilder-facecollector",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:OffsetFaceBuilder.FaceCollector",
+      "alias_fingerprints": [
+        "attribute 'FaceCollector' of 'NXOpen.Features.OffsetFaceBuilder' objects is not writable",
+        "OffsetFaceBuilder.FaceCollector"
+      ],
+      "working_pattern": "ofb = wp.Features.CreateOffsetFaceBuilder(NXOpen.Features.Feature.Null); ofb.FaceCollector.ReplaceRules([face_rule], False)",
+      "gotcha": "OffsetFaceBuilder.FaceCollector is read-only in NX 2412; call ofb.FaceCollector.ReplaceRules([face_rule], False).",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-dispimageformat-png",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.DispImageFormat.Png",
+      "alias_fingerprints": [
+        "type object 'NXOpen.UF.DispImageFormat' has no attribute 'Png'",
+        "DispImageFormat.Png"
+      ],
+      "working_pattern": "uf.Disp.CreateImage(out_path, NXOpen.UF.DispImageFormat.PNG, NXOpen.UF.DispBackgroundColor.WHITE)",
+      "gotcha": "NXOpen.UF.DispImageFormat uses uppercase .PNG/.BMP/.JPEG and DispBackgroundColor.WHITE.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-ufsession-no-uf",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.UF.UFSession.UF",
+      "alias_fingerprints": [
+        "'NXOpen.UF.UFSession' object has no attribute 'UF'",
+        "UFSession.UF"
+      ],
+      "working_pattern": "uf = NXOpen.UF.UFSession.GetUFSession(); bb = uf.ModlGeneral.AskBoundingBox(body.Tag)",
+      "gotcha": "UFSession.GetUFSession() has no .UF attribute; access uf.Obj, uf.Modl, uf.ModlGeneral, and uf.Part directly.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-compound-section-intersect",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "AttributeError:Compound.section",
+      "alias_fingerprints": [
+        "'Compound' object has no attribute 'section'",
+        "Compound.section"
+      ],
+      "working_pattern": "inter = shape.intersect(plane); bb = Compound(children=list(inter) if hasattr(inter, '__iter__') else [inter]).bounding_box()",
+      "gotcha": "Compound has no .section() method; use shape.intersect(plane) (wrapped in Compound) or the section() builder context.",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "nx-2412-sweptbuilder-bodypreference",
+      "suite": "nx",
+      "version": "2412",
+      "version_range": ">=2406,<2600",
+      "symbol_or_error_fingerprint": "AttributeError:NXOpen.Features.SweptBuilder.BodyPreferenceTypes",
+      "alias_fingerprints": [
+        "type object 'NXOpen.Features.SweptBuilder' has no attribute 'BodyPreferenceTypes'",
+        "SweptBuilder.BodyPreferenceTypes"
+      ],
+      "working_pattern": "sb = wp.Features.CreateSweptBuilder(NXOpen.Features.Swept.Null); # SweptBuilder defaults to Solid for closed sections; inspect dir(sb) before setting BodyPreference",
+      "gotcha": "SweptBuilder lacks BodyPreferenceTypes in NX 2412; inspect dir(sb) or leave default Solid output when sweeping closed sections.",
+      "verified_source": "verified_nx_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-topabs-vertex-import",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "NameError:TopAbs_VERTEX",
+      "alias_fingerprints": [
+        "name 'TopAbs_VERTEX' is not defined",
+        "TopAbs_VERTEX"
+      ],
+      "working_pattern": "from OCP.TopAbs import TopAbs_VERTEX  # or use shape.vertices() in Build123d",
+      "gotcha": "TopAbs_VERTEX is not pre-imported in the Build123d driver; import it from OCP.TopAbs or use Build123d shape.vertices().",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-slot-width-gt-height",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "ValueError:Slot requires that width > height",
+      "alias_fingerprints": [
+        "Slot requires that width > height"
+      ],
+      "working_pattern": "SlotOverall(width=max(w, h), height=min(w, h), rotation=90.0 if h > w else 0.0)",
+      "gotcha": "SlotOverall requires width > height; use rotation=90 for vertical slots (SlotCenterToCenter takes center_separation).",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-helix-buildline-only",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "RuntimeError:BuildPart doesn't have a Helix object",
+      "alias_fingerprints": [
+        "BuildPart doesn't have a Helix object or operation",
+        "Helix applies to ['BuildLine']"
+      ],
+      "working_pattern": "with BuildLine() as path: Helix(pitch=2.0, height=10.0, radius=5.0); # then sweep() a BuildSketch profile in BuildPart",
+      "gotcha": "Helix is a 1D curve valid inside BuildLine (or algebra mode), not BuildPart; create the path in BuildLine then sweep() in BuildPart.",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "build123d-08-shapelist-no-fuse",
+      "suite": "build123d",
+      "version": "0.8",
+      "version_range": ">=0.7,<2.0",
+      "symbol_or_error_fingerprint": "AttributeError:ShapeList.fuse",
+      "alias_fingerprints": [
+        "'ShapeList' object has no attribute 'fuse'",
+        "ShapeList.fuse"
+      ],
+      "working_pattern": "fused = Shape.fuse(*shapes) if len(shapes) > 1 else shapes[0]",
+      "gotcha": "ShapeList has no .fuse() method in Build123d; use Shape.fuse(*shapes) or Compound(children=list(shapes)).",
+      "verified_source": "verified_build123d_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    },
+    {
+      "hint_id": "sw-33-operations2-ibody2",
+      "suite": "solidworks",
+      "version": "33",
+      "version_range": ">=29,<40",
+      "symbol_or_error_fingerprint": "AttributeError:Operations2",
+      "alias_fingerprints": [
+        "'PyIDispatch' object has no attribute 'Operations2'",
+        "solidworks:Operations2"
+      ],
+      "working_pattern": "bodies = doc.GetBodies2(0, True); res = bodies[0].Copy().Operations2(15902, tool_body.Copy(), err)",
+      "gotcha": "Operations2 is a method on IBody2 (from doc.GetBodies2(0, True), typically on .Copy() temp bodies), not on IModelDoc2 or IFeature.",
+      "verified_source": "verified_solidworks_live_trajectory",
+      "required_symbols": [],
+      "status": "active"
+    }
+  ]
+}

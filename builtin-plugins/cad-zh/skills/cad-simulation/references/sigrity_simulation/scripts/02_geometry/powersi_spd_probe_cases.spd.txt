@@ -1,0 +1,207 @@
+# VERIFIED (L2 API verification 2026-10-21): Sigrity PowerSI probe .spd cases.
+# All 5 cases solved in headless batch via:
+#   PowerSI.exe -noui -b -tcl powersi_extract_and_tracecheck_batch.tcl
+#
+# CRITICAL .SPD SYNTAX FINDINGS:
+# 1. Every Trace block (e.g. Trace1::SIG) MUST have explicit Node definitions at its start/end coordinates
+#    (e.g. Node1::SIG, Node2::SIG on the trace layer) AND a PointList block with LeftEndNode / RightEndNode.
+#    Using StartingNode/EndingNode without PointList creates a zero-width disconnected trace.
+# 2. Native Sigrity PEC in .spd stackups is Conductivity = 0 (Conductivity = 1e12 is also accepted).
+# 3. Multi-node ports in .Port list multiple PositiveNode = U1::1 / PositiveNode = U1::2 lines terminated by
+#    /PositiveNode, and multiple NegativeNode lines terminated by /NegativeNode, with Imped_R = <Ohm>.
+# 4. Combined log + linear sweeps in .SimulationParameters (Sweep1 = 0 f1 f2 ... 2, Sweep2 = 1 f3 f4 ... 1)
+#    are merged and sorted into a single Touchstone output table.
+
+##### psiA.spd (2-port microstrip over GND with stitching via, linear sweep 10 MHz - 2 GHz) #####
+Title WorkflowKey = 0x1000000011
+
+.Shape
+Shape_GND
+Box001::GND+ -6.000000e+00mm -3.000000e+00mm 1.200000e+01mm 6.000000e+00mm
+.EndShape
+
+.PadStack
+.PadStackDef Circle50 5.000000e-02mm
+.PadDef Signal$TOP
+Regular Circle 5.000000e-02mm
+.EndPadDef
+.PadDef Plane$GND
+Regular Circle 5.000000e-02mm
+.EndPadDef
+.EndPadStackDef
+.EndPadStack
+
+*Layer description lines
+Signal$TOP Thickness = 3.500000e+01u Conductivity = 5.800000e+07 Permittivity = 1.000000e+00 LossTangent = 0.000000e+00
+Medium$1 Thickness = 2.000000e+02u Permittivity = 3.600000e+00 LossTangent = 0.000000e+00
+Plane$GND Thickness = 3.500000e+01u Conductivity = 5.800000e+07 Shape = Shape_GND Permittivity = 3.600000e+00 LossTangent = 0.000000e+00
+
+.Routing
+
+.CompPath
+.EndCompPath
+
+*Node description lines
+Node1::SIG X = -5.000000e+00mm Y = 0.000000e+00mm Layer = Signal$TOP
+Node2::SIG X = 5.000000e+00mm Y = 0.000000e+00mm Layer = Signal$TOP
+Node3::GND X = -5.000000e+00mm Y = 0.000000e+00mm Layer = Plane$GND
+Node4::GND X = 5.000000e+00mm Y = 0.000000e+00mm Layer = Plane$GND
+Node5::GND X = 0.000000e+00mm Y = 2.000000e+00mm Layer = Signal$TOP
+Node6::GND X = 0.000000e+00mm Y = 2.000000e+00mm Layer = Plane$GND
+
+*Trace description lines
+Trace1::SIG Layer = Signal$TOP
++ LeftEndNode = Node1::SIG
++ RightEndNode = Node2::SIG
++ PointList
+Width = 0.3000mm (-5.0000mm, 0.0000mm)
+Width = 0.3000mm (5.0000mm, 0.0000mm)
+
+*Via description lines
+Via1::GND UpperNode = Node5::GND LowerNode = Node6::GND PadStack = Circle50
+
+*Component description lines
+Component U1
++ Layer = Signal$TOP
++X = -5.000000e+00mm Y = 0.000000e+00mm
++PinList
+1 Node1::SIG 1 0.0000mm 0.0000mm Circle50
+2 Node3::GND 2 0.0000mm 0.0000mm Circle50
+.EndComponent
+
+Component U2
++ Layer = Signal$TOP
++X = 5.000000e+00mm Y = 0.000000e+00mm
++PinList
+1 Node2::SIG 1 0.0000mm 0.0000mm Circle50
+2 Node4::GND 2 0.0000mm 0.0000mm Circle50
+.EndComponent
+
+.PowerSI .MaxEdgeLength = 5.000000e-04 .ReferenceImpedance = 50
+.SimulationParameters
+Sweep1 = 1 1e7 2e9 1e7 200 1
+.EndSimulationParameters
+
+.Port
+Port1::SIG
+Imped_R = 50.000
+PositiveNode = U1::1
+/PositiveNode
+NegativeNode = U1::2
+/NegativeNode
+Port2::SIG
+Imped_R = 50.000
+PositiveNode = U2::1
+/PositiveNode
+NegativeNode = U2::2
+/NegativeNode
+.EndPort
+
+
+##### psiB.spd (10x10 mm PEC plane pair, multi-node 0.1 Ohm port, log+linear sweep, .PartialCkt R-L-C) #####
+Title WorkflowKey = 0x1000000011
+
+.Shape
+Shape_PWR
+Box001::PWR+ -5.000000e+00mm -5.000000e+00mm 1.000000e+01mm 1.000000e+01mm
+Shape_GND
+Box002::GND+ -5.000000e+00mm -5.000000e+00mm 1.000000e+01mm 1.000000e+01mm
+.EndShape
+
+.PadStack
+.PadStackDef Circle50 5.000000e-02mm
+.PadDef Plane$PWR
+Regular Circle 5.000000e-02mm
+.EndPadDef
+.PadDef Plane$GND
+Regular Circle 5.000000e-02mm
+.EndPadDef
+.EndPadStackDef
+.EndPadStack
+
+*Layer description lines (Conductivity = 0 for PEC; set 5.800000e+07 for psiB_cu.spd)
+Plane$PWR Thickness = 3.500000e+01u Conductivity = 0.000000e+00 Shape = Shape_PWR Permittivity = 4.400000e+00 LossTangent = 0.000000e+00
+Medium$Sub Thickness = 1.000000e+02u Permittivity = 4.400000e+00 LossTangent = 0.000000e+00
+Plane$GND Thickness = 3.500000e+01u Conductivity = 0.000000e+00 Shape = Shape_GND Permittivity = 4.400000e+00 LossTangent = 0.000000e+00
+
+.Routing
+
+.CompPath
+.EndCompPath
+
+*Node description lines
+NodeP1::PWR X = -4.000000e+00mm Y = -1.000000e-01mm Layer = Plane$PWR
+NodeP2::PWR X = -4.000000e+00mm Y = 1.000000e-01mm Layer = Plane$PWR
+NodeG1::GND X = -4.000000e+00mm Y = -1.000000e-01mm Layer = Plane$GND
+NodeG2::GND X = -4.000000e+00mm Y = 1.000000e-01mm Layer = Plane$GND
+NodeCP::PWR X = 4.000000e+00mm Y = 0.000000e+00mm Layer = Plane$PWR
+NodeCG::GND X = 4.000000e+00mm Y = 0.000000e+00mm Layer = Plane$GND
+
+Component U1
++ Layer = Plane$PWR
++X = -4.000000e+00mm Y = 0.000000e+00mm
++PinList
+1 NodeP1::PWR 1 0.0000mm -0.1000mm Circle50
+2 NodeP2::PWR 2 0.0000mm 0.1000mm Circle50
+3 NodeG1::GND 3 0.0000mm -0.1000mm Circle50
+4 NodeG2::GND 4 0.0000mm 0.1000mm Circle50
+.EndComponent
+
+.PartialCkt DECAP_RLC
+R1 1 2 0.02
+L1 2 3 0.5n
+C1 3 4 100n
+.EndPartialCkt
+
+.Connect XDECAP DECAP_RLC
+1 $Package.NodeCP::PWR
+4 $Package.NodeCG::GND
+.EndC
+
+.PowerSI .MaxEdgeLength = 5.000000e-04 .ReferenceImpedance = 0.1
+.SimulationParameters
+Sweep1 = 0 1e5 1e9 20e6 20 2
+Sweep2 = 1 1e8 2e8 20e6 6 1
+.EndSimulationParameters
+
+.Port
+Port1::PWR
+Imped_R = 0.10000
+PositiveNode = U1::1
+PositiveNode = U1::2
+/PositiveNode
+NegativeNode = U1::3
+NegativeNode = U1::4
+/NegativeNode
+.EndPort
+
+
+##### psi_tc_ms_pec.spd (TraceCheck 20 mm microstrip, w=0.18 mm, h=0.10 mm, er=4.2, PEC Conductivity=0) #####
+Title WorkflowKey = 0x1000000024
+
+.Shape
+Shape_GND
+Box001::GND+ -5.000000e+00mm -5.000000e+00mm 3.000000e+01mm 1.000000e+01mm
+.EndShape
+
+*Layer description lines (set Conductivity = 5.800000e+07 for psi_tc_ms_cu.spd)
+Signal$S1 Thickness = 3.500000e-02mm Conductivity = 0.000000e+00 Permittivity = 1.000000e+00 LossTangent = 0.000000e+00
+Medium$M1 Thickness = 1.000000e-01mm Permittivity = 4.200000e+00 LossTangent = 0.000000e+00
+Plane$GND Thickness = 3.500000e-02mm Conductivity = 0.000000e+00 Shape = Shape_GND Permittivity = 4.200000e+00 LossTangent = 0.000000e+00
+
+.Routing
+
+.CompPath
+.EndCompPath
+
+*Node description lines
+Node1::SIG X = 0.0000mm Y = 0.0000mm Layer = Signal$S1
+Node2::SIG X = 20.0000mm Y = 0.0000mm Layer = Signal$S1
+
+*Trace description lines
+Trace1::SIG Layer = Signal$S1
++ LeftEndNode = Node1::SIG
++ RightEndNode = Node2::SIG
++ PointList
+Width = 0.1800mm (0.0000mm, 0.0000mm)
+Width = 0.1800mm (20.0000mm, 0.0000mm)

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "cad-zh": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_mcp.mjs",
+        "--external",
+        "--data_dir=${PLUGIN_DATA}"
+      ],
+      "cwd": "${PLUGIN_DATA}",
+      "env": {
+        "ANTIGRAVITY_BUNDLED_PYTHON": "auto"
+      },
+      "timeoutSeconds": 3600
+    }
+  }
+}

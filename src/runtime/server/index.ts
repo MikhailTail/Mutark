@@ -27,6 +27,7 @@ import { handleSwarmHttp } from './swarmApi.js'
 import { handleComputerUseHttp } from './computerApi.js'
 import { handleBrowserUseHttp } from './browserApi.js'
 import { handleMcpHttp } from './mcpApi.js'
+import { handleStorageHttp } from './storageApi.js'
 import { handleMemoryHttp } from './memoryApi.js'
 import { extname } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
@@ -247,8 +248,10 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     if (browserRes) return browserRes
 
     // --- MCP 服务器 REST（列表 / 增删改 / 连通性测试） ---
-    const mcpRes = await handleMcpHttp(req, url, corsHeaders)
+    const mcpRes = await handleMcpHttp(req, url, corsHeaders, mgr)
     if (mcpRes) return mcpRes
+    const storageRes = await handleStorageHttp(req, url, mgr, corsHeaders)
+    if (storageRes) return storageRes
 
     // --- 记忆 REST（列表 / 新增 / 修改 / 删除） ---
     const memRes = await handleMemoryHttp(req, url, corsHeaders)

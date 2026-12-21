@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import type { McpServerConfig } from './config.js'
+import { needsWindowsShell } from './manager.js'
 
 export interface McpToolSummary {
   name: string
@@ -100,14 +101,15 @@ async function probeHttp(server: McpServerConfig, timeoutMs = 10_000): Promise<M
   }
 }
 
-async function probeStdio(server: McpServerConfig, timeoutMs = 12_000): Promise<McpProbeResult> {
+async function probeStdio(server: McpServerConfig & { cwd?: string }, timeoutMs = 15_000): Promise<McpProbeResult> {
   if (!server.command) return { ok: false, tools: [], error: '缺少 command' }
   return new Promise(resolve => {
     const proc = spawn(server.command!, server.args ?? [], {
+      cwd: server.cwd || undefined,
       env: { ...process.env, ...(server.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      shell: process.platform === 'win32',
+      shell: needsWindowsShell(server.command!),
     })
 
     let buf = ''

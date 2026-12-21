@@ -1,0 +1,40 @@
+{
+  "schema": "cross_tool.geometry/v1",
+  "name": "microstrip",
+  "units": "mm",
+  "coordinate_system": "2D cross-section in x-y: x across the trace (x=0 at the trace centre); y=0 at the top of the reference plane (bottom of the dielectric); dielectric top at y=h; trace from y=h to y=h+t; rectangular trace (no etch factor), no solder mask",
+  "params": {
+    "trace_width": 0.35,
+    "trace_thickness": 0.035,
+    "h_dielectric": 0.2,
+    "er": 4.3,
+    "tan_delta": 0.0,
+    "plane_thickness": 0.035,
+    "plane_width": 10.0,
+    "dielectric_width": 10.0
+  },
+  "material": {
+    "conductor": "Cu_sim",
+    "sigma_S_per_m": 58004640.0,
+    "dielectric": "Diel_er4p3",
+    "er": 4.3,
+    "tan_delta": 0.0
+  },
+  "solve": {
+    "frequency_Hz": 1000000000.0,
+    "note": "quasi-TEM 2D solve; formulas are quasi-static and lossless"
+  },
+  "terminals": {
+    "signal": "trace (SignalLine)",
+    "reference": "plane (ReferenceGround)"
+  },
+  "expected": {
+    "trace_width_mm": 0.35,
+    "trace_thickness_mm": 0.035,
+    "h_dielectric_mm": 0.2,
+    "er": 4.3,
+    "analytic_Z0_hammerstad_jensen_ohm": 50.70908641359269,
+    "analytic_eps_eff_hammerstad_jensen": 3.1164413948592475,
+    "analytic_Z0_ipc2141a_ohm": 48.57477952747282
+  }
+}

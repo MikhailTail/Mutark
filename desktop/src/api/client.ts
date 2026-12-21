@@ -5,9 +5,20 @@
  * 空字符串表示未鉴权（浏览器开发模式直接连 runtime）。
  */
 let runtimeToken = ''
+let runtimeBaseUrl = ''
 
 export function setRuntimeToken(token: string): void {
   runtimeToken = token
+}
+
+export function setRuntimeBaseUrl(url: string): void {
+  runtimeBaseUrl = url.replace(/\/+$/, '')
+}
+
+export function getRuntimeBaseUrl(): string {
+  if (runtimeBaseUrl) return runtimeBaseUrl
+  const envUrl = (typeof window !== 'undefined' ? (window as unknown as { __MUTARK_RUNTIME_URL__?: string }).__MUTARK_RUNTIME_URL__ : '') || ''
+  return envUrl ? envUrl.replace(/\/+$/, '') : 'http://127.0.0.1:39999'
 }
 
 /** 给 <img src>/<iframe src> 这类无法带请求头的 URL 追加 token 查询参数 */
@@ -94,6 +105,103 @@ export async function createSession(
 export async function listSessions(baseUrl: string): Promise<SessionRow[]> {
   const res = await authFetch(`${baseUrl}/api/sessions`)
   return (await res.json()) as SessionRow[]
+}
+
+// ---------------------------------------------------------------------------
+// MCP Apps REST（对话内嵌交互式 UI，如 CAD 3D 视口）
+// ---------------------------------------------------------------------------
+
+export interface McpAppResourceContent {
+  uri: string
+  mimeType?: string
+  text?: string
+  blob?: string
+  _meta?: Record<string, unknown>
+}
+
+export async function mcpReadAppResource(
+  baseUrl: string,
+  params: { serverName: string; uri: string },
+): Promise<{ contents: McpAppResourceContent[] }> {
+  const res = await authFetch(`${baseUrl}/api/mcp/apps/read-resource`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null
+    throw new Error(errBody?.error || `读取 MCP 资源失败 (${res.status})`)
+  }
+  return (await res.json()) as { contents: McpAppResourceContent[] }
+}
+
+export async function mcpCallAppTool(
+  baseUrl: string,
+  params: { serverName: string; name: string; arguments?: Record<string, unknown> },
+): Promise<Record<string, unknown>> {
+  const res = await authFetch(`${baseUrl}/api/mcp/apps/call-tool`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null
+    throw new Error(errBody?.error || `调用 MCP 工具失败 (${res.status})`)
+  }
+  return (await res.json()) as Record<string, unknown>
+}
+
+export async function mcpGetAppToolMeta(
+  baseUrl: string,
+  params: { serverName: string; toolName: string },
+): Promise<{ serverName: string; toolName: string; meta: { resourceUri?: string; visibility?: string[]; title?: string } | null }> {
+  const qs = new URLSearchParams({ serverName: params.serverName, toolName: params.toolName })
+  const res = await authFetch(`${baseUrl}/api/mcp/apps/tool-meta?${qs.toString()}`)
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null
+    throw new Error(errBody?.error || `获取 MCP 工具元信息失败 (${res.status})`)
+  }
+  return (await res.json()) as { serverName: string; toolName: string; meta: { resourceUri?: string; visibility?: string[]; title?: string } | null }
+}
+
+// ---------------------------------------------------------------------------
+// Mutark 存储路径 REST（skills / plugins / mcp.json 存放位置）
+// ---------------------------------------------------------------------------
+
+export interface StoragePathsSnapshot {
+  skillsDir: string
+  pluginsDir: string
+  mcpConfigPath: string
+  includeExternalSkills: boolean
+  configFile: string
+  defaults: {
+    skillsDir: string
+    pluginsDir: string
+    mcpConfigPath: string
+    includeExternalSkills: false
+  }
+}
+
+export async function fetchStoragePaths(baseUrl: string): Promise<StoragePathsSnapshot> {
+  const res = await authFetch(`${baseUrl}/api/storage/paths`)
+  if (!res.ok) throw new Error(`读取存储路径失败 (${res.status})`)
+  return (await res.json()) as StoragePathsSnapshot
+}
+
+export async function saveStoragePathsApi(
+  baseUrl: string,
+  patch: Partial<Pick<StoragePathsSnapshot, 'skillsDir' | 'pluginsDir' | 'mcpConfigPath' | 'includeExternalSkills'>>,
+): Promise<StoragePathsSnapshot> {
+  const res = await authFetch(`${baseUrl}/api/storage/paths`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null
+    throw new Error(errBody?.error || `保存存储路径失败 (${res.status})`)
+  }
+  return (await res.json()) as StoragePathsSnapshot
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +680,11 @@ export interface McpServerConfig {
   url?: string
   headers?: Record<string, string>
   description?: string
+  fromPlugin?: boolean
+  pluginName?: string
+  status?: 'idle' | 'connecting' | 'connected' | 'error'
+  toolCount?: number
+  lastError?: string
 }
 
 export interface McpToolSummary {

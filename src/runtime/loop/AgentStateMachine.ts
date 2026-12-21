@@ -391,6 +391,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
         type: 'tool_result', toolUseId: o.toolUseId, name: o.name,
         content: o.result.content, isError: o.result.isError, ...timing,
         ...(o.result.images && o.result.images.length > 0 ? { images: o.result.images } : {}),
+        ...(o.result.mcpMeta ? { mcpMeta: o.result.mcpMeta } : {}),
         outcome: deps.signal.aborted ? 'cancelled' : !timing ? 'invalid' : o.result.isError ? 'error' : 'success',
       }),
     })
@@ -462,6 +463,7 @@ function appendThinkingDelta(blocks: ContentBlock[], idx: number, delta: string)
 }
 
 function zodToJsonSchema(tool: Tool<any>): Record<string, unknown> {
+  if (tool.jsonSchema) return tool.jsonSchema
   // zod v4 内置 toJSONSchema
   try {
     return z.toJSONSchema(tool.inputSchema) as Record<string, unknown>

@@ -1,0 +1,39 @@
+{
+  "schema": "cross_tool.geometry/v1",
+  "name": "via_barrel",
+  "units": "mm",
+  "coordinate_system": "via axis along z at x=0, y=0; z=0 at the top of the bottom-layer copper and z=h at the bottom of the top-layer copper; terminals are the top and bottom copper layers at the via",
+  "params": {
+    "drill_diameter": 0.2,
+    "plating_thickness": 0.02,
+    "h_dielectric": 0.8,
+    "layer_thickness": 0.035,
+    "pad_diameter": 0.4,
+    "antipad_diameter": null,
+    "return_strip_y_min": 1.0,
+    "return_strip_y_max": 3.0,
+    "return_via_drill_diameter": 0.6
+  },
+  "material": {
+    "conductor": "Cu_sim",
+    "sigma_S_per_m": 58004640.0,
+    "temperature_C": 20.0
+  },
+  "terminals": {
+    "source": {
+      "layer": "TOP",
+      "kind": "pin on the via pad (layout) or barrel annulus face at z=h (3D)"
+    },
+    "sink": {
+      "layer": "BOTTOM",
+      "kind": "pin on the via pad (layout) or barrel annulus face at z=0 (3D)"
+    }
+  },
+  "expected": {
+    "barrel_ro_mm": 0.1,
+    "barrel_ri_mm": 0.08,
+    "barrel_length_mm": 0.8,
+    "analytic_R_ohm": 0.00121953,
+    "analytic_R_ohm_length_h_plus_t": 0.00127284
+  }
+}

@@ -9,16 +9,34 @@
  *   data/<pluginId>/     插件持久数据（未来用）
  */
 
-/** 插件清单（plugin.json）。MCP/LSP/hooks/agents 等字段解析时白名单剥离忽略。 */
+/** 插件清单（plugin.json / .claude-plugin/plugin.json）。 */
 export interface PluginManifest {
   /** kebab-case，无空格 */
   name: string
+  displayName?: string
   version?: string
   description?: string
   author?: string | { name?: string; url?: string }
   keywords?: string[]
   /** 额外技能目录（相对插件根）；缺省自动发现 skills/ */
   skills?: string[]
+  /** 额外规则文件/目录（相对插件根）；缺省自动发现 rules/ */
+  rules?: string[]
+  /** 可选的内联 mcpServers 定义（与 mcp_config.json 等价） */
+  mcpServers?: Record<string, PluginMcpServerSpec>
+}
+
+/** 插件内声明的 MCP 服务器配置（支持 ${PLUGIN_ROOT} / ${PLUGIN_DATA} 模板变量） */
+export interface PluginMcpServerSpec {
+  command?: string
+  args?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  transport?: 'stdio' | 'http'
+  timeoutSeconds?: number
+  description?: string
 }
 
 /** marketplace.json 里的一条插件入口 */
@@ -55,20 +73,29 @@ export interface InstalledPluginsFile {
       connectorId?: string
     }
   >
+  /** 内置插件的显式启停覆盖（缺省为启用） */
+  builtinEnabled?: Record<string, boolean>
 }
 
 /** 运行时插件记录（扫描结果） */
 export interface PluginRecord {
   name: string
+  displayName?: string
   version: string
   description: string
   /** 插件目录绝对路径 */
   dir: string
   enabled: boolean
+  /** 是否为随应用内置的插件（不可卸载，可启停） */
+  builtin?: boolean
   marketplace?: string
   connectorId?: string
   /** 携带的技能目录名列表（技能显示名为 name:dir） */
   skills: string[]
+  /** 携带的规则文件相对路径列表（如 rules/AGENTS.md） */
+  rules?: string[]
+  /** 携带的 MCP 服务器名称列表 */
+  mcpServers?: string[]
   /** 全部技能正文字符数 / 4 的粗略 token 估算 */
   skillTokens: number
 }

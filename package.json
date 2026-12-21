@@ -38,6 +38,10 @@
         "from": "dist-runtime",
         "to": ".",
         "filter": ["mutark-runtime.exe"]
+      },
+      {
+        "from": "builtin-plugins",
+        "to": "builtin-plugins"
       }
     ],
     "win": {

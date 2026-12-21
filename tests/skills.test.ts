@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseSkillFile, parseFrontmatterText } from '../src/runtime/skills/frontmatter.ts'
 import { loadAll, setEnabled, discoverDirs } from '../src/runtime/skills/registry.ts'
+import { saveStoragePaths } from '../src/runtime/persist/storagePaths.ts'
 import { parseSlash } from '../src/runtime/skills/command.ts'
 import { expandSkillBody } from '../src/runtime/tools/skill.ts'
 
@@ -71,16 +72,33 @@ describe('expandSkillBody', () => {
 })
 
 describe('registry 扫描与去重/启停', () => {
-  test('mutark-user 优先于 claude-user（同名去重）', () => {
+  test('默认与 ~/.claude/skills 隔离，显式开启后 mutark-user 优先去重', () => {
     writeSkill(join(home, '.mutark'), 'hello', '---\nname: hello\ndescription: mutark版\n---\n正文M')
     writeSkill(join(home, '.claude'), 'hello', '---\nname: hello\ndescription: claude版\n---\n正文C')
     writeSkill(join(home, '.claude'), 'other', '---\nname: other\ndescription: 其他\n---\nX')
+
+    // 默认隔离：不会加载 ~/.claude/skills
+    const isolated = loadAll({ cwd, homeDir: home, baseDir })
+    expect(isolated.find(s => s.name === 'hello')!.description).toBe('mutark版')
+    expect(isolated.find(s => s.name === 'other')).toBeUndefined()
+
+    // 显式开启兼容扫描后，mutark-user 仍优先
+    saveStoragePaths({ includeExternalSkills: true }, home)
     const list = loadAll({ cwd, homeDir: home, baseDir })
     const hello = list.find(s => s.name === 'hello')!
     expect(hello.description).toBe('mutark版')
     expect(hello.source).toBe('mutark-user')
     expect(hello.shadowedBy).toBe('claude-user')
     expect(list.find(s => s.name === 'other')!.source).toBe('claude-user')
+  })
+
+  test('支持自定义 skillsDir', () => {
+    const customSkills = join(home, 'custom-mutark', 'skills')
+    mkdirSync(join(customSkills, 'cad-tip'), { recursive: true })
+    writeFileSync(join(customSkills, 'cad-tip', 'SKILL.md'), '---\nname: cad-tip\ndescription: 自定义目录\n---\n正文')
+    saveStoragePaths({ skillsDir: customSkills }, home)
+    const list = loadAll({ cwd, homeDir: home, baseDir })
+    expect(list.find(s => s.name === 'cad-tip')?.description).toBe('自定义目录')
   })
 
   test('estTokens 约为字符数/4', () => {

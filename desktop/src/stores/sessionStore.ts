@@ -33,6 +33,10 @@ export interface ChatItem {
     cancelled?: boolean
     outcome?: string
     images?: Array<{ name?: string; mediaType: string; data: string }>
+    mcpMeta?: {
+      _meta?: Record<string, unknown>
+      structuredContent?: Record<string, unknown>
+    }
   }
   /** 压缩分隔条：被压缩掉的字符数 */
   savedChars?: number

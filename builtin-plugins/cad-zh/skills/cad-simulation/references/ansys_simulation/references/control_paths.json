@@ -1,0 +1,4896 @@
+{
+  "schema_version": "1.0",
+  "description": "Single-source routing table mapping Ansys simulation lifecycle tasks to ranked MCP tools, verified scripts, PyAEDT/PyEDB/.NET APIs, native COM commands, SIwave script commands, and batch CLIs.",
+  "platform_rules": [
+    {
+      "rule_id": "linux_mainwin_com_solver_trap",
+      "vendor": "ansys",
+      "conditions": {
+        "os": [
+          "linux"
+        ],
+        "products": [
+          "circuit",
+          "q2d",
+          "q3d"
+        ],
+        "min_version": null,
+        "max_version": null,
+        "requires_live_session": false,
+        "min_object_count": null,
+        "max_object_count": null
+      },
+      "warning": "Linux MainWin COM engine runtime trap for Q3D, Q2D, and Circuit (Nexxim): interactive COM/GUI solves on Linux can hang or fail inside MainWin; execute on a Windows host or invoke headless batch CLI `ansysedt -ng -batchsolve`.",
+      "recommended_kinds": [
+        "cli",
+        "script"
+      ],
+      "source": "references/aedt_solvers_circuit_and_mcp.md"
+    },
+    {
+      "rule_id": "windows_only_win32_printwindow_capture",
+      "vendor": "ansys",
+      "conditions": {
+        "os": [
+          "linux",
+          "macos"
+        ],
+        "products": [
+          "circuit",
+          "common",
+          "hfss",
+          "hfss3dlayout"
+        ],
+        "min_version": null,
+        "max_version": null,
+        "requires_live_session": false,
+        "min_object_count": null,
+        "max_object_count": null
+      },
+      "warning": "Win32 PrintWindow GUI window capture requires a Windows desktop session; on Linux or headless hosts use `export_image`, `PostProcessor3D.export_model_picture`, or `oModule.ExportImageToFile`.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "pyaedt",
+        "com"
+      ],
+      "source": "scripts/06_capture/aedt_attach_schematic_printwindow.py"
+    }
+  ],
+  "tasks": [
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_environment_and_api_lookup",
+      "category": "01. Session, Launch & Live MCP",
+      "title": "Diagnose AEDT installation/Python environment and search Ansys API signatures",
+      "keywords": [
+        "environment",
+        "describe_environment",
+        "install",
+        "version detect",
+        "missing package",
+        "license check",
+        "search api",
+        "search_ansys_api",
+        "recommend_control_path",
+        "catalog signature",
+        "method lookup",
+        "query_ansys_api"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "describe_environment",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "search_ansys_api",
+            "recommend_control_path"
+          ],
+          "traps": [
+            "Never hardcode single AEDT version numbers or personal virtual environment paths; rely on auto-detected installations."
+          ],
+          "api_queries": [
+            "Desktop",
+            "list_aedt_sessions"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "search_ansys_api",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "recommend_control_path"
+          ],
+          "traps": [
+            "Always verify exact method names and keyword arguments in the catalog before generating PyAEDT or PyEDB code."
+          ],
+          "api_queries": [
+            "Desktop",
+            "Hfss",
+            "Edb"
+          ],
+          "source": "scripts/query_ansys_api.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "recommend_control_path",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "inspect_edb when routing .aedb tasks"
+          ],
+          "after": [
+            "search_ansys_api"
+          ],
+          "traps": [
+            "Pass board_objects from inspect_edb so boards above 5,000 primitives route to dotnet_edb."
+          ],
+          "api_queries": [
+            "Desktop",
+            "Database.Open"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/query_ansys_api.py",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [],
+          "traps": [
+            "Filter with --layer and --solver to prevent cross-solver signature mix-ups."
+          ],
+          "api_queries": [
+            "Desktop",
+            "Hfss3dLayout"
+          ],
+          "source": "scripts/query_ansys_api.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_project_open_and_create_design",
+      "category": "01. Session, Launch & Live MCP",
+      "title": "Open an .aedt project, inspect project info, or create a new solver design",
+      "keywords": [
+        "open_project",
+        "create_design",
+        "get_project_info",
+        "new design",
+        "open aedt",
+        "project info",
+        "solution_type",
+        "insert design",
+        "oDesktop.OpenProject"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "create_design",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "launch_aedt or check_aedt_connection"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Match app_type to the physical solver (Hfss, Hfss3dLayout, Q3d, Q2d, Maxwell3d, Maxwell2d, Icepak, Circuit, Mechanical, TwinBuilder, Emit)."
+          ],
+          "api_queries": [
+            "Hfss",
+            "Hfss3dLayout",
+            "Q3d",
+            "Circuit"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "open_project",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_aedt_sessions or launch_aedt"
+          ],
+          "after": [
+            "get_project_info",
+            "release_connection"
+          ],
+          "traps": [
+            "Remove stale .aedt.lock files only after confirming no live ansysedt process owns the project."
+          ],
+          "api_queries": [
+            "oDesktop.OpenProject",
+            "get_project_info"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "get_project_info",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "check_aedt_connection"
+          ],
+          "after": [
+            "release_connection"
+          ],
+          "traps": [
+            "Verify active project and design names before mutating setups or geometry."
+          ],
+          "api_queries": [
+            "get_project_info",
+            "Design"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "com",
+          "ref": "oDesktop.OpenProject",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Bind oDesktop in IronPython or PyAEDT"
+          ],
+          "after": [
+            "oProject.Save"
+          ],
+          "traps": [
+            "Use forward slashes or raw strings for Windows file paths passed into COM OpenProject."
+          ],
+          "api_queries": [
+            "oDesktop.OpenProject",
+            "oProject.Save"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_session_discover_launch_attach",
+      "category": "01. Session, Launch & Live MCP",
+      "title": "Discover running AEDT sessions, launch AEDT, or attach by explicit PID or gRPC port",
+      "keywords": [
+        "session",
+        "discover",
+        "list_aedt_sessions",
+        "launch_aedt",
+        "start aedt",
+        "attach",
+        "connect",
+        "pid",
+        "grpc port",
+        "check_aedt_connection",
+        "non_graphical",
+        "desktop"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "list_aedt_sessions",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "check_aedt_connection",
+            "release_connection"
+          ],
+          "traps": [
+            "Never attach implicitly to an arbitrary session; always specify explicit pid, port, or host and port."
+          ],
+          "api_queries": [
+            "list_aedt_sessions",
+            "check_aedt_connection"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "launch_aedt",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_aedt_sessions"
+          ],
+          "after": [
+            "check_aedt_connection",
+            "release_connection"
+          ],
+          "traps": [
+            "Set non_graphical=True on headless hosts without an X11 or Windows display."
+          ],
+          "api_queries": [
+            "launch_aedt",
+            "Desktop"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "check_aedt_connection",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_aedt_sessions or launch_aedt"
+          ],
+          "after": [
+            "get_project_info",
+            "release_connection"
+          ],
+          "traps": [
+            "Always detach with release_connection when finished so the user's AEDT desktop stays open."
+          ],
+          "api_queries": [
+            "check_aedt_connection",
+            "get_project_info"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Desktop",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "Desktop.release_desktop"
+          ],
+          "traps": [
+            "Pass close_on_exit=False when attaching to an existing GUI session and call release_desktop(False, False)."
+          ],
+          "api_queries": [
+            "Desktop",
+            "Desktop.release_desktop"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/06_capture/aedt_attach_schematic_printwindow.py",
+          "conditions": {
+            "os": [
+              "windows"
+            ],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Identify target AEDT PID"
+          ],
+          "after": [
+            "release_desktop(close_projects=False, close_on_exit=False)"
+          ],
+          "traps": [
+            "Attaching by aedt_process_id plus Win32 PrintWindow applies only to local Windows GUI sessions."
+          ],
+          "api_queries": [
+            "Desktop",
+            "oEditor.ZoomToFit"
+          ],
+          "source": "scripts/06_capture/aedt_attach_schematic_printwindow.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_session_release_and_detach",
+      "category": "01. Session, Launch & Live MCP",
+      "title": "Safely detach and release PyAEDT or MCP broker connection without closing AEDT",
+      "keywords": [
+        "release_connection",
+        "detach",
+        "disconnect",
+        "release_desktop",
+        "keep gui open",
+        "do not close aedt",
+        "atexit",
+        "broker disconnect"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "release_connection",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "save_project"
+          ],
+          "after": [],
+          "traps": [
+            "Never call close_desktop on a user session; always use release_connection so projects and GUI remain open."
+          ],
+          "api_queries": [
+            "release_connection",
+            "save_project"
+          ],
+          "source": "references/aedt_solvers_circuit_and_mcp.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Desktop.release_desktop",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Design.save_project"
+          ],
+          "after": [
+            "atexit._clear() when retaining GUI after script exit"
+          ],
+          "traps": [
+            "Call release_desktop(close_projects=False, close_on_exit=False); default arguments close AEDT!"
+          ],
+          "api_queries": [
+            "Desktop.release_desktop",
+            "Design.save_project"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "pyaedt_long_tail_controlled_execution",
+      "category": "01. Session, Launch & Live MCP",
+      "title": "Execute long-tail or custom PyAEDT API calls via guarded execute_pyaedt dry-run workflow",
+      "keywords": [
+        "long-tail",
+        "long tail",
+        "custom pyaedt",
+        "arbitrary pyaedt",
+        "execute_pyaedt",
+        "dry_run",
+        "dry run",
+        "unsupported api",
+        "field calculator",
+        "optimetrics",
+        "parametric sweep",
+        "design variable",
+        "variablemanager",
+        "custom snippet"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Call search_ansys_api to verify exact PyAEDT signatures",
+            "Invoke execute_pyaedt with dry_run=True first to run AST safety and catalog checks before setting dry_run=False on a live AEDT session"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "AST guard blocks close_desktop, release_desktop(close_projects=True), release_desktop(close_on_exit=True), subprocess, os.system, eval/exec, shutil.rmtree, and socket.",
+            "Setting dry_run=False requires an active AEDT session targeted by explicit pid or port."
+          ],
+          "api_queries": [
+            "VariableManager",
+            "Modeler3D",
+            "PostProcessor3D"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Design",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify method signature via scripts/query_ansys_api.py"
+          ],
+          "after": [
+            "Design.save_project",
+            "Desktop.release_desktop"
+          ],
+          "traps": [
+            "Never guess PyAEDT keyword arguments; check query_ansys_api.py first."
+          ],
+          "api_queries": [
+            "Design",
+            "VariableManager",
+            "Desktop"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/query_ansys_api.py",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "Run execute_pyaedt(dry_run=True) with verified API"
+          ],
+          "traps": [
+            "Confirm whether the method belongs to Modeler3D, Mesh, PostProcessor3D, or native oModule COM."
+          ],
+          "api_queries": [
+            "Modeler3D",
+            "Mesh",
+            "PostProcessor3D"
+          ],
+          "source": "scripts/query_ansys_api.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3d_geometry_primitives_and_booleans",
+      "category": "02. 3D Geometry & Booleans",
+      "title": "Build 3D solid/sheet primitives, sweeps, air regions, and boolean unite/subtract operations",
+      "keywords": [
+        "3d geometry",
+        "create_box",
+        "create_cylinder",
+        "create_rectangle",
+        "polyline",
+        "boolean",
+        "unite",
+        "subtract",
+        "sweep_along_path",
+        "sweep_along_vector",
+        "thicken_sheet",
+        "create_air_region",
+        "waveguide",
+        "modeler3d"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Modeler3D.create_box",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss",
+              "icepak",
+              "maxwell",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Set Modeler3D.model_units before creating solids"
+          ],
+          "after": [
+            "Assign materials and verify non-zero solid volume",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Pass keep_originals=True to Modeler3D.subtract when a tool solid is reused across multiple cuts.",
+            "Pass is_percentage=False to create_air_region when padding values are physical lengths rather than percentages."
+          ],
+          "api_queries": [
+            "Modeler3D.create_box",
+            "Modeler3D.create_cylinder",
+            "Modeler3D.unite",
+            "Modeler3D.subtract",
+            "Object3d.sweep_along_path",
+            "GeometryModeler.create_air_region"
+          ],
+          "source": "scripts/02_geometry/hfss_geometry_primitives.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/hfss_geometry_primitives.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Configure output project path and model units"
+          ],
+          "after": [
+            "Inspect generated solids and airbox padding"
+          ],
+          "traps": [
+            "Check sheet vs solid creation before boolean unite or subtract."
+          ],
+          "api_queries": [
+            "Modeler3D.create_box",
+            "Modeler3D.subtract",
+            "GeometryModeler.create_air_region"
+          ],
+          "source": "scripts/02_geometry/hfss_geometry_primitives.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "create_design",
+            "Validate snippet with execute_pyaedt(dry_run=True)"
+          ],
+          "after": [
+            "export_image",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Verify boolean return status in execute_pyaedt output before assigning faces or ports."
+          ],
+          "api_queries": [
+            "Modeler3D.create_box",
+            "Modeler3D.unite"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "q3d_q2d_parametric_conductor_geometry",
+      "category": "02. 3D Geometry & Booleans",
+      "title": "Construct parametric Q3D trace/via-barrel 3D solids and Q2D microstrip/stripline cross-sections",
+      "keywords": [
+        "via barrel",
+        "annular barrel",
+        "conductor bar",
+        "straight trace",
+        "microstrip cross-section",
+        "stripline cross-section",
+        "edge-coupled stripline",
+        "2d cross section",
+        "true surface cylinder"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/q3d_via_barrel.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Prepare cross-tool geometry spec JSON"
+          ],
+          "after": [
+            "Verify as_drawn.json readback dimensions"
+          ],
+          "traps": [
+            "Use true-surface or fine segmentation for annular via barrels so faceted chords do not distort DC resistance."
+          ],
+          "api_queries": [
+            "Modeler3D.create_cylinder",
+            "Modeler3D.subtract"
+          ],
+          "source": "scripts/02_geometry/q3d_via_barrel.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/q3d_straight_trace.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Define design variables for width, thickness, length"
+          ],
+          "after": [
+            "Verify as_drawn.json readback"
+          ],
+          "traps": [
+            "Enable SolveInside on conductors when accurate bulk DC or AC current distribution is required."
+          ],
+          "api_queries": [
+            "Modeler3D.create_box",
+            "VariableManager"
+          ],
+          "source": "scripts/02_geometry/q3d_straight_trace.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/q2d_microstrip.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Specify dielectric height, trace width, thickness"
+          ],
+          "after": [
+            "Assign signal and reference ground conductors"
+          ],
+          "traps": [
+            "Build Q2D cross-sections in the XY plane with z=0 sheets."
+          ],
+          "api_queries": [
+            "Q2d.assign_single_conductor",
+            "Modeler2D.create_rectangle"
+          ],
+          "source": "scripts/02_geometry/q2d_microstrip.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/q2d_stripline_diff.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Specify differential trace width, spacing, planes"
+          ],
+          "after": [
+            "Insert DiffPair reduced matrix"
+          ],
+          "traps": [
+            "Pass keep_originals=True when subtracting signal cutouts from surrounding dielectric sheets."
+          ],
+          "api_queries": [
+            "Q2d.insert_reduced_matrix",
+            "Modeler2D.create_rectangle"
+          ],
+          "source": "scripts/02_geometry/q2d_stripline_diff.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_cad_board_translation_cli",
+      "category": "02. 3D Layout & EDB Import",
+      "title": "Translate Cadence .brd/.mcm, ODB++ .tgz, IPC-2581, or GDSII layouts to/from .aedb via CLI",
+      "keywords": [
+        "anstranslator",
+        "edbtogds",
+        "translate brd",
+        "convert brd to aedb",
+        "mcm to aedb",
+        "odb++",
+        "tgz to aedb",
+        "ipc2581",
+        "gdsii",
+        "cad translation"
+      ],
+      "paths": [
+        {
+          "kind": "cli",
+          "ref": "anstranslator",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify source .brd/.mcm/.tgz/GDSII and tech/map files"
+          ],
+          "after": [
+            "inspect_edb on translated .aedb output"
+          ],
+          "traps": [
+            "Translating Allegro .brd files via anstranslator requires Cadence extracta on PATH unless translating ODB++ (.tgz) or IPC-2581 XML."
+          ],
+          "api_queries": [
+            "anstranslator",
+            "EDBToGDS"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "inspect_edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Run anstranslator to produce <output>.aedb"
+          ],
+          "after": [
+            "import_edb or Edb.cutout"
+          ],
+          "traps": [
+            "Inspect layer stackup and primitive count right after CAD translation before launching 3D solvers."
+          ],
+          "api_queries": [
+            "Edb",
+            "Stackup"
+          ],
+          "source": "references/pyedb_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3dlayout_import_edb_and_extents",
+      "category": "02. 3D Layout & EDB Import",
+      "title": "Import .aedb database into HFSS 3D Layout and configure airbox extents",
+      "keywords": [
+        "import_edb",
+        "import edb",
+        "importedb",
+        "3d layout import",
+        "hfss3dlayout import",
+        "edb.def",
+        "edit_hfss_extents",
+        "layout extents",
+        "open aedb in 3d layout"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "import_edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "inspect_edb to verify layer and primitive counts",
+            "check_aedt_connection or launch_aedt"
+          ],
+          "after": [
+            "list_setups",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Crop full boards with PyEDB cutout or use .NET EDB before importing 100k+ primitives into GUI 3D Layout."
+          ],
+          "api_queries": [
+            "Hfss3dLayout",
+            "oDesktop.ImportEDB",
+            "Hfss3dLayout.edit_hfss_extents"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify <board>.aedb/edb.def exists on disk"
+          ],
+          "after": [
+            "Verify port reference impedance and HFSS extents"
+          ],
+          "traps": [
+            "Import via oimport_export.ImportEDB('<aedb>/edb.def') and rebind Hfss3dLayout with port=desk.port so PyAEDT attaches to the newly imported project."
+          ],
+          "api_queries": [
+            "Hfss3dLayout",
+            "Hfss3dLayout.edit_hfss_extents",
+            "oDesktop.ImportEDB"
+          ],
+          "source": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss3dLayout",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Close any headless Edb handle locking the .aedb"
+          ],
+          "after": [
+            "Hfss3dLayout.edit_hfss_extents",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Always close the PyEDB Edb instance (`edb.close_edb()`) before importing the same .aedb into Hfss3dLayout."
+          ],
+          "api_queries": [
+            "Hfss3dLayout",
+            "Hfss3dLayout.edit_hfss_extents"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        },
+        {
+          "kind": "com",
+          "ref": "oDesktop.ImportEDB",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Ensure edb.def is unlocked"
+          ],
+          "after": [
+            "oProject.Save"
+          ],
+          "traps": [
+            "Pass the path to edb.def inside the .aedb folder when invoking native ImportEDB."
+          ],
+          "api_queries": [
+            "oDesktop.ImportEDB"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_dotnet_full_board_bulk_build",
+      "category": "02. Full-Board Bulk PCB Build (.NET EDB)",
+      "title": "Reconstruct or populate full-board .aedb layouts with 5k to 100k+ traces, polygons, voids, and vias using .NET EDB",
+      "keywords": [
+        "full-board",
+        "full board",
+        "bulk pcb",
+        "bulk build",
+        "100k",
+        "100k+",
+        "large board",
+        "hundred thousand",
+        "primitives",
+        "dotnet_edb",
+        ".net edb",
+        "ansys.ansoft.edb",
+        "database.open",
+        "path.create",
+        "polygon.create",
+        "primitive.addvoid",
+        "padstackinstance.create",
+        "rebuild board"
+      ],
+      "paths": [
+        {
+          "kind": "dotnet_edb",
+          "ref": "Database.Open",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": 5000,
+            "max_object_count": null
+          },
+          "before": [
+            "Open headless with Edb(edbpath, grpc=False) and access core = edb._edb (Ansys.Ansoft.Edb)",
+            "Pre-index Value(x) coordinates and net/layer lookup dicts outside inner loops"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()",
+            "inspect_edb to verify total primitive and net counts"
+          ],
+          "traps": [
+            "Never use PyEDB gRPC high-level create_trace or create_polygon loops above 5,000 objects; gRPC round-trips stall on 100k+ primitive boards.",
+            "Attach antipad/plane cutouts directly via Primitive.AddVoid before saving the database."
+          ],
+          "api_queries": [
+            "Database.Open",
+            "Path.Create",
+            "Polygon.Create",
+            "Primitive.AddVoid",
+            "PadstackInstance.Create"
+          ],
+          "source": "references/pyedb_and_dotnet_edb_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/pyedb_stackup_ports_extents.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Generate stackup layers and dielectric materials"
+          ],
+          "after": [
+            "Configure HFSS extents or SIwave setups on saved .aedb"
+          ],
+          "traps": [
+            "Use PyEDB wrapper helpers only for O(10) stackup/setup calls after bulk .NET primitive creation finishes."
+          ],
+          "api_queries": [
+            "Stackup.add_layer",
+            "HfssExtentInfo"
+          ],
+          "source": "scripts/02_geometry/pyedb_stackup_ports_extents.py"
+        },
+        {
+          "kind": "pyedb",
+          "ref": "Edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 5000
+          },
+          "before": [
+            "Crop ROI first or restrict to <5,000 primitives"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "High-level PyEDB gRPC is suitable only for small test structures or post-cutout ROIs (<5,000 objects)."
+          ],
+          "api_queries": [
+            "Edb",
+            "Edb.cutout"
+          ],
+          "source": "references/pyedb_and_dotnet_edb_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_headless_inspect_database",
+      "category": "02. Stackup, Cutout & Config (PyEDB gRPC)",
+      "title": "Inspect .aedb stackup layers, nets, components, ports, and primitive counts headlessly without launching AEDT",
+      "keywords": [
+        "inspect_edb",
+        "inspect aedb",
+        "inspect edb",
+        "headless aedb",
+        "headless edb",
+        "count primitives",
+        "count layers",
+        "net list",
+        "component count",
+        "padstack count",
+        "without launching aedt",
+        "no gui edb",
+        "read aedb summary"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "inspect_edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "Pass total primitive count as board_objects to recommend_control_path"
+          ],
+          "traps": [
+            "Never launch ansysedt GUI merely to inspect an .aedb directory; inspect_edb runs headlessly without consuming an AEDT Desktop session."
+          ],
+          "api_queries": [
+            "Edb",
+            "Stackup",
+            "Nets",
+            "Padstacks"
+          ],
+          "source": "references/pyedb_core_api.md"
+        },
+        {
+          "kind": "pyedb",
+          "ref": "Edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 50000
+          },
+          "before": [],
+          "after": [
+            "Always call edb.close_edb() after read-only inspection"
+          ],
+          "traps": [
+            "Leaving an Edb session open keeps lock/process state active; close_edb() without saving for read-only checks."
+          ],
+          "api_queries": [
+            "Edb",
+            "Stackup",
+            "LayoutValidation"
+          ],
+          "source": "references/pyedb_core_api.md"
+        },
+        {
+          "kind": "dotnet_edb",
+          "ref": "Database.Open",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Open with read-only flag True (`Database.Open(path, True)`)"
+          ],
+          "after": [
+            "Database.Close"
+          ],
+          "traps": [
+            "Pass second argument isReadOnly=True to Database.Open when scanning large multi-hundred-thousand-primitive boards."
+          ],
+          "api_queries": [
+            "Database.Open",
+            "Database.Close"
+          ],
+          "source": "references/pyedb_and_dotnet_edb_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_pyedb_components_padstacks_and_config",
+      "category": "02. Stackup, Cutout & Config (PyEDB gRPC)",
+      "title": "Apply declarative PyEDB Configuration JSON/TOML, RLC components, padstacks, and pin groups",
+      "keywords": [
+        "configuration.load",
+        "declarative config",
+        "edb configuration",
+        "padstack",
+        "pin group",
+        "rlc component",
+        "decoupling capacitor",
+        "solder ball",
+        "layoutvalidation"
+      ],
+      "paths": [
+        {
+          "kind": "pyedb",
+          "ref": "Configuration.load",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 5000
+          },
+          "before": [
+            "Validate JSON/TOML configuration keys against schema"
+          ],
+          "after": [
+            "LayoutValidation",
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Verify component pin-to-net connectivity before creating pin-group ports or DCIR sources."
+          ],
+          "api_queries": [
+            "Configuration.load",
+            "Padstacks",
+            "Components",
+            "LayoutValidation"
+          ],
+          "source": "references/pyedb_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 5000
+          },
+          "before": [
+            "Specify stackup, padstack pins, and VRM/sink nets"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Ensure pin groups belong to a single net before binding voltage or current sources."
+          ],
+          "api_queries": [
+            "Padstacks",
+            "Components",
+            "Siwave.add_siwave_dc_analysis"
+          ],
+          "source": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py"
+        },
+        {
+          "kind": "dotnet_edb",
+          "ref": "PadstackInstance.Create",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": 5000,
+            "max_object_count": null
+          },
+          "before": [
+            "Open Edb(..., grpc=False) and access edb._edb"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Batch-create tens of thousands of padstack instances through PadstackInstance.Create instead of PyEDB gRPC."
+          ],
+          "api_queries": [
+            "PadstackInstance.Create",
+            "Database.Open"
+          ],
+          "source": "references/pyedb_and_dotnet_edb_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_pyedb_stackup_cutout_and_materials",
+      "category": "02. Stackup, Cutout & Config (PyEDB gRPC)",
+      "title": "Edit .aedb layer stackup, dielectric models, and signal/reference ROI cutouts headlessly with PyEDB",
+      "keywords": [
+        "pyedb",
+        "stackup",
+        "add_layer",
+        "cutout",
+        "roi crop",
+        "crop board",
+        "djordjevic",
+        "djordjevic-sarkar",
+        "set_djordjevic_sarkar_model",
+        "dielectric loss",
+        "edb stackup"
+      ],
+      "paths": [
+        {
+          "kind": "pyedb",
+          "ref": "Edb.cutout",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 5000
+          },
+          "before": [
+            "inspect_edb to confirm net names and primitive count"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Always include continuous return-path reference nets (such as GND) in reference_list when calling Edb.cutout.",
+            "High-level PyEDB gRPC per-object loops stall above ~5,000 primitives; switch to dotnet_edb for bulk geometry generation."
+          ],
+          "api_queries": [
+            "Edb",
+            "Stackup.add_layer",
+            "Edb.cutout",
+            "Cell.cutout",
+            "Material.set_djordjevic_sarkar_model"
+          ],
+          "source": "references/pyedb_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/pyedb_stackup_ports_extents.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": 5000
+          },
+          "before": [
+            "Define layer thicknesses, er, and tanD"
+          ],
+          "after": [
+            "Close Edb before importing .aedb into Hfss3dLayout"
+          ],
+          "traps": [
+            "Discretize curved arcs explicitly when constructing EDB polygons for deterministic meshing."
+          ],
+          "api_queries": [
+            "Stackup.add_layer",
+            "SourceExcitation.create_edge_port_vertical"
+          ],
+          "source": "scripts/02_geometry/pyedb_stackup_ports_extents.py"
+        },
+        {
+          "kind": "dotnet_edb",
+          "ref": "Database.Open",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": 5000,
+            "max_object_count": null
+          },
+          "before": [
+            "Initialize Edb(..., grpc=False) or bind Ansys.Ansoft.Edb directly"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Use low-level Ansys.Ansoft.Edb APIs whenever editing or generating >5,000 primitives."
+          ],
+          "api_queries": [
+            "Database.Open",
+            "Path.Create",
+            "Polygon.Create"
+          ],
+          "source": "references/pyedb_and_dotnet_edb_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "inspect_edb",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [],
+          "after": [
+            "Verify post-cutout net and primitive counts"
+          ],
+          "traps": [
+            "Confirm reference planes were preserved after cutout."
+          ],
+          "api_queries": [
+            "Edb",
+            "Stackup"
+          ],
+          "source": "references/pyedb_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3d_adaptive_setup_and_frequency_sweep",
+      "category": "03. Adaptive Setups & Sweeps",
+      "title": "Create HFSS 3D adaptive solution setups and interpolating or discrete frequency sweeps",
+      "keywords": [
+        "create_setup",
+        "add_sweep",
+        "adaptive setup",
+        "frequency sweep",
+        "interpolating sweep",
+        "discrete sweep",
+        "max_delta_s",
+        "maximumpasses",
+        "setuphfss",
+        "create_frequency_sweep",
+        "insertsetup"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "create_setup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "hfss",
+              "icepak",
+              "maxwell",
+              "q2d",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Assign ports and boundaries first",
+            "list_setups"
+          ],
+          "after": [
+            "add_sweep",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Set solution frequency near the upper band of interest so adaptive tetrahedral mesh resolves shortest wavelengths."
+          ],
+          "api_queries": [
+            "Hfss.create_setup",
+            "SetupHFSS.create_frequency_sweep"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "add_sweep",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "hfss",
+              "hfss3dlayout",
+              "q2d",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "create_setup or list_setups"
+          ],
+          "after": [
+            "start_analysis",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Include DC (0 Hz) or low-frequency anchor points when Touchstone exports will feed time-domain transient simulations."
+          ],
+          "api_queries": [
+            "SetupHFSS.create_frequency_sweep",
+            "Hfss.create_linear_count_sweep"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss_ports_boundaries_setup.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify ports and radiation/PEC boundaries"
+          ],
+          "after": [
+            "Run batch solve or start_analysis"
+          ],
+          "traps": [
+            "Require MinimumConvergedPasses >= 2 to prevent false single-pass Delta-S convergence."
+          ],
+          "api_queries": [
+            "Hfss.create_setup",
+            "SetupHFSS.create_frequency_sweep"
+          ],
+          "source": "scripts/03_setup/hfss_ports_boundaries_setup.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss.create_setup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Assign ports and boundaries"
+          ],
+          "after": [
+            "SetupHFSS.create_frequency_sweep",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Enable save_fields=True only on discrete frequencies where 3D field plots are needed to avoid huge disk usage."
+          ],
+          "api_queries": [
+            "Hfss.create_setup",
+            "SetupHFSS.create_frequency_sweep"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "com",
+          "ref": "oModule.InsertSetup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Get AnalysisSetup oModule from oDesign"
+          ],
+          "after": [
+            "oProject.Save"
+          ],
+          "traps": [
+            "Match setup type string ('HfssDriven', 'HfssEigen') to the design's active solution type."
+          ],
+          "api_queries": [
+            "oModule.InsertSetup"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3dlayout_setup_and_frequency_sweep",
+      "category": "03. Adaptive Setups & Sweeps",
+      "title": "Configure HFSS 3D Layout or embedded SIwave-in-3D-Layout adaptive setups and sweeps",
+      "keywords": [
+        "hfss3dlayout setup",
+        "3d layout setup",
+        "3d layout sweep",
+        "setup3dlayout",
+        "list_setups",
+        "siwaveac3dlayout",
+        "siwavedc3dlayout",
+        "adaptivesettings",
+        "hfss3dlayout.create_linear_count_sweep"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Import .aedb and verify layout ports and extents"
+          ],
+          "after": [
+            "Batch solve with ansysedt -ng -batchsolve"
+          ],
+          "traps": [
+            "HFSS 3D Layout setup properties nest frequency and pass limits inside `AdaptiveSettings` (`SingleFrequencyDataList`), unlike 3D `Hfss`."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_setup",
+            "Setup3DLayout.add_sweep",
+            "Hfss3dLayout.create_linear_count_sweep"
+          ],
+          "source": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "create_setup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_setups"
+          ],
+          "after": [
+            "add_sweep",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Confirm layout ports and HFSS airbox extents before creating or solving a 3D Layout setup."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_setup",
+            "Setup3DLayout.add_sweep"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "list_setups",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "hfss",
+              "hfss3dlayout",
+              "q2d",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "check_aedt_connection"
+          ],
+          "after": [
+            "create_setup or add_sweep",
+            "release_connection"
+          ],
+          "traps": [
+            "Inspect existing setups, sweeps, and ports with list_setups to avoid duplicate setup names."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_setup",
+            "Hfss.create_setup"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss3dLayout.create_setup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Hfss3dLayout.edit_hfss_extents"
+          ],
+          "after": [
+            "Setup3DLayout.add_sweep",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Check sweep interpolation tolerance (`interp_tol`) for high-port-count package/PCB channels."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_setup",
+            "Setup3DLayout.add_sweep"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3d_boundaries_roughness_and_mesh",
+      "category": "03. Boundaries, Roughness & Mesh",
+      "title": "Configure HFSS 3D radiation/PEC/finite-conductivity boundaries, explicit metal conductivity, and length/skin-depth mesh",
+      "keywords": [
+        "radiation boundary",
+        "assign_radiation_boundary_to_faces",
+        "assign_perfecte_to_sheets",
+        "assign_finite_conductivity",
+        "surface roughness",
+        "huray",
+        "groisse",
+        "skin depth mesh",
+        "assign_skin_depth",
+        "assign_length_mesh",
+        "explicit conductivity",
+        "pec boundary",
+        "fe-bi",
+        "pml"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss.assign_radiation_boundary_to_faces",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create air region and assign bulk materials"
+          ],
+          "after": [
+            "Create adaptive setup and verify mesh operations"
+          ],
+          "traps": [
+            "Disable SolveInside on good conductors at GHz frequencies unless explicitly modeling interior skin fields with dense skin-depth mesh."
+          ],
+          "api_queries": [
+            "Hfss.assign_radiation_boundary_to_faces",
+            "Hfss.assign_perfecte_to_sheets",
+            "Hfss.assign_finite_conductivity",
+            "Mesh.assign_length_mesh",
+            "Mesh.assign_skin_depth"
+          ],
+          "source": "scripts/03_setup/hfss_ports_boundaries_setup.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss_ports_boundaries_setup.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify face/object names in Modeler3D"
+          ],
+          "after": [
+            "Run adaptive mesh pass check"
+          ],
+          "traps": [
+            "Ensure radiation or PML boundaries sit at least quarter-wavelength from radiating structures."
+          ],
+          "api_queries": [
+            "Hfss.assign_radiation_boundary_to_faces",
+            "Hfss.assign_finite_conductivity",
+            "Mesh.assign_skin_depth"
+          ],
+          "source": "scripts/03_setup/hfss_ports_boundaries_setup.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/aedt_explicit_metal.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss",
+              "maxwell",
+              "q2d",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Specify exact bulk conductivity sigma in S/m"
+          ],
+          "after": [
+            "Assign custom material to conductor solids"
+          ],
+          "traps": [
+            "Set relative permeability mur=1.0 explicitly when comparing cross-solver copper/gold resistance."
+          ],
+          "api_queries": [
+            "Materials.add_material"
+          ],
+          "source": "scripts/03_setup/aedt_explicit_metal.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Validate boundary/mesh calls with dry_run=True"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Query face IDs dynamically in the snippet rather than hardcoding integer IDs."
+          ],
+          "api_queries": [
+            "Hfss.assign_finite_conductivity",
+            "Mesh.assign_length_mesh"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "q2d_edge_roughness_and_2d_mesh",
+      "category": "03. Boundaries, Roughness & Mesh",
+      "title": "Apply Q2D Huray/Groisse edge surface roughness, Djordjevic-Sarkar causal dielectric dispersion, and 2D edge length meshing",
+      "keywords": [
+        "q2d roughness",
+        "assign_huray_finitecond_to_edges",
+        "2d edge mesh",
+        "solveonboundary",
+        "coupled microstrip roughness",
+        "huray finitecond edges",
+        "assignlengthop"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/q2d_coupled_roughness_ds_param.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create 2D signal and ground cross-section sheets"
+          ],
+          "after": [
+            "Solve sweep and export RLCG or Touchstone"
+          ],
+          "traps": [
+            "In Q2D, surface roughness is assigned to 2D conductor perimeter edges (`assign_huray_finitecond_to_edges`), not 3D faces."
+          ],
+          "api_queries": [
+            "Q2d.assign_huray_finitecond_to_edges",
+            "Material.set_djordjevic_sarkar_model"
+          ],
+          "source": "scripts/03_setup/q2d_coupled_roughness_ds_param.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Q2d.assign_huray_finitecond_to_edges",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Assign conductor net/signal objects in Q2d"
+          ],
+          "after": [
+            "Q2d.create_setup"
+          ],
+          "traps": [
+            "Verify Huray nodule radius and Hall-Huray surface ratio units (for example, um)."
+          ],
+          "api_queries": [
+            "Q2d.assign_huray_finitecond_to_edges",
+            "Q2d.assign_single_conductor"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Run execute_pyaedt with dry_run=True first"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Use omeshmodule.AssignLengthOp on 2D object edges when refining conductor corners."
+          ],
+          "api_queries": [
+            "Q2d.assign_huray_finitecond_to_edges"
+          ],
+          "source": "scripts/03_setup/q2d_coupled_roughness_ds_param.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "edb_headless_ports_and_sources",
+      "category": "03. Ports & Excitations (Per Solver)",
+      "title": "Create headless EDB vertical gap ports, circuit ports, pin-group ports, and VRM/sink sources",
+      "keywords": [
+        "edb port",
+        "pyedb port",
+        "create_edge_port_vertical",
+        "sourceexcitation",
+        "pin group port",
+        "coax port edb",
+        "voltage source edb",
+        "current source edb",
+        "dcir source"
+      ],
+      "paths": [
+        {
+          "kind": "pyedb",
+          "ref": "SourceExcitation.create_edge_port_vertical",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Confirm signal primitive and reference ground layer"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Ensure reference net polygon overlaps the port location vertically so return current is well-defined."
+          ],
+          "api_queries": [
+            "SourceExcitation.create_edge_port_vertical",
+            "SourceExcitation.create_port"
+          ],
+          "source": "references/pyedb_ports_components_and_setups_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/pyedb_stackup_ports_extents.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Define trace primitives on signal layer"
+          ],
+          "after": [
+            "Save .aedb and import into 3D Layout or SIwave"
+          ],
+          "traps": [
+            "Close Edb cleanly before launching any downstream solver on the saved .aedb."
+          ],
+          "api_queries": [
+            "SourceExcitation.create_edge_port_vertical",
+            "Edb"
+          ],
+          "source": "scripts/02_geometry/pyedb_stackup_ports_extents.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create VRM and sink pin groups on power/ground nets"
+          ],
+          "after": [
+            "Run SIwave DCIR or SYZ batch solve"
+          ],
+          "traps": [
+            "Verify positive and negative terminal pin groups are not shorted on the same net."
+          ],
+          "api_queries": [
+            "SourceExcitation.create_port",
+            "Siwave.add_siwave_dc_analysis"
+          ],
+          "source": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3d_wave_and_lumped_ports",
+      "category": "03. Ports & Excitations (Per Solver)",
+      "title": "Assign 3D wave ports, lumped ports, and modal/terminal excitations in HFSS 3D Modeler",
+      "keywords": [
+        "hfss wave port",
+        "hfss lumped port",
+        "wave_port",
+        "lumped_port",
+        "assignwaveport",
+        "3d port",
+        "waveguide port",
+        "coax wave port",
+        "integration line",
+        "deembed",
+        "modal port",
+        "terminal port"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss.wave_port",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Ensure wave-port sheet touches outer radiation/PEC boundary or provide a PEC backing cap for internal wave ports"
+          ],
+          "after": [
+            "Verify port impedance and mode count in setup"
+          ],
+          "traps": [
+            "Applies strictly to 3D Modeler `Hfss` designs; never use on `Hfss3dLayout` layered PCB designs."
+          ],
+          "api_queries": [
+            "Hfss.wave_port",
+            "Hfss.lumped_port"
+          ],
+          "source": "scripts/03_setup/hfss_ports_boundaries_setup.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss_ports_boundaries_setup.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create 3D signal, ground, and port sheet objects"
+          ],
+          "after": [
+            "Create adaptive setup and interpolating/discrete sweep"
+          ],
+          "traps": [
+            "Check Modal vs Terminal solution type before passing integration_line or reference conductor arguments."
+          ],
+          "api_queries": [
+            "Hfss.wave_port",
+            "Hfss.lumped_port"
+          ],
+          "source": "scripts/03_setup/hfss_ports_boundaries_setup.py"
+        },
+        {
+          "kind": "com",
+          "ref": "oModule.AssignWavePort",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Obtain BoundarySetup oModule from active 3D Hfss design"
+          ],
+          "after": [
+            "oProject.Save"
+          ],
+          "traps": [
+            "Face IDs change after boolean operations; query face centers geometrically right before AssignWavePort."
+          ],
+          "api_queries": [
+            "oModule.AssignWavePort"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Confirm active design is 3D Hfss",
+            "Run execute_pyaedt with dry_run=True first"
+          ],
+          "after": [
+            "list_setups",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "execute_pyaedt AST guard rejects 3D Hfss port calls when bound to an Hfss3dLayout design."
+          ],
+          "api_queries": [
+            "Hfss.wave_port",
+            "Hfss.lumped_port"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "hfss3dlayout_ports_and_excitations",
+      "category": "03. Ports & Excitations (Per Solver)",
+      "title": "Create edge ports, layout wave ports, coax ports, or net ports in HFSS 3D Layout",
+      "keywords": [
+        "hfss 3d layout port",
+        "hfss3dlayout port",
+        "3d layout port",
+        "3dlayout port",
+        "create_edge_port",
+        "create_coax_port",
+        "create_ports_by_nets",
+        "hfss3dlayout.create_wave_port",
+        "pcb microstrip port",
+        "layout edge port",
+        "solderball coax port"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss3dLayout.create_edge_port",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Identify primitive polygon/line name and edge index in Modeler3DLayout"
+          ],
+          "after": [
+            "Inspect port reference layer and Zo via GetProperties",
+            "Hfss3dLayout.create_setup"
+          ],
+          "traps": [
+            "Never call 3D Modeler Hfss modal or lumped port APIs on an Hfss3dLayout design; use only Hfss3dLayout port methods or headless PyEDB SourceExcitation."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_edge_port",
+            "Hfss3dLayout.create_wave_port",
+            "Hfss3dLayout.create_coax_port",
+            "Hfss3dLayout.create_ports_by_nets"
+          ],
+          "source": "references/pyaedt_hfss3dlayout_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Import .aedb or open existing Hfss3dLayout project"
+          ],
+          "after": [
+            "Add adaptive setup and frequency sweep"
+          ],
+          "traps": [
+            "Verify nearest reference ground layer assignment on every layout edge or coax port."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.create_edge_port",
+            "Hfss3dLayout.edit_hfss_extents"
+          ],
+          "source": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py"
+        },
+        {
+          "kind": "pyedb",
+          "ref": "SourceExcitation.create_edge_port_vertical",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Open .aedb headlessly in PyEDB before 3D Layout import"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()",
+            "import_edb"
+          ],
+          "traps": [
+            "Creating ports directly in EDB before ImportEDB avoids GUI primitive-edge index shifts."
+          ],
+          "api_queries": [
+            "SourceExcitation.create_edge_port_vertical",
+            "SourceExcitation.create_port"
+          ],
+          "source": "references/pyedb_ports_components_and_setups_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "q3d_source_sink_and_net_excitations",
+      "category": "03. Ports & Excitations (Per Solver)",
+      "title": "Assign conductor nets, source terminals, and sink terminals in Q3D Extractor",
+      "keywords": [
+        "q3d source",
+        "q3d sink",
+        "auto_identify_nets",
+        "assign_net",
+        "assign_source_to_objectface",
+        "assign_sink_to_objectface",
+        "q3d terminal",
+        "conductor net q3d"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Q3d.auto_identify_nets",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Assign conductive materials to all signal/ground bars"
+          ],
+          "after": [
+            "Assign exactly one Sink and one or more Sources per RL net"
+          ],
+          "traps": [
+            "Call auto_identify_nets (or explicit assign_net) BEFORE assigning Source and Sink face excitations in Q3D."
+          ],
+          "api_queries": [
+            "Q3d.auto_identify_nets",
+            "Q3d.assign_net",
+            "Q3d.assign_source_to_objectface",
+            "Q3d.assign_sink_to_objectface"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/q3d_dc_rl_setup_solve_export.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Select planar terminal faces at min/max coordinate ends"
+          ],
+          "after": [
+            "Create DC RL setup and export matrix"
+          ],
+          "traps": [
+            "Every RL path requires both a Source and a Sink on the same net; floating nets produce Capacitance only."
+          ],
+          "api_queries": [
+            "Q3d.auto_identify_nets",
+            "Q3d.export_matrix_data"
+          ],
+          "source": "scripts/04_solve/q3d_dc_rl_setup_solve_export.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/02_geometry/q3d_via_barrel.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Build annular barrel and pad solids"
+          ],
+          "after": [
+            "Verify axial top/bottom face terminal selection"
+          ],
+          "traps": [
+            "Pick axial end faces by face-center z coordinate extrema rather than hardcoded integer face IDs."
+          ],
+          "api_queries": [
+            "Q3d.assign_net",
+            "Modeler3D.create_cylinder"
+          ],
+          "source": "scripts/02_geometry/q3d_via_barrel.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_headless_batch_solve_cli",
+      "category": "04. Batch Solve CLI",
+      "title": "Run headless non-graphical AEDT batch solves from the command line (`ansysedt -ng -batchsolve`) or monitor live analysis",
+      "keywords": [
+        "batchsolve",
+        "-batchsolve",
+        "batch solve",
+        "headless solve",
+        "command line solve",
+        "ansysedt cli",
+        "-ng",
+        "machinelist",
+        "start_analysis",
+        "get_analysis_status",
+        "non-graphical solve"
+      ],
+      "paths": [
+        {
+          "kind": "cli",
+          "ref": "ansysedt -ng -batchsolve",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save and close the .aedt project in any GUI/PyAEDT session and confirm no .aedt.lock file remains"
+          ],
+          "after": [
+            "Inspect <LogFile> for 'Normal completion of simulation on server'"
+          ],
+          "traps": [
+            "Place `<project.aedt>` as the final positional argument after `-ng`, `-LogFile`, `-batchsolve`, and `-machinelist`."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "-batchoptions"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/aedt_batchsolve_designs.py",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify project path, design name, and CPU core count"
+          ],
+          "after": [
+            "Export Touchstone, matrix, or convergence reports"
+          ],
+          "traps": [
+            "Never run -batchsolve concurrently on a project already opened in an interactive AEDT Desktop."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "-batchoptions"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "start_analysis",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "save_project",
+            "list_setups"
+          ],
+          "after": [
+            "get_analysis_status",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "On Linux, interactive Q3D, Q2D, and Circuit (Nexxim) solves face MainWin COM runtime hangs; prefer Windows or `ansysedt -ng -batchsolve`."
+          ],
+          "api_queries": [
+            "start_analysis",
+            "get_analysis_status"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "get_analysis_status",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "start_analysis"
+          ],
+          "after": [
+            "export_touchstone or export_report_data",
+            "release_connection"
+          ],
+          "traps": [
+            "Poll get_analysis_status until completion before reading solution data or exporting Touchstone."
+          ],
+          "api_queries": [
+            "get_analysis_status",
+            "start_analysis"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "aedt_ironpython_com_runscript_batch",
+      "category": "04. Batch Solve CLI",
+      "title": "Execute native AEDT IronPython/COM automation scripts headlessly via `-Ng -RunScriptAndExit`",
+      "keywords": [
+        "runscriptandexit",
+        "-runscriptandexit",
+        "ironpython",
+        "native com",
+        "odesktop",
+        "odesign",
+        "omodule",
+        "oeditor",
+        "scriptargs",
+        "headless com script"
+      ],
+      "paths": [
+        {
+          "kind": "com",
+          "ref": "oDesktop.OpenProject",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Author IronPython/COM script using oDesktop/oProject"
+          ],
+          "after": [
+            "oProject.Save"
+          ],
+          "traps": [
+            "AEDT's built-in `-RunScriptAndExit` engine uses IronPython 2.7 unless CPython script execution is explicitly invoked; avoid CPython-3-only syntax inside legacy COM scripts."
+          ],
+          "api_queries": [
+            "oDesktop.OpenProject",
+            "oProject.Save",
+            "oModule.InsertSetup"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "cli",
+          "ref": "ansysedt -Ng -RunScriptAndExit",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Ensure target .aedt project is not locked"
+          ],
+          "after": [
+            "Check AEDT batch log exit status"
+          ],
+          "traps": [
+            "Always pair `-RunScriptAndExit` with `-Ng` so headless runs do not hang on modal GUI dialogs."
+          ],
+          "api_queries": [
+            "-RunScriptAndExit",
+            "-BatchSolve"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "circuit_nexxim_schematic_lna_and_transient_solve",
+      "category": "04. Circuit (Nexxim) Schematics",
+      "title": "Build Circuit (Nexxim) schematics with Touchstone N-ports, RLC components, interface ports, LNA/DEC sweeps, and transient analysis",
+      "keywords": [
+        "circuit",
+        "nexxim",
+        "schematic",
+        "lna",
+        "linear network analysis",
+        "transient",
+        "create_interface_port",
+        "create_touchstone_component",
+        "create_resistor",
+        "create_wire",
+        "create_gnd",
+        "push_excitations",
+        "dec sweep",
+        "sparameter cascade"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/circuit_terminated_lines_lna.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify Touchstone file port count and reference Z0"
+          ],
+          "after": [
+            "Export schematic CSV/Touchstone and .aedtz archive"
+          ],
+          "traps": [
+            "Always place an explicit Nexxim ground (`NexximComponents.create_gnd`) so circuit nodes have a DC/AC reference.",
+            "On Linux, interactive Circuit (Nexxim) COM/GUI solves hit MainWin runtime traps; run on Windows or invoke headless `ansysedt -ng -batchsolve`."
+          ],
+          "api_queries": [
+            "Circuit.create_setup",
+            "NexximComponents.create_interface_port",
+            "NexximComponents.create_resistor",
+            "CircuitComponents.create_touchstone_component",
+            "CircuitComponents.create_wire",
+            "NexximComponents.create_gnd",
+            "Circuit.push_excitations"
+          ],
+          "source": "scripts/04_solve/circuit_terminated_lines_lna.py"
+        },
+        {
+          "kind": "cli",
+          "ref": "ansysedt -ng -batchsolve",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save Circuit .aedt project and release lock"
+          ],
+          "after": [
+            "Export report CSV or Touchstone network data"
+          ],
+          "traps": [
+            "Preferred solve path on Linux hosts to avoid MainWin interactive Nexxim hangs; otherwise run on Windows."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "Circuit.create_setup"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/05_export/q2d_matrix_and_circuit_dec_sweep.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Define variable-valued L/C or N-port elements"
+          ],
+          "after": [
+            "Inspect logarithmic DEC frequency sweep response"
+          ],
+          "traps": [
+            "Check pin coordinates before calling `create_wire` so schematic nets do not float."
+          ],
+          "api_queries": [
+            "Circuit.create_setup",
+            "NexximComponents.create_gnd"
+          ],
+          "source": "scripts/05_export/q2d_matrix_and_circuit_dec_sweep.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Circuit.create_setup",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Place components, interface ports, wires, and NexximComponents.create_gnd"
+          ],
+          "after": [
+            "CommonSetup.get_solution_data",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Select `NexximLNA` for frequency-domain S-parameters and `NexximTransient` for time-domain eye/step waveforms."
+          ],
+          "api_queries": [
+            "Circuit.create_setup",
+            "CircuitComponents.create_touchstone_component",
+            "Circuit.push_excitations"
+          ],
+          "source": "references/aedt_solvers_circuit_and_mcp.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "start_analysis",
+          "conditions": {
+            "os": [
+              "linux",
+              "windows"
+            ],
+            "products": [
+              "circuit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_setups",
+            "save_project"
+          ],
+          "after": [
+            "get_analysis_status",
+            "export_report_data",
+            "release_connection"
+          ],
+          "traps": [
+            "On Linux, prefer a Windows host or headless `ansysedt -ng -batchsolve` due to MainWin COM runtime instability."
+          ],
+          "api_queries": [
+            "start_analysis",
+            "Circuit.create_setup"
+          ],
+          "source": "references/aedt_solvers_circuit_and_mcp.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "icepak_electro_thermal_em_losses_and_cooling",
+      "category": "04. Icepak Electro-Thermal",
+      "title": "Set up Icepak electro-thermal EM loss mapping, two-way coupling, fans, grilles, and steady/transient thermal solves",
+      "keywords": [
+        "icepak",
+        "electro-thermal",
+        "thermal",
+        "assign_em_losses",
+        "assign_2way_coupling",
+        "assign_grille",
+        "create_fan",
+        "airflow",
+        "heatsink",
+        "temperature rise",
+        "joule heating"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Icepak.assign_em_losses",
+          "conditions": {
+            "os": [],
+            "products": [
+              "icepak"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Solve source EM design (HFSS, Q3D, Maxwell, or SIwave) with field/loss saving enabled"
+          ],
+          "after": [
+            "Icepak.create_setup",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Set fluid air region padding and gravity/convection boundary openings before solving natural or forced convection."
+          ],
+          "api_queries": [
+            "Icepak.assign_em_losses",
+            "Icepak.assign_2way_coupling",
+            "Icepak.assign_grille",
+            "Icepak.create_fan",
+            "Icepak.create_setup"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/aedt_batchsolve_designs.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "icepak"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save Icepak project and verify mesh region quality"
+          ],
+          "after": [
+            "Inspect peak temperature and residual convergence"
+          ],
+          "traps": [
+            "Check energy and flow residual convergence in the batch solve log before trusting steady-state temperatures."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "Icepak.create_setup"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "icepak"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "create_design with app_type='Icepak'",
+            "Validate snippet with dry_run=True"
+          ],
+          "after": [
+            "create_setup",
+            "start_analysis",
+            "release_connection"
+          ],
+          "traps": [
+            "Ensure source EM design resides in the same project or is linked explicitly when calling assign_em_losses."
+          ],
+          "api_queries": [
+            "Icepak.assign_em_losses",
+            "Icepak.create_setup"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "maxwell_magnetics_coil_winding_and_eddy_solve",
+      "category": "04. Maxwell 3D/2D Magnetics",
+      "title": "Model Maxwell 3D/2D coils, windings, direct current terminals, eddy effects, and inductance matrices",
+      "keywords": [
+        "maxwell",
+        "maxwell3d",
+        "maxwell2d",
+        "magnetics",
+        "inductor",
+        "transformer",
+        "assign_coil",
+        "assign_winding",
+        "add_winding_coils",
+        "assign_current",
+        "eddy_effects_on",
+        "assign_matrix",
+        "magnetostatic",
+        "eddy current"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Maxwell3d.assign_winding",
+          "conditions": {
+            "os": [],
+            "products": [
+              "maxwell"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create closed core/region geometry and section or terminal coil cross-sections"
+          ],
+          "after": [
+            "Maxwell3d.assign_matrix",
+            "Maxwell3d.create_setup",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Distinguish direct terminal `Maxwell3d.assign_current` from multi-turn `Maxwell3d.assign_coil` + `Maxwell3d.assign_winding` + `Maxwell3d.add_winding_coils`.",
+            "Enable `Maxwell3d.eddy_effects_on` (or `Maxwell2d.eddy_effects_on`) on conductive turns/cores for AC loss extraction."
+          ],
+          "api_queries": [
+            "Maxwell3d.assign_current",
+            "Maxwell3d.assign_coil",
+            "Maxwell3d.assign_winding",
+            "Maxwell3d.add_winding_coils",
+            "Maxwell3d.eddy_effects_on",
+            "Maxwell3d.assign_matrix",
+            "Maxwell3d.create_setup",
+            "Maxwell2d.eddy_effects_on"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/aedt_batchsolve_designs.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "maxwell"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save Maxwell .aedt project with validated excitations"
+          ],
+          "after": [
+            "Inspect inductance matrix and loss reports"
+          ],
+          "traps": [
+            "Ensure conduction paths form closed loops inside the region or terminate cleanly on region boundaries."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "Maxwell3d.create_setup"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "maxwell"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "create_design with app_type='Maxwell3d' or 'Maxwell2d'",
+            "Validate coil/winding calls with dry_run=True"
+          ],
+          "after": [
+            "create_setup",
+            "start_analysis",
+            "release_connection"
+          ],
+          "traps": [
+            "Verify solution_type ('Magnetostatic', 'EddyCurrent', 'Transient') matches winding vs current excitation types."
+          ],
+          "api_queries": [
+            "Maxwell3d.assign_winding",
+            "Maxwell3d.assign_current"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "q2d_transmission_line_rlcg_matrix_solve",
+      "category": "04. Q3D & Q2D RLCG Matrices",
+      "title": "Solve Q2D 2D transmission-line per-unit-length RLCG matrices, differential impedance, and Touchstone exports",
+      "keywords": [
+        "q2d",
+        "2d extractor",
+        "per-unit-length",
+        "rlcg matrix",
+        "characteristic impedance",
+        "differential impedance",
+        "insert_reduced_matrix",
+        "assign_single_conductor",
+        "q2d solve",
+        "q2d export_matrix_data"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/03_setup/q2d_coupled_roughness_ds_param.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Build 2D cross-section and assign signal/ground"
+          ],
+          "after": [
+            "Export per-unit-length RLCG matrix and .s2p/.s4p"
+          ],
+          "traps": [
+            "On Linux, interactive Q2D solves hit MainWin COM runtime traps; run on Windows or invoke headless `ansysedt -ng -batchsolve`."
+          ],
+          "api_queries": [
+            "Q2d.assign_single_conductor",
+            "Q2d.insert_reduced_matrix",
+            "Q2d.export_matrix_data"
+          ],
+          "source": "scripts/03_setup/q2d_coupled_roughness_ds_param.py"
+        },
+        {
+          "kind": "cli",
+          "ref": "ansysedt -ng -batchsolve",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save Q2D .aedt project and release lock"
+          ],
+          "after": [
+            "Export RLCG matrix and convergence files"
+          ],
+          "traps": [
+            "Recommended on Linux hosts to bypass interactive MainWin COM issues; otherwise execute on Windows."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "Q2d.export_matrix_data"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/05_export/q2d_matrix_and_circuit_dec_sweep.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Solve CG and RL sweeps across frequency"
+          ],
+          "after": [
+            "Verify <stem>CG and <stem>CGRL convergence files"
+          ],
+          "traps": [
+            "Pass `freq_unit=None` when exporting raw Hz frequency tables in Q2D `export_matrix_data`."
+          ],
+          "api_queries": [
+            "Q2d.export_matrix_data",
+            "Q2d.assign_single_conductor"
+          ],
+          "source": "scripts/05_export/q2d_matrix_and_circuit_dec_sweep.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Q2d.export_matrix_data",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Q2d.assign_single_conductor",
+            "Q2d.insert_reduced_matrix"
+          ],
+          "after": [
+            "Design.save_project"
+          ],
+          "traps": [
+            "Define at least one ReferenceGround conductor in Q2D before creating the matrix setup."
+          ],
+          "api_queries": [
+            "Q2d.assign_single_conductor",
+            "Q2d.insert_reduced_matrix",
+            "Q2d.export_matrix_data"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "start_analysis",
+          "conditions": {
+            "os": [
+              "linux",
+              "windows"
+            ],
+            "products": [
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_setups",
+            "save_project"
+          ],
+          "after": [
+            "get_analysis_status",
+            "release_connection"
+          ],
+          "traps": [
+            "On Linux, prefer Windows or `ansysedt -ng -batchsolve` due to MainWin COM runtime instability."
+          ],
+          "api_queries": [
+            "start_analysis",
+            "Q2d.export_matrix_data"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "q3d_rlcg_and_dc_resistance_solve",
+      "category": "04. Q3D & Q2D RLCG Matrices",
+      "title": "Solve Q3D Extractor DC resistance/inductance (DCR/DCL) or AC RLCG matrices and export matrix/SPICE data",
+      "keywords": [
+        "q3d",
+        "q3d dc",
+        "dc resistance",
+        "dcr",
+        "dcl",
+        "q3d rlcg",
+        "parasitic extraction",
+        "export_matrix_data",
+        "export_equivalent_circuit",
+        "dcr matrix",
+        "q3d solve",
+        "busbar resistance",
+        "via resistance"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/q3d_dc_rl_setup_solve_export.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Assign conductor nets and Source/Sink face terminals"
+          ],
+          "after": [
+            "Export DCR/DCL matrix CSV, convergence .prop, and .aedtz archive"
+          ],
+          "traps": [
+            "For DC-only setups, pop 'Cap' and 'AC' from `setup.props` and pop 'Freq' from `default_intrinsics` with `report_category='Matrix'` when reading DCR.",
+            "On Linux, interactive Q3D COM/GUI solves hit MainWin runtime hangs; run on Windows or solve headlessly via `ansysedt -ng -batchsolve`."
+          ],
+          "api_queries": [
+            "Q3d.auto_identify_nets",
+            "Q3d.export_matrix_data",
+            "Q3d.export_equivalent_circuit"
+          ],
+          "source": "scripts/04_solve/q3d_dc_rl_setup_solve_export.py"
+        },
+        {
+          "kind": "cli",
+          "ref": "ansysedt -ng -batchsolve",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Save Q3D .aedt project and release any Desktop lock"
+          ],
+          "after": [
+            "Read exported matrix or open solved project to export"
+          ],
+          "traps": [
+            "Preferred execution path on Linux to avoid interactive MainWin COM hangs; otherwise run on a Windows host."
+          ],
+          "api_queries": [
+            "-BatchSolve",
+            "Q3d.export_matrix_data"
+          ],
+          "source": "scripts/04_solve/aedt_batchsolve_designs.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/q3d_multi_variant_dc_driver.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Prepare multi-variant geometry specification"
+          ],
+          "after": [
+            "Compare DCR Matrix and convergence across variants"
+          ],
+          "traps": [
+            "Use 2-degree true-surface approximation on curved vias so chordal faceting does not bias DC resistance."
+          ],
+          "api_queries": [
+            "Q3d.export_matrix_data",
+            "Q3d.assign_net"
+          ],
+          "source": "scripts/04_solve/q3d_multi_variant_dc_driver.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Q3d.export_matrix_data",
+          "conditions": {
+            "os": [],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Q3d.auto_identify_nets",
+            "Q3d.create_setup"
+          ],
+          "after": [
+            "Design.save_project",
+            "Design.archive_project"
+          ],
+          "traps": [
+            "Specify `problem_type='DC RL'` (or `'C'`, `'AC RL'`) explicitly in `export_matrix_data`."
+          ],
+          "api_queries": [
+            "Q3d.export_matrix_data",
+            "Q3d.export_equivalent_circuit"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "start_analysis",
+          "conditions": {
+            "os": [
+              "linux",
+              "windows"
+            ],
+            "products": [
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "list_setups",
+            "save_project"
+          ],
+          "after": [
+            "get_analysis_status",
+            "export_report_data",
+            "release_connection"
+          ],
+          "traps": [
+            "On Linux hosts, prefer a Windows session or headless `ansysedt -ng -batchsolve` because MainWin COM interactive Q3D solves can stall."
+          ],
+          "api_queries": [
+            "start_analysis",
+            "Q3d.export_matrix_data"
+          ],
+          "source": "references/q3d_and_q2d_extractor_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "siwave_dcir_pdn_drop_analysis",
+      "category": "04. SIwave DCIR & SYZ Extraction",
+      "title": "Configure and solve SIwave DCIR power-delivery voltage drop, loop resistance, and via current density",
+      "keywords": [
+        "siwave dcir",
+        "dcir",
+        "voltage drop",
+        "ir drop",
+        "pdn dc",
+        "add_siwave_dc_analysis",
+        "export_siwave_dc_results",
+        "scrruncdcsimulation",
+        "scrrundcsimulation",
+        "screxportdcsimreport",
+        "vrm sink",
+        "via current"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify VRM voltage source and load current sink pin groups in .aedb"
+          ],
+          "after": [
+            "Inspect exported DC report, voltage drops, and .siwz archive"
+          ],
+          "traps": [
+            "Close PyEDB (`edb.close_edb()`) before launching `siwave_ng` on the generated project."
+          ],
+          "api_queries": [
+            "Siwave.add_siwave_dc_analysis",
+            "Edb.export_siwave_dc_results",
+            "oDoc.ScrRunDcSimulation",
+            "oDoc.ScrExportDcSimReport"
+          ],
+          "source": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py"
+        },
+        {
+          "kind": "pyedb",
+          "ref": "Siwave.add_siwave_dc_analysis",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Define pin groups and DC sources on PDN nets"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()"
+          ],
+          "traps": [
+            "Configure `dc_setup.settings.dc` and `dc_advanced` so bondwire/solderball/via meshing matches PDN accuracy targets."
+          ],
+          "api_queries": [
+            "Siwave.add_siwave_dc_analysis",
+            "Edb.export_siwave_dc_results"
+          ],
+          "source": "references/pyedb_ports_components_and_setups_core_api.md"
+        },
+        {
+          "kind": "siwave_cmd",
+          "ref": "oDoc.ScrRunDcSimulation",
+          "conditions": {
+            "os": [],
+            "products": [
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Prepare `.scr` command file for `siwave_ng`"
+          ],
+          "after": [
+            "oDoc.ScrExportDcSimReport",
+            "oDoc.ScrSaveProjectAs"
+          ],
+          "traps": [
+            "Execute `.scr` files headlessly via `siwave_ng <project.siw> <script.scr>`."
+          ],
+          "api_queries": [
+            "oDoc.ScrRunDcSimulation",
+            "oDoc.ScrExportDcSimReport"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "cli",
+          "ref": "siwave_ng",
+          "conditions": {
+            "os": [],
+            "products": [
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Write `.scr` automation script and unlock `.siw`"
+          ],
+          "after": [
+            "Parse exported DC report files"
+          ],
+          "traps": [
+            "Use `siwave_ng` (non-graphical) rather than GUI `siwave` for unattended batch runs."
+          ],
+          "api_queries": [
+            "siwave_ng",
+            "oDoc.ScrRunDcSimulation"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "siwave_syz_sparameter_extraction",
+      "category": "04. SIwave DCIR & SYZ Extraction",
+      "title": "Run SIwave SYZ AC frequency-sweep extraction and Touchstone PDN impedance / channel S-parameter export",
+      "keywords": [
+        "siwave syz",
+        "syz",
+        "pdn impedance",
+        "z-parameter",
+        "add_siwave_syz_analysis",
+        "scrrunsyzparametersimulation",
+        "screxporttotouchstone",
+        "scrsiwavesyzcomputeexactdcpoint",
+        "siwave touchstone",
+        "siwave_ng syz"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create ports and SYZ frequency sweep in EDB/SIwave"
+          ],
+          "after": [
+            "Audit exported Touchstone passivity and DC anchor"
+          ],
+          "traps": [
+            "Enable `ScrSIwaveSyzComputeExactDcPoint 1` so Touchstone exports have an exact DC operating point."
+          ],
+          "api_queries": [
+            "Siwave.add_siwave_syz_analysis",
+            "oDoc.ScrRunSyzParameterSimulation",
+            "oDoc.ScrExportToTouchstone"
+          ],
+          "source": "scripts/04_solve/pyedb_siwave_dcir_syz_workflow.py"
+        },
+        {
+          "kind": "siwave_cmd",
+          "ref": "oDoc.ScrRunSyzParameterSimulation",
+          "conditions": {
+            "os": [],
+            "products": [
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Set frequency sweep and exact DC point in `.scr`"
+          ],
+          "after": [
+            "oDoc.ScrExportToTouchstone"
+          ],
+          "traps": [
+            "Verify Touchstone port ordering before cascading with package or VRM/decoupling models."
+          ],
+          "api_queries": [
+            "oDoc.ScrRunSyzParameterSimulation",
+            "oDoc.ScrExportToTouchstone"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "pyedb",
+          "ref": "Siwave.add_siwave_syz_analysis",
+          "conditions": {
+            "os": [],
+            "products": [
+              "edb",
+              "siwave"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create circuit/pin-group/edge ports in EDB"
+          ],
+          "after": [
+            "edb.save_edb()",
+            "edb.close_edb()",
+            "Run siwave_ng"
+          ],
+          "traps": [
+            "Include return-path decoupling capacitor models before solving broadband PDN Z-parameters."
+          ],
+          "api_queries": [
+            "Siwave.add_siwave_syz_analysis",
+            "SourceExcitation.create_port"
+          ],
+          "source": "references/pyedb_ports_components_and_setups_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "export_solution_reports_tdr_and_far_fields",
+      "category": "05. Export Touchstone & Reports",
+      "title": "Create and export tabular CSV solution reports, TDR impedance, convergence profiles, and antenna far-field patterns",
+      "keywords": [
+        "export_report_data",
+        "create_report",
+        "get_solution_data",
+        "report csv",
+        "tdr",
+        "tdrzt",
+        "far field",
+        "antenna gain",
+        "dirtotal",
+        "convergence report",
+        "profile",
+        "mesh stats",
+        "field report"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "export_report_data",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "get_analysis_status"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Match report_category ('Modal Solution Data', 'Terminal Solution Data', 'Matrix', 'Far Fields', 'Fields') to the solver expression."
+          ],
+          "api_queries": [
+            "CommonSetup.create_report",
+            "CommonSetup.get_solution_data"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/05_export/hfss_post_exports.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Ensure infinite sphere or polyline exists for FF/field reports"
+          ],
+          "after": [
+            "Archive solved reports and .conv/.prof/.mstat logs"
+          ],
+          "traps": [
+            "Pass `context='FF'` (infinite sphere name) for Far Fields reports and configure `TimeWindowing` for `TDRZt` step responses."
+          ],
+          "api_queries": [
+            "CommonSetup.create_report",
+            "CommonSetup.get_solution_data"
+          ],
+          "source": "scripts/05_export/hfss_post_exports.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "CommonSetup.get_solution_data",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify solved sweep or adaptive pass availability"
+          ],
+          "after": [
+            "Export CSV or inspect real/imag data arrays"
+          ],
+          "traps": [
+            "Check `solution_data` unit strings before comparing resistance (mOhm vs Ohm) or inductance (nH vs H)."
+          ],
+          "api_queries": [
+            "CommonSetup.get_solution_data",
+            "CommonSetup.create_report"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "export_touchstone_sparameters_and_passivity",
+      "category": "05. Export Touchstone & Reports",
+      "title": "Export solved N-port Touchstone (.sNp) S-parameters and verify passivity",
+      "keywords": [
+        "export_touchstone",
+        "touchstone",
+        "s-parameter",
+        "sparameter",
+        ".s2p",
+        ".s4p",
+        ".snp",
+        "exportnetworkdata",
+        "checkpassivity",
+        "passivity",
+        "insertion loss",
+        "return loss"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "export_touchstone",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "hfss",
+              "hfss3dlayout",
+              "q2d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "get_analysis_status",
+            "list_setups"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Specify explicit setup_name and sweep_name when a design contains multiple frequency sweeps."
+          ],
+          "api_queries": [
+            "Hfss.export_touchstone",
+            "Hfss3dLayout.export_touchstone",
+            "oModule.ExportNetworkData",
+            "oModule.CheckPassivity"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/05_export/hfss_post_exports.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Confirm adaptive setup and frequency sweep solved"
+          ],
+          "after": [
+            "Check passivity and causality of exported .sNp file"
+          ],
+          "traps": [
+            "Distinguish MA (Magnitude/Angle) vs RI (Real/Imaginary) data formats when calling native ExportNetworkData."
+          ],
+          "api_queries": [
+            "Hfss.export_touchstone",
+            "oModule.ExportNetworkData",
+            "oModule.CheckPassivity"
+          ],
+          "source": "scripts/05_export/hfss_post_exports.py"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss.export_touchstone",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Confirm sweep solution data exists"
+          ],
+          "after": [
+            "oModule.CheckPassivity"
+          ],
+          "traps": [
+            "Verify port renormalization impedance (for example, 50 ohm) matches downstream channel analysis."
+          ],
+          "api_queries": [
+            "Hfss.export_touchstone",
+            "oModule.CheckPassivity"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Hfss3dLayout.export_touchstone",
+          "conditions": {
+            "os": [],
+            "products": [
+              "hfss3dlayout"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Confirm 3D Layout sweep completed"
+          ],
+          "after": [
+            "oModule.CheckPassivity"
+          ],
+          "traps": [
+            "Use `Hfss3dLayout.export_touchstone` on 3D Layout designs."
+          ],
+          "api_queries": [
+            "Hfss3dLayout.export_touchstone",
+            "oModule.ExportNetworkData"
+          ],
+          "source": "scripts/03_setup/hfss3dlayout_import_setup_sweeps.py"
+        },
+        {
+          "kind": "com",
+          "ref": "oModule.ExportNetworkData",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Obtain Solutions oModule from solved design"
+          ],
+          "after": [
+            "oModule.CheckPassivity"
+          ],
+          "traps": [
+            "Pass full setup:sweep string (such as 'Setup1 : Sweep') to ExportNetworkData."
+          ],
+          "api_queries": [
+            "oModule.ExportNetworkData",
+            "oModule.CheckPassivity"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "viewport_3d_and_report_image_export",
+      "category": "06. Viewport & Report Capture",
+      "title": "Export 3D modeler, 3D Layout, or plot report images to PNG/JPG across headless and GUI sessions",
+      "keywords": [
+        "export_image",
+        "screenshot",
+        "capture viewport",
+        "model picture",
+        "export_model_picture",
+        "exportmodelimagetofile",
+        "exportimagetofile",
+        "plot image",
+        "report image",
+        "zoomtofit"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "export_image",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "check_aedt_connection"
+          ],
+          "after": [
+            "release_connection"
+          ],
+          "traps": [
+            "Prefer native `export_image` over OS screen capture so exports succeed cleanly on headless/remote sessions."
+          ],
+          "api_queries": [
+            "PostProcessor3D.export_model_picture",
+            "PostProcessor3DLayout.export_model_picture",
+            "oEditor.ExportModelImageToFile",
+            "oModule.ExportImageToFile"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "PostProcessor3D.export_model_picture",
+          "conditions": {
+            "os": [],
+            "products": [
+              "common",
+              "hfss",
+              "icepak",
+              "maxwell",
+              "q3d"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Fit view orientation and visibility"
+          ],
+          "after": [
+            "Inspect exported PNG dimensions and annotations"
+          ],
+          "traps": [
+            "For 3D Layout designs use `PostProcessor3DLayout.export_model_picture`."
+          ],
+          "api_queries": [
+            "PostProcessor3D.export_model_picture",
+            "PostProcessor3DLayout.export_model_picture"
+          ],
+          "source": "references/pyaedt_hfss_setups_and_post_core_api.md"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/06_capture/aedt_circuit_open_and_capture.py",
+          "conditions": {
+            "os": [],
+            "products": [
+              "circuit",
+              "common"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create 2D rectangular report plot"
+          ],
+          "after": [
+            "Verify legend formatting in exported image"
+          ],
+          "traps": [
+            "Use `ReportSetup.ExportImageToFile` to export high-DPI report images without relying on Win32 window handles."
+          ],
+          "api_queries": [
+            "oModule.ExportImageToFile",
+            "oEditor.ZoomToFit"
+          ],
+          "source": "scripts/06_capture/aedt_circuit_open_and_capture.py"
+        },
+        {
+          "kind": "com",
+          "ref": "oEditor.ExportModelImageToFile",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "oEditor.ZoomToFit"
+          ],
+          "after": [],
+          "traps": [
+            "Pass explicit pixel width and height > 0 to ExportModelImageToFile."
+          ],
+          "api_queries": [
+            "oEditor.ZoomToFit",
+            "oEditor.ExportModelImageToFile",
+            "oModule.ExportImageToFile"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "windows_schematic_gui_printwindow_capture",
+      "category": "06. Viewport & Report Capture",
+      "title": "Capture live Windows AEDT schematic canvas via Win32 PrintWindow or cross-platform report image fallback",
+      "keywords": [
+        "printwindow",
+        "schematic capture",
+        "schematic screenshot",
+        "win32 capture",
+        "capture circuit schematic",
+        "attach pid screenshot"
+      ],
+      "paths": [
+        {
+          "kind": "script",
+          "ref": "scripts/06_capture/aedt_attach_schematic_printwindow.py",
+          "conditions": {
+            "os": [
+              "windows"
+            ],
+            "products": [
+              "circuit",
+              "common"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Attach to local Windows AEDT GUI PID"
+          ],
+          "after": [
+            "Detach without closing project"
+          ],
+          "traps": [
+            "Win32 `PrintWindow` works only on local graphical Windows sessions; use `export_image` on Linux or headless servers."
+          ],
+          "api_queries": [
+            "oEditor.ZoomToFit",
+            "Desktop"
+          ],
+          "source": "scripts/06_capture/aedt_attach_schematic_printwindow.py"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "export_image",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "check_aedt_connection"
+          ],
+          "after": [
+            "release_connection"
+          ],
+          "traps": [
+            "Cross-platform alternative when Win32 GUI handles are unavailable."
+          ],
+          "api_queries": [
+            "oModule.ExportImageToFile",
+            "PostProcessor3D.export_model_picture"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "project_save_close_and_archive",
+      "category": "07. Project Save & Archive",
+      "title": "Save .aedt projects, package portable .aedtz archives, or close finished projects safely",
+      "keywords": [
+        "save_project",
+        "archive_project",
+        "close_projects",
+        ".aedtz",
+        "bundle project",
+        "save aedt",
+        "package archive",
+        "close project"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "save_project",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "check_aedt_connection"
+          ],
+          "after": [
+            "archive_project or release_connection"
+          ],
+          "traps": [
+            "Always save_project before running batch CLI solves or archiving."
+          ],
+          "api_queries": [
+            "save_project",
+            "Design.save_project"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "archive_project",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "save_project"
+          ],
+          "after": [
+            "release_connection"
+          ],
+          "traps": [
+            "Include external Touchstone/material dependencies in the .aedtz archive when sharing across hosts."
+          ],
+          "api_queries": [
+            "Design.archive_project",
+            "Circuit.archive_project",
+            "Hfss3dLayout.archive_project"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "close_projects",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "save_project"
+          ],
+          "after": [
+            "release_connection"
+          ],
+          "traps": [
+            "Use close_projects(save=True) only for projects you own; use release_connection to leave the user's open workspace untouched."
+          ],
+          "api_queries": [
+            "close_projects",
+            "save_project"
+          ],
+          "source": "references/aedt_native_com_batch_and_mcp_api_catalog.md"
+        },
+        {
+          "kind": "pyaedt",
+          "ref": "Design.archive_project",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Design.save_project"
+          ],
+          "after": [
+            "Desktop.release_desktop"
+          ],
+          "traps": [
+            "Set `include_results_file=True` only when downstream consumers need pre-solved field/matrix data inside the .aedtz."
+          ],
+          "api_queries": [
+            "Design.save_project",
+            "Design.archive_project",
+            "Circuit.archive_project",
+            "Hfss3dLayout.archive_project"
+          ],
+          "source": "scripts/05_export/hfss_post_exports.py"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/05_export/hfss_post_exports.py",
+          "conditions": {
+            "os": [],
+            "products": [],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Verify all post-processing exports completed"
+          ],
+          "after": [
+            "Verify .aedtz file size > 0"
+          ],
+          "traps": [
+            "Archive paths must not point inside the active `.aedtresults` directory."
+          ],
+          "api_queries": [
+            "Design.save_project",
+            "Design.archive_project"
+          ],
+          "source": "scripts/05_export/hfss_post_exports.py"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "emit_rf_cosite_interference_couplings",
+      "category": "08. Non-EM Lines (Mechanical, Twin Builder, EMIT)",
+      "title": "Analyze EMIT RF co-site interference, radio/antenna couplings, and imported 1D datasets",
+      "keywords": [
+        "emit",
+        "rf interference",
+        "cosite",
+        "co-site",
+        "desense",
+        "receiver sensitivity",
+        "emit.couplings",
+        "import_dataset1d",
+        "radio coupling"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Emit.couplings",
+          "conditions": {
+            "os": [],
+            "products": [
+              "emit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Link antenna S-parameters and radio Tx/Rx chains"
+          ],
+          "after": [
+            "Inspect EMI margin matrix",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Verify frequency band overlap between linked antenna Touchstone data and radio channel definitions."
+          ],
+          "api_queries": [
+            "Emit.import_dataset1d",
+            "Emit.couplings"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "create_design",
+          "conditions": {
+            "os": [],
+            "products": [
+              "emit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "launch_aedt or check_aedt_connection"
+          ],
+          "after": [
+            "execute_pyaedt",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Pass `app_type='Emit'` when creating an EMIT design."
+          ],
+          "api_queries": [
+            "Emit.couplings",
+            "Emit.import_dataset1d"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "emit"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Validate EMIT API snippet with dry_run=True first"
+          ],
+          "after": [
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Check EMIT revision lock state before modifying radio schematic components."
+          ],
+          "api_queries": [
+            "Emit.import_dataset1d",
+            "Emit.couplings"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "mechanical_structural_and_thermal_fea",
+      "category": "08. Non-EM Lines (Mechanical, Twin Builder, EMIT)",
+      "title": "Configure AEDT Mechanical structural fixed supports, imported thermal maps, and convection boundaries",
+      "keywords": [
+        "mechanical",
+        "structural",
+        "fea",
+        "assign_fixed_support",
+        "assign_thermal_map",
+        "assign_uniform_convection",
+        "stress",
+        "deformation",
+        "modal mechanical",
+        "steady thermal mechanical"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "Mechanical.assign_fixed_support",
+          "conditions": {
+            "os": [],
+            "products": [
+              "mechanical"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Create 3D geometry and assign Young's modulus, Poisson ratio, and thermal expansion properties"
+          ],
+          "after": [
+            "Mechanical.create_setup",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Match Mechanical solution type ('Steady-State Thermal', 'Structural', 'Modal') before assigning supports vs convection."
+          ],
+          "api_queries": [
+            "Mechanical.assign_fixed_support",
+            "Mechanical.assign_thermal_map",
+            "Mechanical.assign_uniform_convection"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "create_design",
+          "conditions": {
+            "os": [],
+            "products": [
+              "mechanical"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "launch_aedt or check_aedt_connection"
+          ],
+          "after": [
+            "execute_pyaedt",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Create the design with `app_type='Mechanical'` and explicit `solution_type`."
+          ],
+          "api_queries": [
+            "Mechanical.assign_fixed_support",
+            "Mechanical.assign_uniform_convection"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "mechanical"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Run execute_pyaedt with dry_run=True first"
+          ],
+          "after": [
+            "start_analysis",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Verify face selection IDs before applying `assign_fixed_support` or `assign_uniform_convection`."
+          ],
+          "api_queries": [
+            "Mechanical.assign_fixed_support",
+            "Mechanical.assign_thermal_map"
+          ],
+          "source": "references/pyaedt_multiphysics_and_circuit_core_api.md"
+        }
+      ]
+    },
+    {
+      "vendor": "ansys",
+      "task_id": "twinbuilder_system_schematic_and_netlist",
+      "category": "08. Non-EM Lines (Mechanical, Twin Builder, EMIT)",
+      "title": "Build Twin Builder (Simplorer) system-level schematics, ROM netlists, and transient co-simulation setups",
+      "keywords": [
+        "twinbuilder",
+        "twin builder",
+        "simplorer",
+        "system simulation",
+        "rom",
+        "create_schematic_from_netlist",
+        "fmu",
+        "mechatronics",
+        "power electronics system"
+      ],
+      "paths": [
+        {
+          "kind": "pyaedt",
+          "ref": "TwinBuilder.create_schematic_from_netlist",
+          "conditions": {
+            "os": [],
+            "products": [
+              "twinbuilder"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": false,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Validate SPICE/Twin Builder netlist syntax"
+          ],
+          "after": [
+            "TwinBuilder.create_setup",
+            "Design.save_project"
+          ],
+          "traps": [
+            "Configure transient step time (`hmin`/`hmax`) to resolve the fastest switching edge in Twin Builder."
+          ],
+          "api_queries": [
+            "TwinBuilder.create_schematic_from_netlist",
+            "TwinBuilder.create_setup"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "create_design",
+          "conditions": {
+            "os": [],
+            "products": [
+              "twinbuilder"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "launch_aedt or check_aedt_connection"
+          ],
+          "after": [
+            "execute_pyaedt",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Pass `app_type='TwinBuilder'` when creating design."
+          ],
+          "api_queries": [
+            "TwinBuilder.create_schematic_from_netlist",
+            "TwinBuilder.create_setup"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "execute_pyaedt",
+          "conditions": {
+            "os": [],
+            "products": [
+              "twinbuilder"
+            ],
+            "min_version": null,
+            "max_version": null,
+            "requires_live_session": true,
+            "min_object_count": null,
+            "max_object_count": null
+          },
+          "before": [
+            "Validate TwinBuilder calls with dry_run=True first"
+          ],
+          "after": [
+            "start_analysis",
+            "save_project",
+            "release_connection"
+          ],
+          "traps": [
+            "Ensure ground reference node 0 is present in imported netlists."
+          ],
+          "api_queries": [
+            "TwinBuilder.create_schematic_from_netlist",
+            "TwinBuilder.create_setup"
+          ],
+          "source": "references/pyaedt_desktop_and_modeler_core_api.md"
+        }
+      ]
+    }
+  ]
+}

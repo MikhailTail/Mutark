@@ -271,18 +271,45 @@ export function McpTab({ baseUrl }: { baseUrl: string }) {
               s.transport === 'stdio'
                 ? [s.command, ...(s.args ?? [])].filter(Boolean).join(' ')
                 : s.url || ''
+            const statusLabel =
+              s.status === 'connected'
+                ? `已连接 · ${s.toolCount ?? 0} 个工具`
+                : s.status === 'connecting'
+                  ? '连接中…'
+                  : s.status === 'error'
+                    ? '连接错误'
+                    : '待机'
+            const statusColor =
+              s.status === 'connected'
+                ? 'var(--success, #16a34a)'
+                : s.status === 'error'
+                  ? 'var(--danger, #dc2626)'
+                  : undefined
             return (
               <div key={s.id} className="cu-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <div className="cu-row-main" style={{ flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="cu-row-title">{s.name}</span>
                       <span className="skill-source-tag">{s.transport.toUpperCase()}</span>
+                      {s.fromPlugin && (
+                        <span className="skill-source-tag">插件: {s.pluginName || s.name}</span>
+                      )}
+                      {s.status && (
+                        <span className="skill-source-tag" style={statusColor ? { color: statusColor } : undefined}>
+                          {statusLabel}
+                        </span>
+                      )}
                     </div>
                     <div className="cu-row-desc" style={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
                       {summary}
                     </div>
                     {s.description && <div className="cu-row-desc">{s.description}</div>}
+                    {s.lastError && !probe && (
+                      <div className="cu-row-desc" style={{ color: 'var(--danger, #dc2626)' }}>
+                        ✗ {s.lastError}
+                      </div>
+                    )}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
                     <button
@@ -293,37 +320,43 @@ export function McpTab({ baseUrl }: { baseUrl: string }) {
                     >
                       {isTesting ? '测试中…' : '测试连接'}
                     </button>
-                    <button
-                      type="button"
-                      className="skill-act"
-                      onClick={() => {
-                        setFormError(null)
-                        setEditing(toDraft(s))
-                      }}
-                    >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      className="skill-act"
-                      onClick={() => {
-                        if (window.confirm(`确定删除 MCP 服务器「${s.name}」吗？`)) {
-                          void remove(s.id, baseUrl).catch(() => {})
-                        }
-                      }}
-                    >
-                      删除
-                    </button>
-                    <label className="skill-toggle" title={s.enabled ? '禁用' : '启用'}>
-                      <input
-                        type="checkbox"
-                        checked={s.enabled}
-                        onChange={e => void toggle(s.id, e.target.checked, baseUrl).catch(() => {})}
-                      />
-                      <span className="skill-toggle-track">
-                        <span className="skill-toggle-thumb" />
-                      </span>
-                    </label>
+                    {s.fromPlugin ? (
+                      <span className="cu-row-desc" style={{ fontSize: 11 }}>请在插件页启停</span>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="skill-act"
+                          onClick={() => {
+                            setFormError(null)
+                            setEditing(toDraft(s))
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="skill-act"
+                          onClick={() => {
+                            if (window.confirm(`确定删除 MCP 服务器「${s.name}」吗？`)) {
+                              void remove(s.id, baseUrl).catch(() => {})
+                            }
+                          }}
+                        >
+                          删除
+                        </button>
+                        <label className="skill-toggle" title={s.enabled ? '禁用' : '启用'}>
+                          <input
+                            type="checkbox"
+                            checked={s.enabled}
+                            onChange={e => void toggle(s.id, e.target.checked, baseUrl).catch(() => {})}
+                          />
+                          <span className="skill-toggle-track">
+                            <span className="skill-toggle-thumb" />
+                          </span>
+                        </label>
+                      </>
+                    )}
                   </div>
                 </div>
                 {probe && (

@@ -43,7 +43,9 @@ import { MemoryTool } from '../tools/memory.js'
 import { SessionReferenceTool, registerSessionRefHooks } from '../tools/sessionRef.js'
 import { addMemory, formatMemoriesForPrompt, loadMemories, loadMemorySettings } from '../memory/store.js'
 import { loadAll as loadAllSkills, setEnabled as setSkillEnabledCfg, getByName as getSkillByName } from '../skills/registry.js'
-import { setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
+import { loadPluginRules, setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
+import { McpManager } from '../mcp/manager.js'
+import { createMcpTools } from '../mcp/tools.js'
 import { AgentRegistry } from '../agents/registry.js'
 import type { AgentSummary } from '../agents/types.js'
 import type { SkillRecord } from '../skills/types.js'
@@ -94,10 +96,20 @@ export class SessionManager {
   private closed = false
   /** 内置 agent 注册表（模型覆盖存 <baseDir>/agent-settings.json） */
   private agentRegistry: AgentRegistry
+  /** 持久化 MCP 运行时（用户 mcp.json + 已启用插件声明的 MCP 服务器） */
+  private mcpManager: McpManager
 
   constructor(baseDir = join(homedir(), '.mutark')) {
     this.baseDir = baseDir
     this.agentRegistry = new AgentRegistry(baseDir)
+    this.mcpManager = new McpManager({
+      onChange: () => {
+        if (!this.closed) this.refreshActiveSessionToolsAndPrompts()
+      },
+    })
+    void this.mcpManager.syncAll().catch(() => {
+      /* 后台预热失败不影响应用启动 */
+    })
     registerSessionRefHooks({
       listSessions: () =>
         this.listVisibleSessions().map(s => ({
@@ -340,8 +352,19 @@ export class SessionManager {
       })
     })
 
-    // 主 agent 工具池 = 内置工具 + 技能 + 记忆 + 跨会话引用 + 编排工具 + 操作电脑 + 浏览器操控
-    const tools = [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool, AskUserQuestionTool, ExitPlanModeTool, ComputerUseTool, BrowserUseTool, ...createOrchestratorTools(orchestrator, this.agentRegistry)]
+    // 主 agent 工具池 = 内置工具 + 技能 + 记忆 + 跨会话引用 + 编排工具 + 操作电脑 + 浏览器操控 + MCP 工具
+    const tools = [
+      ...getBuiltinTools(),
+      SkillTool,
+      MemoryTool,
+      SessionReferenceTool,
+      AskUserQuestionTool,
+      ExitPlanModeTool,
+      ComputerUseTool,
+      BrowserUseTool,
+      ...createOrchestratorTools(orchestrator, this.agentRegistry),
+      ...createMcpTools(this.mcpManager),
+    ]
 
     const opts: SessionRunnerOptions = {
       sessionId,
@@ -989,19 +1012,35 @@ export class SessionManager {
     return true
   }
 
-  /** 向所有已打开会话广播 skills_updated（统一热更新提示 + 通知前端） */
-  private broadcastSkillsUpdated(source: 'settings' | 'scan' | 'plugins'): void {
-    const base = defaultSystemPrompt()
+  /** 向所有已打开会话热更新工具池与系统提示（保留非 MCP 工具，替换 MCP 工具集合） */
+  private refreshActiveSessionToolsAndPrompts(): void {
+    const mcpTools = createMcpTools(this.mcpManager)
     for (const [sid, runner] of this.sessions) {
       const scwd = this.sessionCwd.get(sid) ?? process.cwd()
-      const b = skillsBlock(scwd)
-      const p = b ? `${base}\n\n${b}` : base
+      const p = composeSystemPrompt(scwd)
       try {
         const tp = runner.getToolsAndPrompt()
-        runner.setToolsAndPrompt(tp.tools, p)
+        const nonMcpTools = tp.tools.filter(t => !t.name.startsWith('mcp__'))
+        runner.setToolsAndPrompt([...nonMcpTools, ...mcpTools], p)
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  getMcpManager(): McpManager {
+    return this.mcpManager
+  }
+
+  async syncMcp(): Promise<void> {
+    await this.mcpManager.syncAll()
+    this.refreshActiveSessionToolsAndPrompts()
+  }
+
+  /** 向所有已打开会话广播 skills_updated（统一热更新提示 + 通知前端） */
+  private broadcastSkillsUpdated(source: 'settings' | 'scan' | 'plugins'): void {
+    this.refreshActiveSessionToolsAndPrompts()
+    for (const sid of this.sessions.keys()) {
       this.broadcast(sid, {
         v: 1,
         sessionId: sid,
@@ -1024,12 +1063,14 @@ export class SessionManager {
       return false
     }
     this.broadcastSkillsUpdated('plugins')
+    void this.syncMcp().catch(() => {})
     return true
   }
 
   /** 重扫插件/技能（安装/卸载后调用），热更新并广播 */
   reloadPlugins(): void {
     this.broadcastSkillsUpdated('plugins')
+    void this.syncMcp().catch(() => {})
   }
 
   /**
@@ -1211,6 +1252,7 @@ export class SessionManager {
   close(): void {
     if (this.closed) return
     this.closed = true
+    void this.mcpManager.shutdown()
     for (const orch of this.orchestrators.values()) void orch.dispose()
     for (const swarm of this.swarms.values()) void swarm.dispose()
     this.db.close()
@@ -1220,7 +1262,10 @@ export class SessionManager {
   async shutdown(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    await Promise.allSettled([...this.sessions.values()].map(r => r.shutdown()))
+    await Promise.allSettled([
+      this.mcpManager.shutdown(),
+      ...[...this.sessions.values()].map(r => r.shutdown()),
+    ])
     await Promise.allSettled([
       ...[...this.swarms.values()].map(s => s.dispose()),
       ...[...this.orchestrators.values()].map(o => o.dispose()),
@@ -1439,10 +1484,27 @@ export function skillsBlock(cwd: string): string {
   return lines.join('\n')
 }
 
-/** 拼接基础提示 + 技能清单 + 持久化记忆 */
+function pluginRulesBlock(): string {
+  try {
+    const entries = loadPluginRules({})
+    if (entries.length === 0) return ''
+    const parts: string[] = ['<plugin_rules>']
+    for (const entry of entries) {
+      parts.push(`## [${entry.pluginName}] ${entry.file}\n\n${entry.content}`)
+    }
+    parts.push('</plugin_rules>')
+    return parts.join('\n\n')
+  } catch {
+    return ''
+  }
+}
+
+/** 拼接基础提示 + 插件规则 + 技能清单 + 持久化记忆 */
 function composeSystemPrompt(cwd: string, custom?: string): string {
   const base = custom ?? defaultSystemPrompt()
   const parts = [base]
+  const rulesTxt = pluginRulesBlock()
+  if (rulesTxt) parts.push(rulesTxt)
   const skillTxt = skillsBlock(cwd)
   if (skillTxt) parts.push(skillTxt)
   const memTxt = formatMemoriesForPrompt(cwd)

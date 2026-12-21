@@ -1,0 +1,356 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "cst_simulation",
+  "platform_rules": {
+    "no_hide_on_python_de_new": "Never pass options=['--hide'] to cst.interface.DesignEnvironment.new() or DesignEnvironment(); '--hide' hangs the Python TCP IPC handshake. Spawn with DesignEnvironment.new() (which passes --quiet) and call de.set_quiet_mode(True).",
+    "cli_batch_hide_with_quit": "Use '--hide' only for direct CLI batch invocations of CST DESIGN ENVIRONMENT_AMD64.exe ('--hide -m macro.bas' or '--hide -m -r project.cst'). Any standalone '-m macro.bas' must end Sub Main with 'Quit' so the process exits cleanly.",
+    "attach_read_only_sha256": "When attaching to an existing user CST session (attach=True via DesignEnvironment.connect(pid)), enforce strict read-only inspection: block save, close, quit, add_to_history, parameter updates, and solver runs, and verify that the .cst SHA-256 hash is unchanged.",
+    "vba_add_to_history_persistence": "Persistent 3D model, material, port, mesh, boundary, and solver changes from Python must go through proj.model3d.add_to_history(caption, vba_code), never execute_vba_code (which is discarded on parametric Rebuild).",
+    "wm_close_license_expiring_modal": "At GUI startup CST Design Environment may display a 'CST License Expiring' Qt modal containing a 'Don't tell me again' checkbox. Dismiss only via PostMessageW(hwnd, WM_CLOSE, 0, 0) and never click inside the modal or toggle the checkbox.",
+    "idem_rc_1_success_and_mod_h5": "IdEM CLI binaries (idemmp_*.exe) return exit code 1 on both normal completion and '-help' ('-h' fails with -1). Always treat rc in (0, 1) paired with a non-empty .mod.h5 or .cir artifact as success, use '-DC 0' unless physical DC S-parameters exist, and sanitize bare '.ends' lines using '[ \\t]+' rather than '\\s+'.",
+    "pcb_cw_hole_winding_res5": "In cst.eda.pcb_api, query geometry via pcb.geo_items(all=True). Polygon inner holes/cutouts must be wound clockwise while outer contours are wound counter-clockwise; reversed hole winding triggers PCB import error res=5.",
+    "license_manager_run_as_invoker": "CST License Manager.exe embeds a requireAdministrator manifest and reads CST License Manager.cfg from its working directory; launch GUI with __COMPAT_LAYER=RunAsInvoker and cwd=<install_root>\\License Manager, and use License Manager\\lmutil.exe lmstat for headless seat checks."
+  },
+  "routes": [
+    {
+      "task_id": "3d_time_domain_simulation",
+      "title": "3D Time Domain (FIT) Full-Wave Simulation & S-Parameter Extraction",
+      "solvers": ["time_domain", "common"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "3d_time_domain_simulation",
+        "time domain",
+        "transient",
+        "fit",
+        "hexahedral",
+        "waveguide port",
+        "discrete port",
+        "wideband s-parameters",
+        "tdr"
+      ],
+      "recommended_path": {
+        "layer": "python_interface + vba_3d",
+        "summary": "Spawn headless CST via cst.interface.DesignEnvironment.new() + de.set_quiet_mode(True), record geometry/ports/units/frequency via proj.model3d.add_to_history(caption, vba), run Solver.Start, export Touchstone via TOUCHSTONE, and read 1D trees via cst.results.ProjectFile."
+      },
+      "fallback_path": {
+        "layer": "cli",
+        "summary": "Execute 'CST DESIGN ENVIRONMENT_AMD64.exe --hide -m -r project.cst' or '--hide -m build_and_solve.bas' ending with Quit."
+      },
+      "mcp_tools": [
+        "open_project",
+        "add_history_vba",
+        "set_parameters",
+        "run_solver",
+        "export_touchstone",
+        "read_results",
+        "parse_result"
+      ],
+      "key_apis": [
+        "cst.interface.DesignEnvironment.new",
+        "Modeler.add_to_history",
+        "Solver.Start",
+        "TOUCHSTONE.Write",
+        "cst.results.ProjectFile"
+      ],
+      "pitfalls": [
+        "Never pass '--hide' to DesignEnvironment.new(); use set_quiet_mode(True).",
+        "Always record persistent model edits via add_to_history rather than execute_vba_code."
+      ]
+    },
+    {
+      "task_id": "3d_frequency_domain_simulation",
+      "title": "3D Frequency Domain (FEM) Tetrahedral Simulation",
+      "solvers": ["frequency_domain"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "3d_frequency_domain_simulation",
+        "frequency domain",
+        "fem",
+        "tetrahedral",
+        "fdsolver",
+        "narrowband",
+        "resonator",
+        "periodic",
+        "unit cell",
+        "floquet"
+      ],
+      "recommended_path": {
+        "layer": "python_interface + vba_3d",
+        "summary": "Configure FDSolver frequency range, adaptive tetrahedral mesh refinement, and broadband sweep via model3d.add_to_history, execute FDSolver.Start, and extract S-parameters via TOUCHSTONE or cst.results."
+      },
+      "fallback_path": {
+        "layer": "cli",
+        "summary": "Run '--hide -m fd_solve.bas' with ChangeSolverType 'HF Frequency Domain', FDSolver.Start, Save, and Quit."
+      },
+      "mcp_tools": [
+        "open_project",
+        "add_history_vba",
+        "run_solver",
+        "export_touchstone",
+        "read_results"
+      ],
+      "key_apis": [
+        "ChangeSolverType",
+        "FDSolver.Start",
+        "MeshSettings.SetMeshType",
+        "TOUCHSTONE.Write"
+      ],
+      "pitfalls": [
+        "Switch solver type to 'HF Frequency Domain' before invoking FDSolver.Start.",
+        "Ensure adaptive mesh convergence criteria match narrowband high-Q structures."
+      ]
+    },
+    {
+      "task_id": "3d_eigenmode_simulation",
+      "title": "3D Eigenmode Cavity Resonance & Q-Factor Analysis",
+      "solvers": ["eigenmode"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "3d_eigenmode_simulation",
+        "eigenmode",
+        "cavity",
+        "resonance",
+        "q factor",
+        "dispersion",
+        "aks",
+        "jdm"
+      ],
+      "recommended_path": {
+        "layer": "python_interface + vba_3d",
+        "summary": "Set ChangeSolverType 'HF Eigenmode', configure EigenmodeSolver.SetNumberOfModes via add_to_history, run EigenmodeSolver.Start, and query modal frequencies via cst.results."
+      },
+      "fallback_path": {
+        "layer": "cli",
+        "summary": "Batch run '--hide -m eigenmode_run.bas' ending with Quit."
+      },
+      "mcp_tools": [
+        "open_project",
+        "add_history_vba",
+        "run_solver",
+        "read_results"
+      ],
+      "key_apis": [
+        "EigenmodeSolver.SetNumberOfModes",
+        "EigenmodeSolver.Start",
+        "cst.results.ProjectFile"
+      ],
+      "pitfalls": [
+        "Eigenmode solver rejects open/radiating boundaries unless using tetrahedral lossy eigenmode settings; remove excitation ports or convert to PEC/PMC boundaries."
+      ]
+    },
+    {
+      "task_id": "3d_integral_equation_and_asymptotic",
+      "title": "Integral Equation (MoM/MLFMM) & Asymptotic (SBR) Electrically Large Analysis",
+      "solvers": ["integral_equation", "asymptotic"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "3d_integral_equation_and_asymptotic",
+        "integral equation",
+        "iesolver",
+        "mlfmm",
+        "mom",
+        "asymptotic",
+        "sbr",
+        "rcs",
+        "installed antenna"
+      ],
+      "recommended_path": {
+        "layer": "python_interface + vba_3d",
+        "summary": "Select 'HF Integral Equation' (IESolver) or 'HF Asymptotic' (AsymptoticSolver) via add_to_history, run solver, and read farfield/RCS results."
+      },
+      "fallback_path": {
+        "layer": "cli",
+        "summary": "Run '--hide -m ie_or_sbr.bas' ending with Quit."
+      },
+      "mcp_tools": [
+        "open_project",
+        "add_history_vba",
+        "run_solver",
+        "read_results"
+      ],
+      "key_apis": [
+        "IESolver.Start",
+        "AsymptoticSolver.Start",
+        "FarfieldPlot"
+      ],
+      "pitfalls": [
+        "Verify open boundary definitions and surface mesh settings before starting IESolver or AsymptoticSolver."
+      ]
+    },
+    {
+      "task_id": "passive_macromodel_fitting",
+      "title": "IdEM Rational Macromodel Fitting, Passivity Enforcement & SPICE Export",
+      "solvers": ["idem"],
+      "apps": ["IdEM", "02_idem", "IdEM Studio", "03_idem_studio"],
+      "keywords": [
+        "passive_macromodel_fitting",
+        "idem",
+        "macromodel",
+        "vector fitting",
+        "passivity",
+        "causality",
+        "spice subcircuit",
+        "cir",
+        "mod.h5",
+        "broadband spice"
+      ],
+      "recommended_path": {
+        "layer": "idem_cli",
+        "summary": "Execute headless AMD64\\idemmp_fitting.exe (-in in.sNp -out fit.mod.h5 -DC 0), idemmp_passivity.exe (-in fit.mod.h5 -out passive.mod.h5), idemmp_export.exe (-in passive.mod.h5 -out model.cir -type 3), and idemmp_checkaccuracy.exe + idemmp_causality.exe."
+      },
+      "fallback_path": {
+        "layer": "gui",
+        "summary": "Launch IdEM Studio ('-idemstudio') or IdEM ('-idem') for interactive rational order inspection."
+      },
+      "mcp_tools": [
+        "idem_fit",
+        "idem_passivity",
+        "idem_export_cir",
+        "idem_check_accuracy",
+        "parse_result"
+      ],
+      "key_apis": [
+        "idemmp_fitting.exe",
+        "idemmp_passivity.exe",
+        "idemmp_export.exe",
+        "idemmp_checkaccuracy.exe",
+        "idemmp_causality.exe"
+      ],
+      "pitfalls": [
+        "idemmp_*.exe returns exit code 1 on normal completion and '-help' ('-h' returns -1); always check rc in (0, 1) plus non-empty .mod.h5/.cir output.",
+        "Always name model archives with the .mod.h5 double suffix and pass -DC 0 unless true 0 Hz data exists.",
+        "When post-processing exported .cir subcircuits, match '.ends' lines with '[ \\t]+' rather than '\\s+' so trailing newlines are never consumed."
+      ]
+    },
+    {
+      "task_id": "pcb_layout_and_si_pi_extraction",
+      "title": "PCB Layout Construction, Stackup/Net Inspection & 3D SI/PI Extraction",
+      "solvers": ["pcb"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "pcb_layout_and_si_pi_extraction",
+        "pcb",
+        "ldb",
+        "edb",
+        "odb++",
+        "ipc2581",
+        "pcb_api",
+        "geo_items",
+        "stackup",
+        "voids",
+        "cutout",
+        "si",
+        "pi",
+        "ir drop"
+      ],
+      "recommended_path": {
+        "layer": "python_eda",
+        "summary": "Use cst.eda.pcb_api.PCB to convert or author .ldb layouts, inspect geometry via pcb.geo_items(all=True), enforce clockwise winding on polygon holes/voids, and extract S-parameters in PCB Studio or 3D EM."
+      },
+      "fallback_path": {
+        "layer": "vba_pcb",
+        "summary": "Import ODB++/IPC-2581/EDB via PCBStudio / EDAImport VBA commands inside add_to_history."
+      },
+      "mcp_tools": [
+        "build_pcb_layout",
+        "open_project",
+        "add_history_vba",
+        "run_solver",
+        "export_touchstone"
+      ],
+      "key_apis": [
+        "cst.eda.pcb_api.PCB",
+        "PCB.geo_items",
+        "EDAImport"
+      ],
+      "pitfalls": [
+        "Always pass all=True to pcb.geo_items(all=True) to enumerate full geometry.",
+        "Outer polygon contours must be counter-clockwise and inner cutout holes clockwise; wrong hole winding fails with pcbimport error res=5."
+      ]
+    },
+    {
+      "task_id": "design_studio_circuit_cosimulation",
+      "title": "Design Studio Schematic & EM-Circuit Co-Simulation",
+      "solvers": ["circuit"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "design_studio_circuit_cosimulation",
+        "design studio",
+        "schematic",
+        "circuit",
+        "cosimulation",
+        "simulationtask",
+        "touchstone block",
+        "matching network",
+        "transient task"
+      ],
+      "recommended_path": {
+        "layer": "python_interface + vba_des",
+        "summary": "Access proj.schematic, configure Block, ExternalPort, Link, and SimulationTask ('S-Parameters' or 'Transient') via schematic VBA commands, update tasks, and read schematic results via cst.results.ProjectFile.get_schematic()."
+      },
+      "fallback_path": {
+        "layer": "cli",
+        "summary": "Run '--hide -m ds_task_update.bas' ending with Quit."
+      },
+      "mcp_tools": [
+        "open_project",
+        "run_app_script",
+        "read_results",
+        "parse_result"
+      ],
+      "key_apis": [
+        "Project.schematic",
+        "SimulationTask.Update",
+        "Block.Create",
+        "ProjectFile.get_schematic"
+      ],
+      "pitfalls": [
+        "Use ProjectFile(path, allow_interactive=True).get_schematic() when reading Design Studio task curves rather than get_3d()."
+      ]
+    },
+    {
+      "task_id": "live_session_read_only_and_archive_inspection",
+      "title": "Read-Only Live GUI Session Attach & Offline .cst Archive Inspection",
+      "solvers": ["common"],
+      "apps": ["CST Studio Suite", "01_cst_studio_suite"],
+      "keywords": [
+        "live_session_read_only_and_archive_inspection",
+        "attach",
+        "read only",
+        "inspect",
+        "archive",
+        "de\\x03\\x04",
+        "model.dib",
+        "project_info",
+        "view",
+        "screenshot"
+      ],
+      "recommended_path": {
+        "layer": "python_results + archive",
+        "summary": "For closed/offline .cst files, use archive_inspect (DE\\x03\\x04 header parser) or cst.results.ProjectFile without consuming solver seats. For live user sessions, attach with attach=True (DesignEnvironment.connect(pid)) in strict read-only mode with SHA-256 verification."
+      },
+      "fallback_path": {
+        "layer": "python_interface",
+        "summary": "Stage a copy of the project into a tokenized job workdir and open headlessly for view export (Plot.RestoreView + Plot.ZoomToStructure + Plot.ExportImage)."
+      },
+      "mcp_tools": [
+        "archive_inspect",
+        "project_info",
+        "read_results",
+        "capture_view",
+        "run_app_script"
+      ],
+      "key_apis": [
+        "DesignEnvironment.connect",
+        "cst.results.ProjectFile",
+        "Plot.RestoreView",
+        "Plot.ZoomToStructure",
+        "Plot.ExportImage"
+      ],
+      "pitfalls": [
+        "CST .cst files use a 34-byte 'DE\\x03\\x04' local entry header rather than standard 30-byte PKZIP; standard zipfile.ZipFile fails on packed .cst files.",
+        "Never call save, close, quit, add_to_history, or StoreParameter on an attached user session."
+      ]
+    }
+  ]
+}

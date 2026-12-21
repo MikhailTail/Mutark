@@ -1,0 +1,289 @@
+{
+  "schema_version": "1.0",
+  "pipelines": [
+    {
+      "pipeline_id": "pdn_transient_macromodel",
+      "aliases": [
+        "pdn",
+        "pdn_macromodel",
+        "powersi_idem_ads",
+        "pdn_droop_transient",
+        "powersi_to_idem_to_spice"
+      ],
+      "title": "PDN Broadband Extraction -> Passive Rational Macromodel -> Transient Droop",
+      "domain": "pdn",
+      "summary": "Extracts DC-anchored multi-port PDN S-parameters in Cadence PowerSI, fits a causal passive SPICE subcircuit in CST IdEM, and runs dynamic load-step voltage droop transient simulation in Keysight ADS (or Spectre).",
+      "when_to_use": "Use when evaluating time-domain PDN voltage droop, VRM + decap transient response, or chiplets/ASIC dynamic current steps from a physical .brd/.spd package or PCB.",
+      "skills_involved": [
+        "sigrity-simulation",
+        "cst-simulation",
+        "ads-simulation"
+      ],
+      "mcp_servers_involved": [
+        "sigrity-simulation",
+        "cst-simulation",
+        "ads-simulation"
+      ],
+      "handoff_formats": [
+        ".spd",
+        "*_DCfitted_Customized.sNp",
+        ".mod.h5",
+        ".cir",
+        ".ds"
+      ],
+      "steps": [
+        {
+          "step": 1,
+          "stage": "DC-Anchored PDN S-Parameter Extraction (PowerSI)",
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "mcp_tools": ["powersi_extract_sparams", "parse_result"],
+          "input_format": ".spd / .brd",
+          "output_format": "*_DCfitted_Customized.sNp (Touchstone with explicit 0 Hz DC row)",
+          "validation_gate": "Verify exported *_DCfitted_Customized.sNp starts at exactly 0 Hz, matches expected VRM/decap/sink port count, and exhibits physical DC resistance.",
+          "vendor_skill_rules_pointer": "Follow sigrity-simulation PowerSI rules: enable CalcDCPoint / DCfitted_Customized 0 Hz anchor, assign reference ground nets before extraction, and run headless with -noui -b -tcl."
+        },
+        {
+          "step": 2,
+          "stage": "Causal Passive Rational Macromodel Fitting & SPICE Export (CST IdEM)",
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "mcp_tools": [
+            "idem_fit",
+            "idem_passivity",
+            "idem_export_cir",
+            "idem_check_accuracy"
+          ],
+          "input_format": "*_DCfitted_Customized.sNp",
+          "output_format": ".mod.h5, passive .sNp, and SPICE subcircuit .cir",
+          "validation_gate": "Confirm max singular value sigma_max <= 1.0 across frequency, RMS fitting error within tolerance, DC point preserved (-DC 0), and exported .cir closes cleanly with .ends.",
+          "vendor_skill_rules_pointer": "Follow cst-simulation IdEM rules (Windows): pass -DC 0 to lock DC operating point, treat idemmp_*.exe exit codes 0 or 1 with non-empty .h5/.sNp/.cir as success (exit >= 2 as error), and verify .subckt ... .ends syntax."
+        },
+        {
+          "step": 3,
+          "stage": "Time-Domain Load-Step Transient Simulation (ADS Circuit / Spectre)",
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "mcp_tools": [
+            "touchstone_audit",
+            "run_circuit_netlist",
+            "parse_dataset"
+          ],
+          "input_format": "Passive .cir subcircuit (or audited passive .sNp) + VRM/decap/pulse netlist (.ckt / .scs)",
+          "output_format": ".ds dataset / transient voltage droop waveform summary",
+          "validation_gate": "Verify quiescent DC rail voltage at t=0 matches static IR expectation before measuring peak dynamic droop and settling ringdown.",
+          "vendor_skill_rules_pointer": "Follow ads-simulation transient netlist rules (or Spectre .scs batch runs): audit port order and Z0 before simulation and extract peak-to-peak rail droop from .ds."
+        }
+      ],
+      "correlation_notes": [
+        "Compare t=0 quiescent voltage drop of the transient simulation against sigrity-simulation.powerdc_irdrop under identical static current to catch port-mapping or ground-reference inversions early."
+      ]
+    },
+    {
+      "pipeline_id": "hsio_channel_extraction_to_eye",
+      "aliases": [
+        "hsio",
+        "hsio_channel",
+        "serdes_eye_pipeline",
+        "3dem_to_ads_channel",
+        "hfss_clarity_to_ads_ami"
+      ],
+      "title": "3D Layout EM Extraction -> Touchstone Quality Audit -> ADS IBIS-AMI Eye",
+      "domain": "hsio",
+      "summary": "Extracts broadband differential N-port S-parameters in Ansys HFSS 3D Layout or Cadence Clarity 3D, audits passivity/causality/Z0, and cascades with TX/RX IBIS-AMI models in Keysight ADS ChannelSim.",
+      "when_to_use": "Use for high-speed serial links (PCIe, Ethernet/PAM4, USB, UCIe, DDR) requiring 3D via/BGA/connector EM extraction followed by statistical or bit-by-bit eye and BER sign-off.",
+      "skills_involved": [
+        "ansys-simulation",
+        "sigrity-simulation",
+        "ads-simulation"
+      ],
+      "mcp_servers_involved": [
+        "ansys-simulation",
+        "sigrity-simulation",
+        "ads-simulation"
+      ],
+      "handoff_formats": [".aedb / .spd", ".s4p / .sNp", ".ibs / .ami", ".ds"],
+      "steps": [
+        {
+          "step": 1,
+          "stage": "Broadband 3D Layout Differential S-Parameter Extraction (HFSS 3D Layout or Clarity 3D)",
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "mcp_tools": [
+            "import_edb",
+            "create_setup",
+            "add_sweep",
+            "start_analysis",
+            "export_touchstone"
+          ],
+          "input_format": ".aedb (Ansys HFSS 3D Layout) or .spd (sigrity-simulation.clarity3d_layout_solve)",
+          "output_format": "Multi-port Touchstone .s4p / .sNp covering DC/low-freq knee through harmonics of Nyquist",
+          "validation_gate": "Confirm adaptive mesh convergence and continuous sweep down to DC/low-frequency knee without non-physical Sdd21 ripples.",
+          "vendor_skill_rules_pointer": "Follow ansys-simulation Hfss3dLayout port/sweep rules (or sigrity-simulation Clarity 3D rules: omit -LumpPortHeight on coaxial 3DFEMPort and rearrange port order consistently)."
+        },
+        {
+          "step": 2,
+          "stage": "Touchstone Passivity, Reciprocity & Port-Order Audit",
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "mcp_tools": ["touchstone_audit", "parse_result"],
+          "input_format": "Extracted .s4p / .sNp",
+          "output_format": "Structured audit report (sigma_max, reciprocity delta, DC extrapolation readiness, Z0)",
+          "validation_gate": "Require sigma_max(S) <= 1.0 (or within solver passivity tolerance), monotonic frequency grid, and verified thru/near-end/far-end port pairing.",
+          "vendor_skill_rules_pointer": "Follow ads-simulation Touchstone rules (and cst-simulation.idem_passivity if passivity enforcement is needed prior to convolution)."
+        },
+        {
+          "step": 3,
+          "stage": "Cascaded Channel Simulation with TX/RX IBIS-AMI Equalization (ADS ChannelSim)",
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "mcp_tools": ["run_circuit_netlist", "parse_dataset"],
+          "input_format": "Audited .sNp blocks + TX/RX .ibs/.ami models + ChannelSim netlist (.ckt)",
+          "output_format": ".ds dataset with eye height, eye width, jitter breakdown, and BER bathtub curves",
+          "validation_gate": "Confirm differential thru mapping (P1->P2 / P1->P3 per Touchstone convention) matches Sdd21 insertion loss before reading open eye metrics.",
+          "vendor_skill_rules_pointer": "Follow ads-simulation ChannelSim rules: quote IbisFile and EyeDiff_Probe paths and validate differential port pin order."
+        }
+      ],
+      "correlation_notes": [
+        "Always check mixed-mode Sdd21 DC/low-frequency thru gain (~0 dB for continuous thru traces, open for AC-coupled links without cap models) before trusting eye diagrams."
+      ]
+    },
+    {
+      "pipeline_id": "pcb_cross_tool_correlation",
+      "aliases": [
+        "pcb",
+        "pcb_correlation",
+        "allegro_to_cst_hfss",
+        "brd_extracta_reconstruction",
+        "layout_cross_solver_correlation"
+      ],
+      "title": "Allegro .brd -> extracta / .spd -> CST PCB Studio or Ansys HFSS Cross-Tool Correlation",
+      "domain": "pcb",
+      "summary": "Extracts deterministic stackup, net, padstack, trace, shape, and void geometry from a Cadence Allegro .brd via extracta/.spd and reconstructs or imports the identical ROI in CST PCB Studio or Ansys HFSS 3D Layout for S-parameter correlation.",
+      "when_to_use": "Use when correlating S-parameters or impedance of a physical Allegro .brd layout across two independent 3D EM field solvers (Cadence, CST, Ansys).",
+      "skills_involved": [
+        "cadence-allegro",
+        "sigrity-simulation",
+        "cst-simulation",
+        "ansys-simulation",
+        "ads-simulation"
+      ],
+      "mcp_servers_involved": [
+        "sigrity-simulation",
+        "cst-simulation",
+        "ansys-simulation",
+        "ads-simulation"
+      ],
+      "handoff_formats": [".brd", "extracta ASCII .txt", ".spd", ".cst / .aedb", ".sNp"],
+      "steps": [
+        {
+          "step": 1,
+          "stage": "Golden Allegro .brd Inspection & ASCII / .spd Extraction",
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "mcp_tools": ["allegro_extracta", "translate_to_spd"],
+          "input_format": "Cadence Allegro .brd (authored or verified via cadence-allegro)",
+          "output_format": "ASCII stackup/net/shape/via tables + translated .spd database",
+          "validation_gate": "Verify dielectric layer thicknesses, copper conductivities, antipad radii, and plane void coordinates match the source .brd stackup.",
+          "vendor_skill_rules_pointer": "Follow cadence-allegro layer equivalence rules and sigrity-simulation extracta/brd2spd rules (put CDS_SPB_ROOT/tools/bin on PATH; note .spd thicknesses are in meters)."
+        },
+        {
+          "step": 2,
+          "stage": "Target Solver PCB Reconstruction or EDB Import & 3D EM Solve",
+          "skill": "cst-simulation",
+          "mcp_server": "cst-simulation",
+          "mcp_tools": [
+            "build_pcb_layout",
+            "run_solver",
+            "export_touchstone"
+          ],
+          "input_format": "Extracted geometry spec / ODB++ / IPC-2581 (or .aedb for ansys-simulation.import_edb)",
+          "output_format": "Solved .cst / .aedb project + exported .sNp",
+          "validation_gate": "Confirm zero void-winding import errors, 1:1 net/via/layer parity against Step 1, and clean port de-embedding/reference planes.",
+          "vendor_skill_rules_pointer": "Follow cst-simulation PCB rules: enforce clockwise (CW) void polygon winding before CST import_pcb (res=5 guard); for Ansys, follow ansys-simulation PyEDB Cell.cutout ordering."
+        },
+        {
+          "step": 3,
+          "stage": "Cross-Solver Touchstone S-Parameter Audit & Delta Correlation",
+          "skill": "ads-simulation",
+          "mcp_server": "ads-simulation",
+          "mcp_tools": ["touchstone_audit", "parse_result"],
+          "input_format": "Touchstone .sNp files from Sigrity/Clarity, CST, and/or Ansys HFSS",
+          "output_format": "Passivity/Z0 audit + frequency-by-frequency |Delta S_ij| correlation summary",
+          "validation_gate": "Verify identical reference impedance Z0 (e.g. 50 ohm) and identical port numbering across all compared .sNp files before computing magnitude/phase deltas.",
+          "vendor_skill_rules_pointer": "Follow ads-simulation Touchstone audit rules and em-tool-router Z0/ABCD comparison scripts."
+        }
+      ],
+      "correlation_notes": [
+        "Most cross-tool S-parameter discrepancies stem from mismatched plane void winding (missing antipads), copper thickness/conductivity units, or lumped vs wave port reference inductance."
+      ]
+    },
+    {
+      "pipeline_id": "dc_ir_cross_solver_correlation",
+      "aliases": [
+        "dcir",
+        "dc_ir_correlation",
+        "dcir_correlation",
+        "powerdc_siwave_q3d",
+        "dc_resistance_correlation",
+        "irdrop_cross_check"
+      ],
+      "title": "Cadence PowerDC <-> Ansys SIwave-DC / Q3D Cross-Solver DC IR & Loop Resistance Correlation",
+      "domain": "dcir",
+      "summary": "Runs static DC IR-drop and VRM-to-sink loop resistance (RM) in Cadence PowerDC and cross-correlates against Ansys SIwave-DC or Ansys Q3D Extractor under matched copper conductivity, via plating, and terminal grouping.",
+      "when_to_use": "Use for high-current rail sign-off where sub-milliohm VRM-to-sink path resistance and worst-case sink voltage drop require independent dual-vendor verification.",
+      "skills_involved": ["sigrity-simulation", "ansys-simulation"],
+      "mcp_servers_involved": ["sigrity-simulation", "ansys-simulation"],
+      "handoff_formats": [".spd / .brd", ".aedb / .aedt", "SimulationResult.xml", ".csv"],
+      "steps": [
+        {
+          "step": 1,
+          "stage": "Primary Board/Package DC IR & Resistance Measurement (PowerDC)",
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "mcp_tools": [
+            "powerdc_irdrop",
+            "powerdc_resistance_measurement",
+            "parse_result"
+          ],
+          "input_format": ".spd / .brd with VRM voltage, sense node, discrete passives, and sink currents",
+          "output_format": "SimulationResult.xml / CSV table of loop resistance (mOhm), sink voltages, and via currents",
+          "validation_gate": "Confirm PowerDC convergence, non-zero VRM total current matching sum of active sinks, and zeroed sink currents during pure RM runs.",
+          "vendor_skill_rules_pointer": "Follow sigrity-simulation PowerDC rules: pass -PSPowerDC in batch, zero sink currents for RM mode, and close .spd blocks with .EndPowerDC."
+        },
+        {
+          "step": 2,
+          "stage": "Independent DC Correlation Solve (Ansys SIwave-DC or Q3D Extractor)",
+          "skill": "ansys-simulation",
+          "mcp_server": "ansys-simulation",
+          "mcp_tools": [
+            "inspect_edb",
+            "import_edb",
+            "create_setup",
+            "start_analysis",
+            "export_report_data",
+            "execute_pyaedt"
+          ],
+          "input_format": "Matching .aedb layout (SIwave-DC) or 3D conductor cutout .aedt (Q3D Extractor)",
+          "output_format": "Exported DC resistance matrix / sink voltage & current-density report (.csv)",
+          "validation_gate": "Verify identical copper conductivity at operating temperature, identical via barrel plating thickness, and identical pin-group shorting at VRM/sink terminals.",
+          "vendor_skill_rules_pointer": "Follow ansys-simulation SIwave-DC and Q3D rules: pop Freq from Q3D default_intrinsics when exporting pure DC resistance and execute Windows batchsolve if Linux COM engines are unavailable."
+        },
+        {
+          "step": 3,
+          "stage": "Loop Resistance & Sink Voltage Parity Reconciliation",
+          "skill": "sigrity-simulation",
+          "mcp_server": "sigrity-simulation",
+          "mcp_tools": ["parse_result"],
+          "input_format": "PowerDC SimulationResult.xml + Ansys SIwave/Q3D CSV exports",
+          "output_format": "Rail-by-rail R_loop (mOhm) and Delta_V (mV) parity table",
+          "validation_gate": "Flag any >5% loop-resistance divergence and inspect via plating thickness, solder-ball/pad contact area, or sense-line placement before sign-off.",
+          "vendor_skill_rules_pointer": "Cross-check both sigrity-simulation and ansys-simulation terminal pin-grouping definitions (equipotential group vs per-pin current source)."
+        }
+      ],
+      "correlation_notes": [
+        "Ensure both solvers use identical temperature-adjusted copper conductivity (e.g. 25 C vs 85 C) and identical equipotential pin grouping at BGA/VRM pads."
+      ]
+    }
+  ]
+}

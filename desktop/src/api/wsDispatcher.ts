@@ -172,6 +172,7 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
             outcome: p.outcome,
             cancelled: p.outcome === 'cancelled',
             ...(Array.isArray(p.images) && p.images.length > 0 ? { images: p.images } : {}),
+            ...(p.mcpMeta && typeof p.mcpMeta === 'object' ? { mcpMeta: p.mcpMeta } : {}),
           },
         })
         break

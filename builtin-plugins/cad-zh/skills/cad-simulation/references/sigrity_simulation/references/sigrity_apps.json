@@ -1,0 +1,1571 @@
+{
+  "schema_version": "1.0",
+  "server_name": "sigrity-simulation",
+  "app_count": 26,
+  "total_apps": 26,
+  "description": "Start Menu application registry for Cadence Sigrity Systems Analysis covering 23 headless-batch-capable applications and 3 GUI-only desktop utilities.",
+  "empirical_cli_families": {
+    "classic_sigrity": {
+      "flag_pattern": "<exe> -noui -b [-PS<suite>] [-wait:1] -tcl|-py <script>",
+      "exit_command_tcl": "sigrity::exit",
+      "xcitepi_exit_command_tcl": "xpi_exit"
+    },
+    "cli11_workbench": {
+      "flag_pattern": "<exe> -b -n tcl|py <script>",
+      "exit_command_tcl": "sigrity::close exe",
+      "apps": [
+        "Clarity3DWorkbench.exe",
+        "FDTDDesigner.exe",
+        "Celsius3D.exe",
+        "CelsiusCFD.exe"
+      ]
+    },
+    "console_companions": {
+      "apps": [
+        "AmLibGen.exe",
+        "BbsCon.exe",
+        "Dsn2SpdCon.exe",
+        "Gds2SpdCon.exe",
+        "Ndd2SpdCon.exe",
+        "Oasis2SpdCon.exe",
+        "Pads2SpdCon.exe",
+        "Rif2SpdCon.exe",
+        "SPDLinksCon.exe",
+        "XcitePICon.exe",
+        "Commander.exe",
+        "cda.exe"
+      ]
+    }
+  },
+  "apps": [
+    {
+      "index": 1,
+      "key": "amm",
+      "name": "Analysis Model Manager",
+      "display_name": "Analysis Model Manager",
+      "slug": "01_amm",
+      "shortcut_name": "Analysis Model Manager",
+      "shortcut_rel_path": "Analysis Model Manager.lnk",
+      "aliases": [
+        "Analysis Model Manager",
+        "01_amm",
+        "amm",
+        "Amm",
+        "AmLibGen",
+        "tools\\bin\\Amm.exe",
+        "tools\\bin\\AmLibGen.exe"
+      ],
+      "category": "Layout_AMM_Suite",
+      "group": "Layout_AMM_Suite",
+      "exe_rel": "tools\\bin\\Amm.exe",
+      "gui_exe_rel": "tools\\bin\\Amm.exe",
+      "batch_exe_rel": "tools\\bin\\AmLibGen.exe",
+      "console_companion_exe_rel": "tools\\bin\\AmLibGen.exe",
+      "cli_family": "classic_sigrity_companion",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\bin\\AmLibGen.exe -b -SourceFile <input.xls>",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli",
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Analysis Model Manager",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Amm.exe opens the Analysis Model Manager GUI directly; headless spreadsheet library generation runs through companion tools\\bin\\AmLibGen.exe -b -SourceFile <input.xls>, and headless .amm library inspection runs via PowerDC Tcl (sigrity::open ammLibrary ... -e) or AMM Python workflows."
+    },
+    {
+      "index": 2,
+      "key": "broadband_spice",
+      "name": "Broadband SPICE",
+      "display_name": "Broadband SPICE",
+      "slug": "02_broadband_spice",
+      "shortcut_name": "Broadband SPICE",
+      "shortcut_rel_path": "Broadband SPICE.lnk",
+      "aliases": [
+        "Broadband SPICE",
+        "02_broadband_spice",
+        "broadband_spice",
+        "BroadbandSPICE",
+        "BbsCon",
+        "bbs",
+        "tools\\bin\\BroadbandSPICE.exe",
+        "tools\\bin\\BbsCon.exe"
+      ],
+      "category": "SI_EM",
+      "group": "SI_EM",
+      "exe_rel": "tools\\bin\\BroadbandSPICE.exe",
+      "gui_exe_rel": "tools\\bin\\BroadbandSPICE.exe",
+      "batch_exe_rel": "tools\\bin\\BbsCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\BbsCon.exe",
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSBroadbandSPICE"
+      ],
+      "working_batch_form": "tools\\bin\\BbsCon.exe -b [-PSBroadbandSPICE] -Checking <input.sNp> (or tools\\bin\\BroadbandSPICE.exe -b -PSBroadbandSPICE -py <script.py>)",
+      "batch_flags": [
+        "-b",
+        "-PSBroadbandSPICE"
+      ],
+      "batch_argv_template": [
+        "{gui_exe}",
+        "-noui",
+        "-b",
+        "-PSBroadbandSPICE",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSBroadbandSPICE",
+      "license_suite": "BroadbandSPICE",
+      "script_languages": [
+        "cli",
+        "python",
+        "tcl"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Supports console companion BbsCon.exe -b -Checking <file.sNp> as well as BroadbandSPICE.exe -noui -b -PSBroadbandSPICE -py|-tcl <script>."
+    },
+    {
+      "index": 3,
+      "key": "dsn2spd",
+      "name": "Dsn2Spd",
+      "display_name": "Dsn to Spd",
+      "slug": "03_dsn2spd",
+      "shortcut_name": "Dsn to Spd",
+      "shortcut_rel_path": "CAD Translators\\Dsn to Spd.lnk",
+      "aliases": [
+        "Dsn2Spd",
+        "Dsn to Spd",
+        "03_dsn2spd",
+        "dsn2spd",
+        "Dsn2SpdCon",
+        "tools\\bin\\Dsn2Spd.exe",
+        "tools\\bin\\Dsn2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Dsn2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Dsn2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Dsn2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Dsn2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Dsn2SpdCon.exe -b <input.dsn> <output.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Sigrity - DSN to SPD Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the DSN-to-SPD GUI directly without a license suite modal; headless translation runs via console companion Dsn2SpdCon.exe -b."
+    },
+    {
+      "index": 4,
+      "key": "gds2spd",
+      "name": "Gds2Spd",
+      "display_name": "Gds to Spd",
+      "slug": "04_gds2spd",
+      "shortcut_name": "Gds to Spd",
+      "shortcut_rel_path": "CAD Translators\\Gds to Spd.lnk",
+      "aliases": [
+        "Gds2Spd",
+        "Gds to Spd",
+        "04_gds2spd",
+        "gds2spd",
+        "Gds2SpdCon",
+        "tools\\bin\\Gds2Spd.exe",
+        "tools\\bin\\Gds2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Gds2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Gds2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Gds2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Gds2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Gds2SpdCon.exe -b -gds <in.gds> -map <map> -tech <tech> -spd <out.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Sigrity - GDS to SPD Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the GDS-to-SPD GUI directly without a license suite modal; headless GDSII translation runs via console companion Gds2SpdCon.exe -b."
+    },
+    {
+      "index": 5,
+      "key": "ndd2spd",
+      "name": "Ndd2Spd",
+      "display_name": "Ndd to Spd",
+      "slug": "05_ndd2spd",
+      "shortcut_name": "Ndd to Spd",
+      "shortcut_rel_path": "CAD Translators\\Ndd to Spd.lnk",
+      "aliases": [
+        "Ndd2Spd",
+        "Ndd to Spd",
+        "05_ndd2spd",
+        "ndd2spd",
+        "Ndd2SpdCon",
+        "tools\\bin\\Ndd2Spd.exe",
+        "tools\\bin\\Ndd2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Ndd2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Ndd2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Ndd2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Ndd2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Ndd2SpdCon.exe -b <input.ndd> <output.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Sigrity - NDD to SPD Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the NDD-to-SPD GUI directly without a license suite modal; headless NDD translation runs via console companion Ndd2SpdCon.exe -b."
+    },
+    {
+      "index": 6,
+      "key": "oasis2spd",
+      "name": "Oasis2Spd",
+      "display_name": "Oasis to Spd",
+      "slug": "06_oasis2spd",
+      "shortcut_name": "Oasis to Spd",
+      "shortcut_rel_path": "CAD Translators\\Oasis to Spd.lnk",
+      "aliases": [
+        "Oasis2Spd",
+        "Oasis to Spd",
+        "06_oasis2spd",
+        "oasis2spd",
+        "Oasis2SpdCon",
+        "tools\\bin\\Oasis2Spd.exe",
+        "tools\\bin\\Oasis2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Oasis2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Oasis2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Oasis2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Oasis2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Oasis2SpdCon.exe -b -oasis <in.oas> -map <map> -tech <tech> -spd <out.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Sigrity - OASIS to SPD Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the OASIS-to-SPD GUI directly without a license suite modal; headless OASIS translation runs via console companion Oasis2SpdCon.exe -b."
+    },
+    {
+      "index": 7,
+      "key": "pads2spd",
+      "name": "Pads2Spd",
+      "display_name": "Pads to Spd",
+      "slug": "07_pads2spd",
+      "shortcut_name": "Pads to Spd",
+      "shortcut_rel_path": "CAD Translators\\Pads to Spd.lnk",
+      "aliases": [
+        "Pads2Spd",
+        "Pads to Spd",
+        "07_pads2spd",
+        "pads2spd",
+        "Pads2SpdCon",
+        "tools\\bin\\Pads2Spd.exe",
+        "tools\\bin\\Pads2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Pads2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Pads2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Pads2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Pads2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Pads2SpdCon.exe -b <input.asc> <output.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Sigrity - PADS to SPD Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the PADS-to-SPD GUI directly without a license suite modal; headless PADS layout translation runs via console companion Pads2SpdCon.exe -b."
+    },
+    {
+      "index": 8,
+      "key": "rif2spd",
+      "name": "Rif2Spd",
+      "display_name": "Rif to Spd",
+      "slug": "08_rif2spd",
+      "shortcut_name": "Rif to Spd",
+      "shortcut_rel_path": "CAD Translators\\Rif to Spd.lnk",
+      "aliases": [
+        "Rif2Spd",
+        "Rif to Spd",
+        "08_rif2spd",
+        "rif2spd",
+        "Rif2SpdCon",
+        "tools\\bin\\Rif2Spd.exe",
+        "tools\\bin\\Rif2SpdCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\Rif2Spd.exe",
+      "gui_exe_rel": "tools\\bin\\Rif2Spd.exe",
+      "batch_exe_rel": "tools\\bin\\Rif2SpdCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\Rif2SpdCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSLNK"
+      ],
+      "working_batch_form": "tools\\bin\\Rif2SpdCon.exe -b <input.rif> <output.spd> [-log <file.log>]",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Rif2Spd Translator",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSSLNK opens the Rif2Spd GUI directly without a license suite modal; headless RIF translation runs via console companion Rif2SpdCon.exe -b."
+    },
+    {
+      "index": 9,
+      "key": "spdlinks",
+      "name": "SPDLinks",
+      "display_name": "SPDLinks",
+      "slug": "09_spdlinks",
+      "shortcut_name": "SPDLinks",
+      "shortcut_rel_path": "CAD Translators\\SPDLinks.lnk",
+      "aliases": [
+        "SPDLinks",
+        "09_spdlinks",
+        "spdlinks",
+        "SPDLinksCon",
+        "tools\\bin\\SPDLinks.exe",
+        "tools\\bin\\SPDLinksCon.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\SPDLinks.exe",
+      "gui_exe_rel": "tools\\bin\\SPDLinks.exe",
+      "batch_exe_rel": "tools\\bin\\SPDLinksCon.exe",
+      "console_companion_exe_rel": "tools\\bin\\SPDLinksCon.exe",
+      "cli_family": "translator_con",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\bin\\SPDLinksCon.exe -b -[brd|mcm|sip|pcf|ftf] <input_cad> <output.spd>",
+      "batch_flags": [
+        "-b"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b"
+      ],
+      "license_flag": "-PSSLNK",
+      "license_suite": "SLNK",
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Choose License Suites",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "SPDLinks.exe enters CLI translation mode whenever argc > 1, so GUI launches must pass zero arguments (opening 'Choose License Suites'); headless CAD-to-SPD translation (.brd, .mcm, .sip, .pcf, .ftf) runs via SPDLinksCon.exe -b."
+    },
+    {
+      "index": 10,
+      "key": "cadence_help",
+      "name": "Cadence Help",
+      "display_name": "Cadence Help",
+      "slug": "10_cadence_help",
+      "shortcut_name": "Cadence Help",
+      "shortcut_rel_path": "Cadence Help.lnk",
+      "aliases": [
+        "Cadence Help",
+        "10_cadence_help",
+        "cadence_help",
+        "cda",
+        "Doc Assistant",
+        "tools\\cda\\bin\\cda.exe"
+      ],
+      "category": "Layout_AMM_Suite",
+      "group": "Layout_AMM_Suite",
+      "exe_rel": "tools\\cda\\bin\\cda.exe",
+      "gui_exe_rel": "tools\\cda\\bin\\cda.exe",
+      "batch_exe_rel": "tools\\cda\\bin\\cda.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "cda_assistant",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\cda\\bin\\cda.exe -version (or tools\\cda\\bin\\cda.exe -help)",
+      "batch_flags": [
+        "-version",
+        "-help"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-version"
+      ],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Doc Assistant",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Supports -version and -help CLI flags without requiring a solver license; GUI opens Doc Assistant."
+    },
+    {
+      "index": 11,
+      "key": "celsius_ec_control_center",
+      "name": "Celsius EC Solver Control Center",
+      "display_name": "Celsius EC Solver Control Center",
+      "slug": "11_celsius_ec_control_center",
+      "shortcut_name": "Celsius EC Solver Control Center",
+      "shortcut_rel_path": "Celsius EC Solver Control Center.lnk",
+      "aliases": [
+        "Celsius EC Solver Control Center",
+        "11_celsius_ec_control_center",
+        "celsius_ec_control_center",
+        "ControlCentre",
+        "tools\\CelsiusECSolver\\ControlCentre.exe"
+      ],
+      "category": "Thermal",
+      "group": "Thermal",
+      "exe_rel": "tools\\CelsiusECSolver\\ControlCentre.exe",
+      "gui_exe_rel": "tools\\CelsiusECSolver\\ControlCentre.exe",
+      "batch_exe_rel": null,
+      "console_companion_exe_rel": null,
+      "cli_family": "gui_only",
+      "modes": [
+        "gui"
+      ],
+      "batch_capable": false,
+      "gui_only": true,
+      "gui_args": [
+        "-show"
+      ],
+      "working_batch_form": null,
+      "batch_flags": [],
+      "batch_argv_template": [],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Celsius EC Solver Control Centre",
+      "verify_level": "L1+L3",
+      "expected_levels": [
+        "L1",
+        "L3"
+      ],
+      "notes": "GUI-only queue and job monitor launched with ControlCentre.exe -show; use Celsius EC Solver (Commander.exe) for headless thermal jobs."
+    },
+    {
+      "index": 12,
+      "key": "celsius_ec_solver",
+      "name": "Celsius EC Solver",
+      "display_name": "Celsius EC Solver",
+      "slug": "12_celsius_ec_solver",
+      "shortcut_name": "Celsius EC Solver",
+      "shortcut_rel_path": "Celsius EC Solver.lnk",
+      "aliases": [
+        "Celsius EC Solver",
+        "12_celsius_ec_solver",
+        "celsius_ec_solver",
+        "CelsiusECSolver",
+        "Commander",
+        "tools\\CelsiusECSolver\\CelsiusECSolver.exe",
+        "tools\\CelsiusECSolver\\Commander.exe"
+      ],
+      "category": "Thermal",
+      "group": "Thermal",
+      "exe_rel": "tools\\CelsiusECSolver\\CelsiusECSolver.exe",
+      "gui_exe_rel": "tools\\CelsiusECSolver\\CelsiusECSolver.exe",
+      "batch_exe_rel": "tools\\CelsiusECSolver\\Commander.exe",
+      "console_companion_exe_rel": "tools\\CelsiusECSolver\\Commander.exe",
+      "cli_family": "commander_json",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\CelsiusECSolver\\Commander.exe [-jsonlog] \"<commands.json>\"",
+      "batch_flags": [
+        "-jsonlog"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-jsonlog",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "Celsius_EC_SolverG",
+      "script_languages": [
+        "json",
+        "cli"
+      ],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "CelsiusECSolver",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Headless electronics cooling runs execute via companion tools\\CelsiusECSolver\\Commander.exe -jsonlog <commands.json>."
+    },
+    {
+      "index": 13,
+      "key": "celsius_studio",
+      "name": "Celsius Studio",
+      "display_name": "Celsius Studio",
+      "slug": "13_celsius_studio",
+      "shortcut_name": "Celsius Studio",
+      "shortcut_rel_path": "Celsius Studio.lnk",
+      "aliases": [
+        "Celsius Studio",
+        "13_celsius_studio",
+        "celsius_studio",
+        "CelsiusStudio",
+        "Celsius3D",
+        "CelsiusCFD",
+        "tools\\bin\\CelsiusStudio.exe",
+        "tools\\bin\\Celsius3D.exe",
+        "tools\\bin\\CelsiusCFD.exe"
+      ],
+      "category": "Thermal",
+      "group": "Thermal",
+      "exe_rel": "tools\\bin\\CelsiusStudio.exe",
+      "gui_exe_rel": "tools\\bin\\CelsiusStudio.exe",
+      "batch_exe_rel": "tools\\bin\\Celsius3D.exe",
+      "console_companion_exe_rel": "tools\\bin\\Celsius3D.exe",
+      "cli_family": "cli11_workbench",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [],
+      "working_batch_form": "tools\\bin\\Celsius3D.exe -b -n tcl <script.tcl> (or tools\\bin\\Celsius3D.exe -v / tools\\bin\\CelsiusCFD.exe -b -n tcl <script.tcl>)",
+      "batch_flags": [
+        "-b",
+        "-n",
+        "tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b",
+        "-n",
+        "{lang}",
+        "{script}"
+      ],
+      "license_flag": null,
+      "license_suite": "Celsius_Thermal_Solver_3D",
+      "script_languages": [
+        "tcl",
+        "python",
+        "cli"
+      ],
+      "exit_command": "sigrity::close exe",
+      "exit_command_tcl": "sigrity::close exe",
+      "gui_window_title": "Cadence Celsius Thermal Solver",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "CelsiusStudio.exe is the unified GUI launcher; headless 3D/CFD solves run via Celsius3D.exe or CelsiusCFD.exe using -b -n tcl|py <script> and exit via sigrity::close exe."
+    },
+    {
+      "index": 14,
+      "key": "clarity_3d_layout",
+      "name": "Clarity 3D Layout",
+      "display_name": "Clarity 3D Layout",
+      "slug": "14_clarity_3d_layout",
+      "shortcut_name": "Clarity 3D Layout",
+      "shortcut_rel_path": "Clarity 3D Layout.lnk",
+      "aliases": [
+        "Clarity 3D Layout",
+        "14_clarity_3d_layout",
+        "clarity_3d_layout",
+        "clarity3d_layout",
+        "Clarity3DLayout",
+        "tools\\bin\\Clarity3DLayout.exe"
+      ],
+      "category": "SI_EM",
+      "group": "SI_EM",
+      "exe_rel": "tools\\bin\\Clarity3DLayout.exe",
+      "gui_exe_rel": "tools\\bin\\Clarity3DLayout.exe",
+      "batch_exe_rel": "tools\\bin\\Clarity3DLayout.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSClarity_3DSolverG",
+        "-wait:1"
+      ],
+      "working_batch_form": "tools\\bin\\Clarity3DLayout.exe -noui -b [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-wait:1",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-wait:1",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSClarity_3DSolverG",
+      "license_suite": "Clarity_3DSolverG",
+      "script_languages": [
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Never pass -PSPowerSI_II to Clarity3DLayout.exe in batch mode; GUI launches cleanly with -PSClarity_3DSolverG -wait:1 and batch runs via Clarity3DLayout.exe -noui -b -wait:1 -tcl <script.tcl> exiting with sigrity::exit."
+    },
+    {
+      "index": 15,
+      "key": "clarity_3d_transient",
+      "name": "Clarity 3D Transient Solver",
+      "display_name": "Clarity 3D Transient Solver",
+      "slug": "15_clarity_3d_transient",
+      "shortcut_name": "Clarity 3D Transient Solver",
+      "shortcut_rel_path": "Clarity 3D Transient Solver.lnk",
+      "aliases": [
+        "Clarity 3D Transient Solver",
+        "15_clarity_3d_transient",
+        "clarity_3d_transient",
+        "clarity3d_transient",
+        "FDTDDesigner",
+        "tools\\bin\\FDTDDesigner.exe"
+      ],
+      "category": "SI_EM",
+      "group": "SI_EM",
+      "exe_rel": "tools\\bin\\FDTDDesigner.exe",
+      "gui_exe_rel": "tools\\bin\\FDTDDesigner.exe",
+      "batch_exe_rel": "tools\\bin\\FDTDDesigner.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "cli11_workbench",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSClarity_FDTD_G"
+      ],
+      "working_batch_form": "tools\\bin\\FDTDDesigner.exe -b -n tcl <script.tcl> (or -b -n py <script.py> or -v)",
+      "batch_flags": [
+        "-b",
+        "-n",
+        "tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b",
+        "-n",
+        "{lang}",
+        "{script}"
+      ],
+      "license_flag": "-PSClarity_FDTD_G",
+      "license_suite": "Clarity_FDTD_G",
+      "script_languages": [
+        "tcl",
+        "python",
+        "cli"
+      ],
+      "exit_command": "sigrity::close exe",
+      "exit_command_tcl": "sigrity::close exe",
+      "gui_window_title": "FDTDDesigner",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Uses the modern CLI11 interface (-b -n tcl|py <script>, -v, -h) and exits cleanly via sigrity::close exe; GUI accepts -PSClarity_FDTD_G."
+    },
+    {
+      "index": 16,
+      "key": "clarity_3d_workbench",
+      "name": "Clarity 3D Workbench",
+      "display_name": "Clarity 3D Workbench",
+      "slug": "16_clarity_3d_workbench",
+      "shortcut_name": "Clarity 3D Workbench",
+      "shortcut_rel_path": "Clarity 3D Workbench.lnk",
+      "aliases": [
+        "Clarity 3D Workbench",
+        "16_clarity_3d_workbench",
+        "clarity_3d_workbench",
+        "clarity3d_workbench",
+        "Clarity3DWorkbench",
+        "tools\\bin\\Clarity3DWorkbench.exe"
+      ],
+      "category": "SI_EM",
+      "group": "SI_EM",
+      "exe_rel": "tools\\bin\\Clarity3DWorkbench.exe",
+      "gui_exe_rel": "tools\\bin\\Clarity3DWorkbench.exe",
+      "batch_exe_rel": "tools\\bin\\Clarity3DWorkbench.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "cli11_workbench",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSClarity_3DSolverG"
+      ],
+      "working_batch_form": "tools\\bin\\Clarity3DWorkbench.exe -b -n tcl <script.tcl> (or -b -n py <script.py> or -v)",
+      "batch_flags": [
+        "-b",
+        "-n",
+        "tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b",
+        "-n",
+        "{lang}",
+        "{script}"
+      ],
+      "license_flag": "-PSClarity_3DSolverG",
+      "license_suite": "Clarity_3DSolverG",
+      "script_languages": [
+        "tcl",
+        "python",
+        "cli"
+      ],
+      "exit_command": "sigrity::close exe",
+      "exit_command_tcl": "sigrity::close exe",
+      "gui_window_title": "Clarity 3D Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Passing -PSClarity_3DSolverG in GUI mode opens the main window directly without the 'Choose License Suites' modal; batch rejects legacy -noui -b -tcl syntax (rc=1) and requires -b -n tcl|py <script> exiting via sigrity::close exe."
+    },
+    {
+      "index": 17,
+      "key": "layout_workbench",
+      "name": "LayoutWorkbench",
+      "display_name": "LayoutWorkbench",
+      "slug": "17_layout_workbench",
+      "shortcut_name": "LayoutWorkbench",
+      "shortcut_rel_path": "LayoutWorkbench.lnk",
+      "aliases": [
+        "LayoutWorkbench",
+        "Layout Workbench",
+        "17_layout_workbench",
+        "layout_workbench",
+        "tools\\bin\\LayoutWorkbench.exe"
+      ],
+      "category": "Layout_AMM_Suite",
+      "group": "Layout_AMM_Suite",
+      "exe_rel": "tools\\bin\\LayoutWorkbench.exe",
+      "gui_exe_rel": "tools\\bin\\LayoutWorkbench.exe",
+      "batch_exe_rel": "tools\\bin\\LayoutWorkbench.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSPowerSI_II"
+      ],
+      "working_batch_form": "tools\\bin\\LayoutWorkbench.exe -noui -b -PSPowerSI_II [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSPowerSI_II",
+        "-wait:1",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSPowerSI_II",
+        "-wait:1",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSPowerSI_II",
+      "license_suite": "PowerSI_II",
+      "script_languages": [
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Unified layout editor and Tcl/Python scripting environment supporting -PSPowerSI_II for GUI and -noui -b -PSPowerSI_II -wait:1 -tcl|-py for batch."
+    },
+    {
+      "index": 18,
+      "key": "optimizepi",
+      "name": "OptimizePI",
+      "display_name": "OptimizePI",
+      "slug": "18_optimizepi",
+      "shortcut_name": "OptimizePI",
+      "shortcut_rel_path": "OptimizePI.lnk",
+      "aliases": [
+        "OptimizePI",
+        "18_optimizepi",
+        "optimizepi",
+        "optimize_pi",
+        "tools\\bin\\OptimizePI.exe"
+      ],
+      "category": "PI",
+      "group": "PI",
+      "exe_rel": "tools\\bin\\OptimizePI.exe",
+      "gui_exe_rel": "tools\\bin\\OptimizePI.exe",
+      "batch_exe_rel": "tools\\bin\\OptimizePI.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSOptimizePI_20"
+      ],
+      "working_batch_form": "tools\\bin\\OptimizePI.exe -noui -b -PSOptimizePI_20 [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSOptimizePI_20",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSOptimizePI_20",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSOptimizePI_20",
+      "license_suite": "OptimizePI_20",
+      "script_languages": [
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Uses license suite flag -PSOptimizePI_20 (not -PSOptimizePI) and exits via sigrity::exit."
+    },
+    {
+      "index": 19,
+      "key": "powerdc",
+      "name": "PowerDC",
+      "display_name": "PowerDC",
+      "slug": "19_powerdc",
+      "shortcut_name": "PowerDC",
+      "shortcut_rel_path": "PowerDC.lnk",
+      "aliases": [
+        "PowerDC",
+        "19_powerdc",
+        "powerdc",
+        "pdc",
+        "tools\\bin\\PowerDC.exe"
+      ],
+      "category": "PI",
+      "group": "PI",
+      "exe_rel": "tools\\bin\\PowerDC.exe",
+      "gui_exe_rel": "tools\\bin\\PowerDC.exe",
+      "batch_exe_rel": "tools\\bin\\PowerDC.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSPowerDC"
+      ],
+      "working_batch_form": "tools\\bin\\PowerDC.exe -noui -b -PSPowerDC [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSPowerDC",
+        "-wait:1",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSPowerDC",
+        "-wait:1",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSPowerDC",
+      "license_suite": "PowerDC",
+      "script_languages": [
+        "tcl"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "DC IR-drop, resistance measurement, electro-thermal, and PowerTree batch Tcl host using -noui -b -PSPowerDC -wait:1 -tcl <script.tcl>."
+    },
+    {
+      "index": 20,
+      "key": "powersi",
+      "name": "PowerSI",
+      "display_name": "PowerSI",
+      "slug": "20_powersi",
+      "shortcut_name": "PowerSI",
+      "shortcut_rel_path": "PowerSI.lnk",
+      "aliases": [
+        "PowerSI",
+        "20_powersi",
+        "powersi",
+        "psi",
+        "tools\\bin\\PowerSI.exe"
+      ],
+      "category": "SI_EM",
+      "group": "SI_EM",
+      "exe_rel": "tools\\bin\\PowerSI.exe",
+      "gui_exe_rel": "tools\\bin\\PowerSI.exe",
+      "batch_exe_rel": "tools\\bin\\PowerSI.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSPowerSI_II"
+      ],
+      "working_batch_form": "tools\\bin\\PowerSI.exe -noui -b -PSPowerSI_II [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSPowerSI_II",
+        "-wait:1",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSPowerSI_II",
+        "-wait:1",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSPowerSI_II",
+      "license_suite": "PowerSI_II",
+      "script_languages": [
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "S-parameter extraction, Z-parameter PI, and TraceCheck batch solver using -noui -b -PSPowerSI_II -wait:1 -tcl|-py <script>."
+    },
+    {
+      "index": 21,
+      "key": "powertree",
+      "name": "PowerTree",
+      "display_name": "PowerTree",
+      "slug": "21_powertree",
+      "shortcut_name": "PowerTree",
+      "shortcut_rel_path": "PowerTree.lnk",
+      "aliases": [
+        "PowerTree",
+        "21_powertree",
+        "powertree",
+        "ptree",
+        "tools\\bin\\PowerTree.exe"
+      ],
+      "category": "PI",
+      "group": "PI",
+      "exe_rel": "tools\\bin\\PowerTree.exe",
+      "gui_exe_rel": "tools\\bin\\PowerTree.exe",
+      "batch_exe_rel": null,
+      "console_companion_exe_rel": null,
+      "cli_family": "gui_only",
+      "modes": [
+        "gui"
+      ],
+      "batch_capable": false,
+      "gui_only": true,
+      "gui_args": [
+        "-PSPowerDC"
+      ],
+      "working_batch_form": null,
+      "batch_flags": [],
+      "batch_argv_template": [],
+      "license_flag": "-PSPowerDC",
+      "license_suite": "PowerDC",
+      "script_languages": [],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "PowerTree",
+      "verify_level": "L1+L3",
+      "expected_levels": [
+        "L1",
+        "L3"
+      ],
+      "notes": "Standalone PowerTree.exe is GUI-only (invoking -noui -b crashes with 0xC0000409); pass -PSPowerDC to open the GUI directly without a license modal, and execute PowerTree batch Tcl commands inside PowerDC.exe or OptimizePI.exe."
+    },
+    {
+      "index": 22,
+      "key": "sigrity_suite_manager",
+      "name": "Sigrity Suite Manager",
+      "display_name": "Sigrity Suite Manager",
+      "slug": "22_sigrity_suite_manager",
+      "shortcut_name": "Sigrity Suite Manager",
+      "shortcut_rel_path": "Sigrity Suite Manager.lnk",
+      "aliases": [
+        "Sigrity Suite Manager",
+        "22_sigrity_suite_manager",
+        "sigrity_suite_manager",
+        "SigritySuiteManager",
+        "tools\\bin\\SigritySuiteManager.exe"
+      ],
+      "category": "Layout_AMM_Suite",
+      "group": "Layout_AMM_Suite",
+      "exe_rel": "tools\\bin\\SigritySuiteManager.exe",
+      "gui_exe_rel": "tools\\bin\\SigritySuiteManager.exe",
+      "batch_exe_rel": null,
+      "console_companion_exe_rel": "tools\\bin\\SigritySuiteCon.exe",
+      "cli_family": "gui_only",
+      "modes": [
+        "gui"
+      ],
+      "batch_capable": false,
+      "gui_only": true,
+      "gui_args": [],
+      "working_batch_form": null,
+      "batch_flags": [],
+      "batch_argv_template": [],
+      "license_flag": null,
+      "license_suite": null,
+      "script_languages": [],
+      "exit_command": null,
+      "exit_command_tcl": null,
+      "gui_window_title": "Cadence Sigrity Suite Manager",
+      "verify_level": "L1+L3",
+      "expected_levels": [
+        "L1",
+        "L3"
+      ],
+      "notes": "GUI license suite and shortcut manager; use check_license (lmutil lmstat) for headless license seat queries."
+    },
+    {
+      "index": 23,
+      "key": "spdgen",
+      "name": "Generator",
+      "display_name": "Generator",
+      "slug": "23_spdgen",
+      "shortcut_name": "Generator",
+      "shortcut_rel_path": "SPEED2000\\Generator.lnk",
+      "aliases": [
+        "Generator",
+        "23_spdgen",
+        "spdgen",
+        "SPDGEN",
+        "tools\\bin\\SPDGEN.exe"
+      ],
+      "category": "Translators_Generators",
+      "group": "Translators_Generators",
+      "exe_rel": "tools\\bin\\SPDGEN.exe",
+      "gui_exe_rel": "tools\\bin\\SPDGEN.exe",
+      "batch_exe_rel": "tools\\bin\\SPDGEN.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSSPDGEN"
+      ],
+      "working_batch_form": "tools\\bin\\SPDGEN.exe -noui -b -PSSpeedEMg [-wait:1] -tcl <script.tcl> (or tools\\bin\\SPDGEN.exe -b <file.spd>)",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSSpeedEMg",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSSpeedEMg",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSSPDGEN",
+      "license_suite": "SPDGEN",
+      "script_languages": [
+        "tcl",
+        "cli"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "GUI passes -PSSPDGEN; probe batch form uses -PSSpeedEMg (or direct -b <file.spd>). Exact batch suite checkout (-PSSpeedEMg vs -PSSPDGEN) is unverified when no SPDGEN/SpeedEMg license seat is available."
+    },
+    {
+      "index": 24,
+      "key": "t2b",
+      "name": "T2B",
+      "display_name": "T2B",
+      "slug": "24_t2b",
+      "shortcut_name": "T2B",
+      "shortcut_rel_path": "T2B.lnk",
+      "aliases": [
+        "T2B",
+        "24_t2b",
+        "t2b",
+        "tools\\bin\\T2B.exe"
+      ],
+      "category": "Package_IC",
+      "group": "Package_IC",
+      "exe_rel": "tools\\bin\\T2B.exe",
+      "gui_exe_rel": "tools\\bin\\T2B.exe",
+      "batch_exe_rel": "tools\\bin\\T2B.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PST2B"
+      ],
+      "working_batch_form": "tools\\bin\\T2B.exe -v (version) / tools\\bin\\T2B.exe -b -NoUI [-PST2B] <config.t2b>",
+      "batch_flags": [
+        "-b",
+        "-NoUI",
+        "-PST2B"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PST2B",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PST2B",
+      "license_suite": "T2B",
+      "script_languages": [
+        "cli",
+        "tcl"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "Transistor-to-Behavioral IBIS model converter supporting -v (license-free version print) and -b -NoUI -PST2B <config.t2b>."
+    },
+    {
+      "index": 25,
+      "key": "xcitepi",
+      "name": "XcitePI",
+      "display_name": "XcitePI",
+      "slug": "25_xcitepi",
+      "shortcut_name": "XcitePI",
+      "shortcut_rel_path": "XcitePI\\XcitePI.lnk",
+      "aliases": [
+        "XcitePI",
+        "25_xcitepi",
+        "xcitepi",
+        "XcitePICon",
+        "tools\\bin\\XcitePI.exe",
+        "tools\\bin\\XcitePICon.exe"
+      ],
+      "category": "Package_IC",
+      "group": "Package_IC",
+      "exe_rel": "tools\\bin\\XcitePI.exe",
+      "gui_exe_rel": "tools\\bin\\XcitePI.exe",
+      "batch_exe_rel": "tools\\bin\\XcitePICon.exe",
+      "console_companion_exe_rel": "tools\\bin\\XcitePICon.exe",
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSXcitePI_ExtractionC"
+      ],
+      "working_batch_form": "tools\\bin\\XcitePICon.exe -b -tcl <script.tcl> (or tools\\bin\\XcitePI.exe -noui -b -PSXcitePI_ExtractionC -tcl <script.tcl>)",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSXcitePI_ExtractionC",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-b",
+        "-PSXcitePI_ExtractionC",
+        "-tcl",
+        "{script}"
+      ],
+      "license_flag": "-PSXcitePI_ExtractionC",
+      "license_suite": "XcitePI_ExtractionC",
+      "script_languages": [
+        "tcl"
+      ],
+      "exit_command": "xpi_exit",
+      "exit_command_tcl": "xpi_exit",
+      "gui_window_title": "XcitePI",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "On-die / package extraction tool supporting console companion XcitePICon.exe -b -tcl <script.tcl> and exiting via xpi_exit."
+    },
+    {
+      "index": 26,
+      "key": "xtractim",
+      "name": "XtractIM",
+      "display_name": "XtractIM",
+      "slug": "26_xtractim",
+      "shortcut_name": "XtractIM",
+      "shortcut_rel_path": "XtractIM.lnk",
+      "aliases": [
+        "XtractIM",
+        "26_xtractim",
+        "xtractim",
+        "xim",
+        "tools\\bin\\XtractIM.exe"
+      ],
+      "category": "Package_IC",
+      "group": "Package_IC",
+      "exe_rel": "tools\\bin\\XtractIM.exe",
+      "gui_exe_rel": "tools\\bin\\XtractIM.exe",
+      "batch_exe_rel": "tools\\bin\\XtractIM.exe",
+      "console_companion_exe_rel": null,
+      "cli_family": "classic_sigrity",
+      "modes": [
+        "gui",
+        "headless"
+      ],
+      "batch_capable": true,
+      "gui_only": false,
+      "gui_args": [
+        "-PSXtractIM_20"
+      ],
+      "working_batch_form": "tools\\bin\\XtractIM.exe -noui -b -PSXtractIM_20 [-wait:1] -tcl <script.tcl>",
+      "batch_flags": [
+        "-noui",
+        "-b",
+        "-PSXtractIM_20",
+        "-wait:1",
+        "-tcl"
+      ],
+      "batch_argv_template": [
+        "{batch_exe}",
+        "-noui",
+        "-b",
+        "-PSXtractIM_20",
+        "-wait:1",
+        "{lang_flag}",
+        "{script}"
+      ],
+      "license_flag": "-PSXtractIM_20",
+      "license_suite": "XtractIM_20",
+      "script_languages": [
+        "tcl",
+        "python"
+      ],
+      "exit_command": "sigrity::exit",
+      "exit_command_tcl": "sigrity::exit",
+      "gui_window_title": "Layout Workbench",
+      "verify_level": "L1+L2+L3",
+      "expected_levels": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "notes": "IC package IBIS/RLC Broadband model extractor using -noui -b -PSXtractIM_20 -wait:1 -tcl|-py <script>."
+    }
+  ]
+}

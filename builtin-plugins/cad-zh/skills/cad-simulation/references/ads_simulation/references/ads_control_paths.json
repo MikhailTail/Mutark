@@ -1,0 +1,585 @@
+{
+  "schema_version": "1.0",
+  "description": "Single-source routing table mapping Keysight ADS circuit simulation, Momentum 3D planar EM, SIPro/PIPro/RFPro, TCD, LineCalc, Dataset/DDS post-processing, and bundled vendor MCP servers to ranked MCP tools and runtime traps.",
+  "platform_rules": [
+    {
+      "rule_id": "windows_primary_linux_explicit_only",
+      "vendor": "ads_simulation",
+      "conditions": {
+        "os": [
+          "linux"
+        ],
+        "products": []
+      },
+      "warning": "Windows local execution supports the full GUI and batch suite; Linux local execution supports headless batch solvers and requires HPEESOF_DIR (or /opt/keysight/ADS*) without Windows GUI capture.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "cli"
+      ],
+      "source": "references/ads_apps.json"
+    },
+    {
+      "rule_id": "hpeesofsim_omit_dash_r_for_dataset",
+      "vendor": "ads_simulation",
+      "conditions": {
+        "os": [],
+        "products": [
+          "circuit",
+          "hpeesofsim",
+          "linecalc"
+        ]
+      },
+      "warning": "Never pass '-r' to hpeesofsim unless raw ASCII pipe output is explicitly intended; passing '-r' suppresses writing the binary/structured '.ds' dataset file.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "netlist",
+        "cli"
+      ],
+      "source": "references/ads_apps.json"
+    },
+    {
+      "rule_id": "momentum_via_adsmomwrapper_only",
+      "vendor": "ads_simulation",
+      "conditions": {
+        "os": [],
+        "products": [
+          "momentum",
+          "momengine"
+        ]
+      },
+      "warning": "Never invoke MomEngine.exe directly on Windows (missing Tiburon runtime DLL search path causes immediate loader failure); always invoke bin\\adsMomWrapper.bat -O -3D --dsName=<name> --dsDir=<dir> proj proj.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "cli"
+      ],
+      "source": "references/ads_apps.json"
+    },
+    {
+      "rule_id": "bundled_python_hpeesof_dir_and_pytest_cache",
+      "vendor": "ads_simulation",
+      "conditions": {
+        "os": [],
+        "products": [
+          "de",
+          "dataset",
+          "dds",
+          "ads_main",
+          "data_display",
+          "bundled_python"
+        ]
+      },
+      "warning": "Always export HPEESOF_DIR=<install_root> before importing keysight.ads.de or keysight.ads.ael in bundled tools\\python\\python.exe, and set PYTEST_ADDOPTS='-p no:cacheprovider' to prevent pytest cache crashes in read-only directories.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "ads_python_de",
+        "ads_dataset"
+      ],
+      "source": "references/ads_apps.json"
+    },
+    {
+      "rule_id": "license_modal_wm_close_only",
+      "vendor": "ads_simulation",
+      "conditions": {
+        "os": [
+          "windows"
+        ],
+        "products": [
+          "ads_main",
+          "de"
+        ]
+      },
+      "warning": "Dismiss the Qt6 'Keysight License Warning' modal strictly via PostMessageW(hwnd, WM_CLOSE, 0, 0) on that modal's HWND; never click client coordinates or tick any checkbox.",
+      "recommended_kinds": [
+        "mcp_tool"
+      ],
+      "source": "references/ads_apps.json"
+    }
+  ],
+  "tasks": [
+    {
+      "vendor": "ads_simulation",
+      "task_id": "environment_license_and_api_discovery",
+      "category": "01. Discovery, Environment & License",
+      "title": "Inspect ADS install root, check FlexLM license seats, list apps, and search API signatures",
+      "solver": "general",
+      "app": "ADS License Manager",
+      "keywords": [
+        "environment",
+        "describe_environment",
+        "check_license",
+        "lmstat",
+        "lmutil",
+        "aglmutil",
+        "license",
+        "seats",
+        "list_apps",
+        "search_ads_api",
+        "recommend_control_path",
+        "install root"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "describe_environment",
+          "app": "ADS License Manager",
+          "before": [],
+          "after": [
+            "check_license",
+            "list_apps",
+            "search_ads_api"
+          ],
+          "traps": [
+            "Detect the ADS install root dynamically under C:\\Program Files\\Keysight\\ADS* (or HPEESOF_DIR on Linux) without hardcoding version years.",
+            "Never invoke aglmutil.exe -v in batch scripts because -v blocks waiting for Enter on stdin; use aglmutil.exe -h or lmutil lmstat."
+          ],
+          "api_queries": [
+            "hpeesofsim",
+            "open_workspace"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "circuit_netlist_simulation",
+      "category": "02. Circuit Netlist Simulation (SP, AC, DC, HB, Tran)",
+      "title": "Run headless ADS circuit netlist simulation with hpeesofsim and parse dataset or Touchstone results",
+      "solver": "circuit",
+      "app": "hpeesofsim",
+      "keywords": [
+        "circuit_netlist_simulation",
+        "circuit",
+        "netlist",
+        "hpeesofsim",
+        "s_param",
+        "sparam",
+        "harmonic balance",
+        "hb",
+        "transient",
+        "ac",
+        "dc",
+        "ckt"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "run_app_script",
+          "app": "hpeesofsim",
+          "before": [
+            "check_license",
+            "search_ads_api"
+          ],
+          "after": [
+            "get_job_result",
+            "parse_result"
+          ],
+          "traps": [
+            "Omit '-r' when invoking hpeesofsim <netlist.ckt> so the structured '.ds' dataset file is written.",
+            "Validate netlist #include directives stay within the isolated job workdir."
+          ],
+          "api_queries": [
+            "hpeesofsim",
+            "S_Param",
+            "Options"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "transmission_line_synthesis",
+      "category": "03. Transmission Line Synthesis & Analysis (LineCalc)",
+      "title": "Synthesize or analyze microstrip, stripline, and CPW impedance in LineCalc or hpeesofsim MSUB/MLIN",
+      "solver": "linecalc",
+      "app": "Linecalc",
+      "keywords": [
+        "transmission_line_synthesis",
+        "transmission line",
+        "linecalc",
+        "microstrip",
+        "stripline",
+        "cpw",
+        "characteristic impedance",
+        "z0",
+        "electrical length",
+        "msub",
+        "mlin"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "run_app_script",
+          "app": "Linecalc",
+          "before": [
+            "search_ads_api",
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "For headless batch synthesis/analysis, evaluate MSUB + MLIN/SLIN/CPW in hpeesofsim or AEL rather than scraping the LineCalc Qt GUI.",
+            "Note that bin\\linecalc.exe spawns bin\\linecalcui.exe when launched in GUI mode."
+          ],
+          "api_queries": [
+            "MSUB",
+            "MLIN",
+            "linecalc"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "momentum_3d_planar_em",
+      "category": "04. Momentum 3D Planar EM Simulation",
+      "title": "Execute headless Momentum planar EM extraction via adsMomWrapper and parse CITIfile/dataset outputs",
+      "solver": "momentum",
+      "app": "MomEngine",
+      "keywords": [
+        "momentum_3d_planar_em",
+        "momentum",
+        "momengine",
+        "adsmomwrapper",
+        "planar em",
+        "rf mode",
+        "microwave mode",
+        "proj.prt",
+        "proj.ltd",
+        "citifile",
+        "afs"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "run_app_script",
+          "app": "MomEngine",
+          "before": [
+            "check_license",
+            "search_ads_api"
+          ],
+          "after": [
+            "get_job_result",
+            "parse_result"
+          ],
+          "traps": [
+            "Always run bin\\adsMomWrapper.bat -O -3D --dsName=<name> --dsDir=<dir> proj proj inside the directory containing proj.cfg, proj.ltd, proj.pin, proj.prf, proj.prt, and proj.sti.",
+            "Never invoke MomEngine.exe directly without adsMomWrapper."
+          ],
+          "api_queries": [
+            "adsMomWrapper",
+            "MomEngine",
+            "Subst"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "headless_de_python_and_ael",
+      "category": "05. Design Environment Automation (Python & AEL)",
+      "title": "Automate workspaces, libraries, schematics, layouts, and AEL callbacks headlessly in bundled Python",
+      "solver": "de",
+      "app": "Advanced Design System",
+      "keywords": [
+        "headless_de_python_and_ael",
+        "workspace",
+        "open_workspace",
+        "create_workspace",
+        "schematic",
+        "layout",
+        "keysight.ads.de",
+        "keysight.ads.ael",
+        "ael",
+        "de_open_workspace"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "run_app_script",
+          "app": "Advanced Design System",
+          "before": [
+            "search_ads_api"
+          ],
+          "after": [
+            "get_job_result"
+          ],
+          "traps": [
+            "Export HPEESOF_DIR=<install_root> before importing keysight.ads.de or keysight.ads.ael.",
+            "Set PYTEST_ADDOPTS='-p no:cacheprovider' when running bundled Python in non-writable working directories."
+          ],
+          "api_queries": [
+            "open_workspace",
+            "keysight.ads.de",
+            "keysight.ads.ael"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "dataset_and_data_display_postprocessing",
+      "category": "06. Dataset (.ds) & Data Display (.dds) Post-Processing",
+      "title": "Read ADS .ds datasets, evaluate S-parameter/eye metrics, and build .dds plots headlessly",
+      "solver": "dataset",
+      "app": "ADS Data Display",
+      "keywords": [
+        "dataset",
+        "data display",
+        "dds",
+        "hpeesofdds",
+        "keysight.ads.dataset",
+        "keysight.ads.dds",
+        "varblock",
+        "dataframe",
+        "postprocessing"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "parse_result",
+          "app": "ADS Data Display",
+          "before": [
+            "search_ads_api"
+          ],
+          "after": [
+            "run_app_script"
+          ],
+          "traps": [
+            "Use parse_result(kind='dataset') for quick variable inspection or keysight.ads.dataset.open_dataset_for_reading() in bundled Python for full numerical post-processing."
+          ],
+          "api_queries": [
+            "keysight.ads.dataset",
+            "keysight.ads.dds"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "touchstone_and_citifile_validation",
+      "category": "07. Touchstone (.sNp) & CITIfile (.afs) Passivity/Causality Analysis",
+      "title": "Parse Touchstone S-parameter matrices or Momentum CITIfiles and verify passivity and reciprocity",
+      "solver": "circuit",
+      "app": "hpeesofsim",
+      "keywords": [
+        "touchstone",
+        "snp",
+        "s2p",
+        "s4p",
+        "citifile",
+        "afs",
+        "passivity",
+        "reciprocity",
+        "insertion loss",
+        "return loss"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "parse_result",
+          "app": "hpeesofsim",
+          "before": [],
+          "after": [],
+          "traps": [
+            "Respect the Touchstone '# <freq_unit> <param> <format> R <z0>' option line (MA, DB, or RI) before computing singular values."
+          ],
+          "api_queries": [
+            "SnP",
+            "S_Param"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "spice_broadband_model_generation",
+      "category": "08. SPICE Model Generator GUI Workflow",
+      "title": "Launch and inspect SPICE Model Generator GUI (GUI-only desktop utility)",
+      "solver": "smg",
+      "app": "SPICE Model Generator",
+      "keywords": [
+        "spice model generator",
+        "smg",
+        "hpeesofsmgui",
+        "broadband spice",
+        "subcircuit export"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "launch_app",
+          "app": "SPICE Model Generator",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "capture_app_window",
+            "close_app"
+          ],
+          "traps": [
+            "SPICE Model Generator (bin\\smg.exe -> bin\\hpeesofsmgui.exe) is GUI-only and ignores headless CLI flags; launch with mode='gui' and close only the tracked PID."
+          ],
+          "api_queries": [
+            "Broadband",
+            "SPICE"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "vendor_ads_mcp_session_and_docs",
+      "category": "09. Bundled Keysight ads-mcp Server Relay",
+      "title": "Query offline ADS documentation or drive a headless ADS session via vendor_mcp_call('ads-mcp', ...)",
+      "solver": "de",
+      "app": "Advanced Design System",
+      "keywords": [
+        "ads-mcp",
+        "vendor_mcp_call",
+        "vendor_mcp_list_tools",
+        "search_docs",
+        "get_docs",
+        "start_local_session",
+        "workspace_summary",
+        "execute_python"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "vendor_mcp_call",
+          "app": "Advanced Design System",
+          "before": [
+            "vendor_mcp_list_tools"
+          ],
+          "after": [],
+          "traps": [
+            "search_docs and get_docs on ads-mcp work offline without starting an ADS session.",
+            "All execute_python payloads routed through vendor_mcp_call are validated by script_guard before reaching the vendor binary."
+          ],
+          "api_queries": [
+            "ads-mcp",
+            "search_docs"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "vendor_xxpro_sipi_rfpro_quantumpro",
+      "category": "10. SIPro / PIPro / RFPro / PEPro / QuantumPro via keysight-xxpro-mcp",
+      "title": "Automate EMPro/XXPro SI/PI/RF analyses and project setup via vendor_mcp_call('keysight-xxpro-mcp', ...)",
+      "solver": "xxpro",
+      "app": "Advanced Design System",
+      "keywords": [
+        "keysight-xxpro-mcp",
+        "xxpro",
+        "sipro",
+        "pipro",
+        "rfpro",
+        "pepro",
+        "quantumpro",
+        "empro",
+        "pdn impedance",
+        "dc ir drop",
+        "pdc"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "vendor_mcp_call",
+          "app": "Advanced Design System",
+          "before": [
+            "vendor_mcp_list_tools",
+            "check_license"
+          ],
+          "after": [],
+          "traps": [
+            "keysight-xxpro-mcp exposes 4 stdio bootstrap tools before session startup and 32 additional analysis/layout tools once a session worker is active."
+          ],
+          "api_queries": [
+            "empro",
+            "sipro",
+            "pipro",
+            "rfpro"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "vendor_tcd_electrothermal",
+      "category": "11. Electro-Thermal TCD via keysight-tcd-mcp",
+      "title": "Inspect or drive Keysight TCD electro-thermal sessions via vendor_mcp_call('keysight-tcd-mcp', ...)",
+      "solver": "tcd",
+      "app": "Advanced Design System",
+      "keywords": [
+        "keysight-tcd-mcp",
+        "tcd",
+        "thermal",
+        "electrothermal",
+        "temperature"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "vendor_mcp_call",
+          "app": "Advanced Design System",
+          "before": [
+            "vendor_mcp_list_tools"
+          ],
+          "after": [],
+          "traps": [
+            "keysight-tcd-mcp exposes 4 stdio bootstrap tools and 2 session-worker tools (execute_python, get_api_documentation)."
+          ],
+          "api_queries": [
+            "tcd"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "ads_simulation",
+      "task_id": "offline_manuals_and_help_launcher",
+      "category": "12. Offline HTML5 Documentation Launcher",
+      "title": "Check ADS local HTML5 documentation bundle or query offline docs via ads-mcp",
+      "solver": "general",
+      "app": "ADS Manuals",
+      "keywords": [
+        "manuals",
+        "documentation",
+        "help",
+        "html5helplauncher",
+        "docroot"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "vendor_mcp_call",
+          "app": "ADS Manuals",
+          "before": [],
+          "after": [],
+          "traps": [
+            "Prefer vendor_mcp_call('ads-mcp', 'search_docs', {'query': ...}) for headless documentation retrieval instead of opening a browser via html5helplauncher.exe --docRoot."
+          ],
+          "api_queries": [
+            "search_docs",
+            "get_docs"
+          ],
+          "source": "references/ads_apps.json"
+        }
+      ]
+    }
+  ]
+}

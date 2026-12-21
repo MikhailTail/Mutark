@@ -68,6 +68,11 @@ export interface ToolResultPayload {
   content: string
   /** 工具附带的图片/截图（base64，供对话流直接渲染） */
   images?: Array<{ name?: string; mediaType: string; data: string }>
+  /** MCP App 元信息（供对话内嵌交互式 UI 渲染） */
+  mcpMeta?: {
+    _meta?: Record<string, unknown>
+    structuredContent?: Record<string, unknown>
+  }
 }
 
 /** 随用户消息上传的附件（data URL，形如 data:image/png;base64,... / data:application/pdf;base64,...） */

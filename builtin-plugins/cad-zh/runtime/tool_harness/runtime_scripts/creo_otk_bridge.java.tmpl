@@ -1,0 +1,1804 @@
+import com.ptc.cipjava.*;
+import com.ptc.pfc.pfcAssembly.*;
+import com.ptc.pfc.pfcAsyncConnection.*;
+import com.ptc.pfc.pfcBase.*;
+import com.ptc.pfc.pfcComponentFeat.*;
+import com.ptc.pfc.pfcDimension.*;
+import com.ptc.pfc.pfcExport.*;
+import com.ptc.pfc.pfcFeature.*;
+import com.ptc.pfc.pfcGeometry.*;
+import com.ptc.pfc.pfcImport.*;
+import com.ptc.pfc.pfcInterference.*;
+import com.ptc.pfc.pfcModel.*;
+import com.ptc.pfc.pfcModelItem.*;
+import com.ptc.pfc.pfcPart.*;
+import com.ptc.pfc.pfcSession.*;
+import com.ptc.pfc.pfcSolid.*;
+import com.ptc.pfc.pfcUnits.*;
+import com.ptc.pfc.pfcWindow.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.*;
+
+/**
+ * Persistent PTC Creo Parametric OTK Java (`pfcasync.jar` + `pfcasyncmt.dll`) JSON-line bridge
+ * daemon for GemCAD.
+ *
+ * <p>Enables full real PTC Creo Parametric 10.0 automation on installations where the optional VB
+ * API COM server (`pfclscom.exe`) is absent while keeping `parametric.exe` warm across requests
+ * for sub-second inspection, parametric regeneration, assembly BOM, and STEP export.
+ */
+public class CreoOtkBridge {
+
+  private static final String PREFIX = "OTK_JSON:";
+  private static final PrintStream OUT =
+      new PrintStream(System.out, true, StandardCharsets.UTF_8);
+  private static AsyncConnection conn = null;
+  private static Session session = null;
+  private static Model activeModel = null;
+  private static boolean attachLive = false;
+  private static String lastModelDir = "";
+  private static final Map<String, String> importedNeutralModels = new HashMap<>();
+
+  public static void main(String[] args) {
+    if (args.length < 3) {
+      emit(errMap("Usage: CreoOtkBridge <start|connect> <creo_cmd_or_timeout> <work_dir>"));
+      System.exit(2);
+    }
+    String mode = args[0];
+    String arg1 = args[1];
+    String workDir = args[2];
+    attachLive = "connect".equalsIgnoreCase(mode);
+
+    try {
+      long t0 = System.currentTimeMillis();
+      System.loadLibrary("pfcasyncmt");
+      if (attachLive) {
+        int timeoutS = 10;
+        try {
+          timeoutS = Math.max(1, Integer.parseInt(arg1));
+        } catch (NumberFormatException ignored) {
+          timeoutS = 10;
+        }
+        conn = pfcAsyncConnection.AsyncConnection_Connect(null, null, null, timeoutS);
+      } else {
+        conn = pfcAsyncConnection.AsyncConnection_Start(arg1, null);
+      }
+      session = conn.GetSession();
+      if (!attachLive && workDir != null && !workDir.isEmpty()) {
+        try {
+          session.ChangeDirectory(workDir);
+        } catch (Throwable ignored) {
+        }
+      }
+      try {
+        activeModel = session.GetCurrentModel();
+      } catch (Throwable ignored) {
+        activeModel = null;
+      }
+      Map<String, Object> ready = new LinkedHashMap<>();
+      ready.put("ok", true);
+      ready.put("event", "ready");
+      ready.put("mode", attachLive ? "attach_live" : "headless_otk_java");
+      ready.put("connect_ms", System.currentTimeMillis() - t0);
+      ready.put("active_model", activeModel != null ? safeFileName(activeModel) : "");
+      emit(ready);
+
+      BufferedReader reader =
+          new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+      String line;
+      while ((line = reader.readLine()) != null) {
+        line = line.trim();
+        if (line.isEmpty()) {
+          continue;
+        }
+        Map<String, Object> req;
+        try {
+          Object parsed = new MiniJson(line).parse();
+          if (!(parsed instanceof Map)) {
+            emit(errMap("Request must be a JSON object."));
+            continue;
+          }
+          @SuppressWarnings("unchecked")
+          Map<String, Object> cast = (Map<String, Object>) parsed;
+          req = cast;
+        } catch (Throwable t) {
+          emit(errMap("JSON parse error: " + t.getMessage()));
+          continue;
+        }
+        String op = strVal(req.get("op"));
+        if ("shutdown".equals(op)) {
+          Map<String, Object> bye = new LinkedHashMap<>();
+          bye.put("ok", true);
+          bye.put("event", "shutdown");
+          emit(bye);
+          break;
+        }
+        long reqT0 = System.currentTimeMillis();
+        try {
+          Map<String, Object> resp = handleOp(op, req);
+          resp.put("elapsed_ms", System.currentTimeMillis() - reqT0);
+          emit(resp);
+        } catch (Throwable t) {
+          Map<String, Object> em = errMap(t.getClass().getSimpleName() + ": " + t.getMessage());
+          em.put("op", op);
+          em.put("elapsed_ms", System.currentTimeMillis() - reqT0);
+          emit(em);
+        }
+      }
+    } catch (Throwable t) {
+      Map<String, Object> em =
+          errMap("OTK startup failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+      emit(em);
+      cleanup();
+      System.exit(1);
+    }
+    cleanup();
+    System.exit(0);
+  }
+
+  private static void cleanup() {
+    if (conn != null) {
+      try {
+        if (attachLive) {
+          conn.Disconnect(1);
+        } else {
+          conn.End();
+        }
+      } catch (Throwable ignored) {
+      }
+      conn = null;
+    }
+  }
+
+  private static Map<String, Object> handleOp(String op, Map<String, Object> req)
+      throws Throwable {
+    switch (op) {
+      case "ping":
+        return opPing();
+      case "open_model":
+        return opOpenModel(req);
+      case "inspect_brep":
+        return opInspectBrep(req);
+      case "set_material":
+        return opSetMaterial(req);
+      case "optimize_parameters":
+        return opOptimizeParameters(req);
+      case "drawing_and_bom":
+        return opDrawingAndBom(req);
+      case "export_step":
+        return opExportStep(req);
+      case "render_views":
+        return opRenderViews(req);
+      default:
+        return errMap("Unknown OTK bridge op: " + op);
+    }
+  }
+
+  private static Map<String, Object> opPing() throws Throwable {
+    if (attachLive) {
+      try {
+        activeModel = session.GetCurrentModel();
+      } catch (Throwable ignored) {
+        activeModel = null;
+      }
+    }
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", true);
+    res.put("bridge", "otk_java_pfcasync");
+    res.put("mode", attachLive ? "attach_live" : "headless_otk_java");
+    res.put("active_model", activeModel != null ? safeFileName(activeModel) : "");
+    try {
+      res.put("current_directory", session.GetCurrentDirectory());
+    } catch (Throwable ignored) {
+    }
+    return res;
+  }
+
+  private static Model findOpenModelInSession(String fileName) {
+    try {
+      Models openModels = session.ListModels();
+      int count = openModels != null ? openModels.getarraysize() : 0;
+      String targetLower = fileName.toLowerCase(Locale.ROOT);
+      boolean hasExt = targetLower.contains(".");
+      Model stemFallback = null;
+      for (int i = 0; i < count; i++) {
+        Model cand = openModels.get(i);
+        String cfn = safeFileName(cand).toLowerCase(Locale.ROOT);
+        if (cfn.equals(targetLower)) {
+          return cand;
+        }
+        if (!hasExt && stemFallback == null) {
+          String cstem =
+              cfn.contains(".") ? cfn.substring(0, cfn.lastIndexOf('.')) : cfn;
+          if (cstem.equals(targetLower)) {
+            stemFallback = cand;
+          }
+        }
+      }
+      return stemFallback;
+    } catch (Throwable ignored) {
+    }
+    return null;
+  }
+
+  private static Map<String, Object> opOpenModel(Map<String, Object> req) throws Throwable {
+    String workDir = strVal(req.get("work_dir"));
+    String fileDir = strVal(req.get("file_dir"));
+    String openDir = !fileDir.isEmpty() ? fileDir : workDir;
+    String fileName = strVal(req.get("file_name"));
+    boolean display = boolVal(req.get("display"), false);
+    boolean activateOnly = boolVal(req.get("activate_only"), false);
+    boolean createIfMissing = boolVal(req.get("create_if_missing"), true);
+    if (fileName.isEmpty()) {
+      return errMap("open_model requires file_name");
+    }
+    if (fileName.contains("/")
+        || fileName.contains("\\")
+        || fileName.contains(":")
+        || fileName.contains("..")
+        || ".".equals(fileName)) {
+      return errMap("Disallowed model file_name (must be a plain basename): " + fileName);
+    }
+    if (!activateOnly && !openDir.isEmpty()) {
+      File wd = new File(openDir);
+      if (fileDir.isEmpty() && !wd.isDirectory()) {
+        wd.mkdirs();
+      }
+      if (!wd.isDirectory()) {
+        return errMap("Model directory does not exist: " + openDir);
+      }
+      session.ChangeDirectory(openDir);
+      lastModelDir = openDir;
+    }
+
+    Model mdl = null;
+    if (activateOnly) {
+      mdl = findOpenModelInSession(fileName);
+      if (mdl == null) {
+        return errMap("Model is not currently open in Creo session: " + fileName);
+      }
+    } else {
+      String lower = fileName.toLowerCase(Locale.ROOT);
+      int dotIdx = lower.lastIndexOf('.');
+      String ext = dotIdx >= 0 ? lower.substring(dotIdx) : "";
+      String stem = dotIdx >= 0 ? fileName.substring(0, dotIdx) : fileName;
+      NewModelImportType impType = null;
+      ModelType[] tryTypes = new ModelType[] {ModelType.MDL_ASSEMBLY, ModelType.MDL_PART};
+      if (".stp".equals(ext) || ".step".equals(ext)) {
+        impType = NewModelImportType.IMPORT_NEW_STEP;
+      } else if (".igs".equals(ext) || ".iges".equals(ext)) {
+        impType = NewModelImportType.IMPORT_NEW_IGES;
+        tryTypes = new ModelType[] {ModelType.MDL_PART, ModelType.MDL_ASSEMBLY};
+      } else if (".x_t".equals(ext) || ".x_b".equals(ext)) {
+        impType = NewModelImportType.IMPORT_NEW_PARASOLID;
+      } else if (".stl".equals(ext)) {
+        impType = NewModelImportType.IMPORT_NEW_STL;
+        tryTypes = new ModelType[] {ModelType.MDL_PART};
+      }
+
+      if (impType != null) {
+        String impDir = !openDir.isEmpty() ? openDir : session.GetCurrentDirectory();
+        File srcFile = resolveConfinedFile(impDir, fileName);
+        if (!srcFile.isFile()) {
+          return errMap("Neutral CAD file not found for import: " + srcFile.getAbsolutePath());
+        }
+        String importKey =
+            srcFile.getAbsolutePath().toLowerCase(Locale.ROOT)
+                + "|"
+                + srcFile.lastModified()
+                + "|"
+                + srcFile.length();
+        String prevImported = importedNeutralModels.get(importKey);
+        if (prevImported != null && !prevImported.isEmpty()) {
+          mdl = findOpenModelInSession(prevImported);
+        }
+        if (mdl == null) {
+          String baseImp = stem.replaceAll("[^A-Za-z0-9_-]", "_");
+          if (baseImp.isEmpty()) {
+            baseImp = "gemcad_import";
+          }
+          String impName = baseImp.length() > 28 ? baseImp.substring(0, 28) : baseImp;
+          if (findOpenModelInSession(impName + ".prt") != null
+              || findOpenModelInSession(impName + ".asm") != null) {
+            String prefix = baseImp.length() > 19 ? baseImp.substring(0, 19) : baseImp;
+            String hashHex =
+                String.format(Locale.ROOT, "%08x", importKey.hashCode());
+            impName = prefix + "_" + hashHex;
+            int suffixIdx = 1;
+            while (findOpenModelInSession(impName + ".prt") != null
+                || findOpenModelInSession(impName + ".asm") != null) {
+              String shortPfx = prefix.length() > 16 ? prefix.substring(0, 16) : prefix;
+              impName = shortPfx + "_" + hashHex.substring(0, 6) + "_" + (suffixIdx++);
+            }
+          }
+          Throwable lastImpErr = null;
+          for (ModelType mt : tryTypes) {
+            try {
+              mdl =
+                  session.ImportNewModel(
+                      srcFile.getAbsolutePath(), impType, mt, impName, null);
+              if (mdl != null) {
+                break;
+              }
+            } catch (Throwable t) {
+              lastImpErr = t;
+            }
+          }
+          if (mdl == null && lastImpErr != null) {
+            throw lastImpErr;
+          }
+          if (mdl != null) {
+            importedNeutralModels.put(importKey, safeFileName(mdl));
+          }
+        }
+      } else {
+        try {
+          ModelDescriptor descr = pfcModel.ModelDescriptor_CreateFromFileName(fileName);
+          mdl = session.RetrieveModel(descr);
+        } catch (Throwable retrieveErr) {
+          if (!createIfMissing) {
+            throw retrieveErr;
+          }
+          if (".asm".equals(ext)) {
+            mdl = session.CreateAssembly(stem);
+          } else if (".drw".equals(ext)) {
+            return errMap(
+                "Cannot create blank Creo drawing "
+                    + fileName
+                    + " without an existing .drw file or template.");
+          } else if (".prt".equals(ext) || ext.isEmpty()) {
+            mdl = session.CreatePart(stem);
+          } else {
+            throw retrieveErr;
+          }
+        }
+      }
+    }
+    if (mdl == null) {
+      return errMap("Failed to open or create Creo model: " + fileName);
+    }
+    activeModel = mdl;
+    if (display || activateOnly) {
+      try {
+        Window win = session.GetModelWindow(mdl);
+        if (win == null && display) {
+          win = session.CreateModelWindow(mdl);
+        }
+        if (display) {
+          mdl.Display();
+        }
+        if (win != null) {
+          win.Activate();
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", true);
+    res.put("file_name", safeFileName(mdl));
+    res.put("model_type", modelTypeName(mdl));
+    res.put("activate_only", activateOnly);
+    if (mdl instanceof Solid) {
+      try {
+        UnitSystem us = ((Solid) mdl).GetPrincipalUnits();
+        res.put("unit_system", us != null ? us.GetName() : "");
+      } catch (Throwable ignored) {
+      }
+    }
+    return res;
+  }
+
+  private static Model requireModel() throws Throwable {
+    if (attachLive) {
+      try {
+        activeModel = session.GetCurrentModel();
+      } catch (Throwable ignored) {
+        activeModel = null;
+      }
+    } else if (activeModel == null) {
+      try {
+        activeModel = session.GetCurrentModel();
+      } catch (Throwable ignored) {
+      }
+    }
+    if (activeModel == null) {
+      throw new IllegalStateException("No active Creo model in OTK session.");
+    }
+    return activeModel;
+  }
+
+  private static Map<String, Object> opInspectBrep(Map<String, Object> req) throws Throwable {
+    Model mdl = requireModel();
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", true);
+    res.put("file_name", safeFileName(mdl));
+    res.put("model_type", modelTypeName(mdl));
+
+    if (mdl instanceof Solid) {
+      Solid solid = (Solid) mdl;
+      try {
+        UnitSystem us = solid.GetPrincipalUnits();
+        res.put("unit_system", us != null ? us.GetName() : "");
+      } catch (Throwable ignored) {
+        res.put("unit_system", "");
+      }
+      try {
+        MassProperty mp = solid.GetMassProperty(null);
+        res.put("mass", mp.GetMass());
+        res.put("volume", mp.GetVolume());
+        res.put("surface_area", mp.GetSurfaceArea());
+        try {
+          Point3D cg = mp.GetGravityCenter();
+          if (cg != null) {
+            res.put("center_of_gravity", Arrays.asList(cg.get(0), cg.get(1), cg.get(2)));
+          }
+        } catch (Throwable ignored) {
+        }
+      } catch (Throwable t) {
+        res.put("mass", null);
+        res.put("volume", null);
+        res.put("surface_area", null);
+        res.put("mass_property_warning", "GetMassProperty unavailable: " + t.getMessage());
+      }
+      try {
+        Outline3D ol = solid.GetGeomOutline();
+        if (ol != null) {
+          Point3D p0 = ol.get(0);
+          Point3D p1 = ol.get(1);
+          res.put(
+              "bounding_box",
+              Arrays.asList(
+                  Arrays.asList(p0.get(0), p0.get(1), p0.get(2)),
+                  Arrays.asList(p1.get(0), p1.get(1), p1.get(2))));
+        }
+      } catch (Throwable t) {
+        res.put("bounding_box", null);
+        res.put("outline_warning", "GetGeomOutline unavailable: " + t.getMessage());
+      }
+      List<Map<String, Object>> feats = new ArrayList<>();
+      int failedCount = 0;
+      int featTotal = 0;
+      try {
+        ModelItems rawFeats = solid.ListItems(ModelItemType.ITEM_FEATURE);
+        featTotal = rawFeats != null ? rawFeats.getarraysize() : 0;
+        for (int i = 0; i < featTotal; i++) {
+          Feature f = (Feature) rawFeats.get(i);
+          FeatureStatus st = null;
+          int stVal = 0;
+          try {
+            st = f.GetStatus();
+            stVal = st != null ? st.getValue() : 0;
+            if (st == FeatureStatus.FEAT_UNREGENERATED) {
+              failedCount++;
+            }
+          } catch (Throwable ignored) {
+          }
+          if (feats.size() < 100) {
+            Map<String, Object> fm = new LinkedHashMap<>();
+            fm.put("id", f.GetId());
+            fm.put("type", safeStr(() -> f.GetFeatTypeName()));
+            fm.put("status", stVal);
+            feats.add(fm);
+          }
+        }
+      } catch (Throwable ignored) {
+      }
+      res.put("feature_count", featTotal);
+      res.put("failed_feature_count", failedCount);
+      res.put("features", feats);
+
+      try {
+        ModelItems dims = solid.ListItems(ModelItemType.ITEM_DIMENSION);
+        res.put("dimension_count", dims != null ? dims.getarraysize() : 0);
+      } catch (Throwable ignored) {
+      }
+      try {
+        Parameters params = solid.ListParams();
+        res.put("param_count", params != null ? params.getarraysize() : 0);
+      } catch (Throwable ignored) {
+      }
+      if (mdl instanceof Part) {
+        try {
+          Material mat = ((Part) mdl).GetCurrentMaterial();
+          res.put("material_name", mat != null ? mat.GetName() : "");
+        } catch (Throwable ignored) {
+          res.put("material_name", "");
+        }
+      }
+      if (mdl instanceof Assembly) {
+        Assembly asm = (Assembly) mdl;
+        List<String> compNames = new ArrayList<>();
+        try {
+          Features comps = asm.ListFeaturesByType(Boolean.TRUE, FeatureType.FEATTYPE_COMPONENT);
+          int cc = comps != null ? comps.getarraysize() : 0;
+          for (int i = 0; i < cc; i++) {
+            try {
+              ComponentFeat cf = (ComponentFeat) comps.get(i);
+              if (cf.GetStatus() != FeatureStatus.FEAT_ACTIVE) {
+                continue;
+              }
+              ModelDescriptor md = cf.GetModelDescr();
+              String cfn = md != null ? md.GetFileName() : "";
+              if (cfn != null && !cfn.isEmpty()) {
+                compNames.add(cfn);
+              }
+            } catch (Throwable ignored) {
+            }
+          }
+        } catch (Throwable ignored) {
+        }
+        res.put("component_count", compNames.size());
+        res.put("components", compNames);
+        try {
+          GlobalEvaluator ge = pfcInterference.CreateGlobalEvaluator(asm);
+          GlobalInterferences gis = ge.ComputeGlobalInterference(false);
+          int giCount = gis != null ? gis.getarraysize() : 0;
+          res.put("interference_supported", true);
+          res.put("interference_count", giCount);
+        } catch (Throwable t) {
+          res.put("interference_supported", false);
+          res.put("interference_count", null);
+          res.put(
+              "interference_note",
+              t.getClass().getSimpleName()
+                  + " (Creo -g:no_graphics does not implement ComputeGlobalInterference; verify"
+                  + " exact 3D clearances via OCCT STEP check or graphical session)");
+        }
+      }
+    }
+    return res;
+  }
+
+  private static Map<String, Object> opSetMaterial(Map<String, Object> req) throws Throwable {
+    Model mdl = requireModel();
+    if (!(mdl instanceof Part)) {
+      return errMap("set_material requires an active Creo Part (.prt), got " + modelTypeName(mdl));
+    }
+    Part part = (Part) mdl;
+    String matName = strVal(req.get("material_name"));
+    if (matName.isEmpty()) {
+      return errMap("set_material requires material_name");
+    }
+    Double density = doubleVal(req.get("density"));
+    String densityUnits = strVal(req.get("density_units"));
+    Double youngsModulusMpa = doubleVal(req.get("youngs_modulus_mpa"));
+    Double poissonsRatio = doubleVal(req.get("poissons_ratio"));
+    Double beforeMass = null;
+    try {
+      MassProperty beforeMp = part.GetMassProperty(null);
+      if (beforeMp != null) {
+        beforeMass = beforeMp.GetMass();
+      }
+    } catch (Throwable ignored) {
+    }
+
+    Material mat = null;
+    try {
+      mat = part.GetMaterial(matName);
+    } catch (Throwable ignored) {
+    }
+    if (mat == null) {
+      try {
+        mat = part.RetrieveMaterial(matName);
+      } catch (Throwable ignored) {
+      }
+    }
+    if (mat == null) {
+      mat = part.CreateMaterial(matName);
+    }
+    List<String> propWarnings = new ArrayList<>();
+    String usedDensityUnits = "";
+    if (density != null && density > 0.0) {
+      String unitsArg = densityUnits.isEmpty() ? "kg / m^3" : densityUnits;
+      try {
+        MaterialProperty densProp = pfcPart.MaterialProperty_Create(density, unitsArg);
+        mat.SetPropertyValue(MaterialPropertyType.MTL_PROP_MASS_DENSITY, densProp);
+        usedDensityUnits = unitsArg;
+      } catch (Throwable unitErr) {
+        return errMap(
+            "Creo rejected material density units '"
+                + unitsArg
+                + "': "
+                + unitErr.getMessage());
+      }
+    }
+    if (youngsModulusMpa != null && youngsModulusMpa > 0.0) {
+      try {
+        MaterialProperty ymProp = pfcPart.MaterialProperty_Create(youngsModulusMpa, "MPa");
+        mat.SetPropertyValue(MaterialPropertyType.MTL_PROP_YOUNG_MODULUS, ymProp);
+      } catch (Throwable ymErr) {
+        propWarnings.add("Failed to set Young's modulus: " + ymErr.getMessage());
+      }
+    }
+    if (poissonsRatio != null && poissonsRatio > 0.0 && poissonsRatio < 0.5) {
+      try {
+        MaterialProperty prProp = pfcPart.MaterialProperty_Create(poissonsRatio, null);
+        mat.SetPropertyValue(MaterialPropertyType.MTL_PROP_POISSON_RATIO, prProp);
+      } catch (Throwable prErr) {
+        propWarnings.add("Failed to set Poisson's ratio: " + prErr.getMessage());
+      }
+    }
+    part.SetCurrentMaterial(mat);
+    try {
+      part.Regenerate(null);
+    } catch (Throwable ignored) {
+    }
+    Double afterMass = null;
+    Double afterVol = null;
+    Double afterArea = null;
+    String massPropWarn = "";
+    try {
+      MassProperty afterMp = part.GetMassProperty(null);
+      if (afterMp != null) {
+        afterMass = afterMp.GetMass();
+        afterVol = afterMp.GetVolume();
+        afterArea = afterMp.GetSurfaceArea();
+      }
+    } catch (Throwable mpErr) {
+      massPropWarn = "GetMassProperty unavailable: " + mpErr.getMessage();
+    }
+    Material cur = part.GetCurrentMaterial();
+    String unitSystemName = "";
+    String lengthUnitName = "";
+    String massUnitName = "";
+    try {
+      UnitSystem us = part.GetPrincipalUnits();
+      if (us != null) {
+        unitSystemName = us.GetName();
+        try {
+          Unit lu = us.GetUnit(UnitType.UNIT_LENGTH);
+          if (lu != null) {
+            lengthUnitName = lu.GetName();
+          }
+        } catch (Throwable ignored) {
+        }
+        try {
+          Unit mu = us.GetUnit(UnitType.UNIT_MASS);
+          if (mu != null) {
+            massUnitName = mu.GetName();
+          }
+        } catch (Throwable ignored) {
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", true);
+    res.put("file_name", safeFileName(part));
+    res.put("material_name", cur != null ? cur.GetName() : matName);
+    res.put("unit_system", unitSystemName);
+    res.put("length_unit", lengthUnitName);
+    res.put("mass_unit", massUnitName);
+    res.put("before_mass", beforeMass);
+    res.put("after_mass", afterMass);
+    res.put("mass", afterMass);
+    res.put("volume", afterVol);
+    res.put("surface_area", afterArea);
+    res.put(
+        "mass_changed",
+        beforeMass != null && afterMass != null && Math.abs(afterMass - beforeMass) > 1e-12);
+    if (!massPropWarn.isEmpty()) {
+      res.put("mass_property_warning", massPropWarn);
+    }
+    if (density != null && density > 0.0) {
+      res.put("material_property_density", density);
+      if (!usedDensityUnits.isEmpty()) {
+        res.put("material_property_density_units", usedDensityUnits);
+      }
+    }
+    if (!propWarnings.isEmpty()) {
+      res.put("material_property_warnings", propWarnings);
+    }
+    return res;
+  }
+
+  private static Map<String, Object> opOptimizeParameters(Map<String, Object> req)
+      throws Throwable {
+    Model mdl = requireModel();
+    if (!(mdl instanceof Solid)) {
+      return errMap("optimize_parameters requires an active Solid model.");
+    }
+    Solid solid = (Solid) mdl;
+    @SuppressWarnings("unchecked")
+    Map<String, Object> updates =
+        req.get("updates") instanceof Map
+            ? (Map<String, Object>) req.get("updates")
+            : Collections.emptyMap();
+
+    Map<String, Parameter> paramByName = new LinkedHashMap<>();
+    Map<String, Parameter> paramByUpper = new LinkedHashMap<>();
+    Parameters params = solid.ListParams();
+    int pCount = params != null ? params.getarraysize() : 0;
+    for (int i = 0; i < pCount; i++) {
+      Parameter p = params.get(i);
+      String nm = p.GetName();
+      paramByName.put(nm, p);
+      paramByUpper.putIfAbsent(nm.toUpperCase(Locale.ROOT), p);
+    }
+
+    Map<String, BaseDimension> dimByName = new LinkedHashMap<>();
+    Map<String, BaseDimension> dimByUpper = new LinkedHashMap<>();
+    List<BaseDimension> dimList = new ArrayList<>();
+    ModelItems rawDims = solid.ListItems(ModelItemType.ITEM_DIMENSION);
+    int dCount = rawDims != null ? rawDims.getarraysize() : 0;
+    for (int i = 0; i < dCount; i++) {
+      BaseDimension bd = (BaseDimension) rawDims.get(i);
+      dimList.add(bd);
+      String dn = safeStr(() -> bd.GetName());
+      String ds = safeStr(() -> bd.GetSymbol());
+      String di = "d" + bd.GetId();
+      for (String key : new String[] {dn, ds, di}) {
+        if (!key.isEmpty()) {
+          dimByName.putIfAbsent(key, bd);
+          dimByUpper.putIfAbsent(key.toUpperCase(Locale.ROOT), bd);
+        }
+      }
+    }
+
+    Map<String, Object> applied = new LinkedHashMap<>();
+    Map<String, String> failed = new LinkedHashMap<>();
+    List<Object[]> dimRollback = new ArrayList<>();
+    List<Object[]> paramRollback = new ArrayList<>();
+
+    for (Map.Entry<String, Object> e : updates.entrySet()) {
+      String k = e.getKey();
+      Double newVal = doubleVal(e.getValue());
+      if (newVal == null) {
+        failed.put(k, "non-numeric value");
+        continue;
+      }
+      Parameter p = paramByName.getOrDefault(k, paramByUpper.get(k.toUpperCase(Locale.ROOT)));
+      if (p != null) {
+        try {
+          ParamValue oldPv = p.GetScaledValue();
+          ParamValueType oldType = oldPv != null ? oldPv.Getdiscr() : null;
+          ParamValue nextPv;
+          if (oldType == ParamValueType.PARAM_INTEGER) {
+            if (!Double.isFinite(newVal)
+                || Math.rint(newVal) != newVal
+                || newVal < Integer.MIN_VALUE
+                || newVal > Integer.MAX_VALUE) {
+              failed.put(k, "integer parameter requires an in-range integral value");
+              continue;
+            }
+            nextPv = pfcModelItem.CreateIntParamValue(newVal.intValue());
+          } else {
+            nextPv = pfcModelItem.CreateDoubleParamValue(newVal);
+          }
+          paramRollback.add(new Object[] {p, oldPv});
+          p.SetScaledValue(nextPv, null);
+          applied.put(
+              k,
+              oldType == ParamValueType.PARAM_INTEGER
+                  ? Integer.valueOf(newVal.intValue())
+                  : newVal);
+        } catch (Throwable t) {
+          failed.put(k, "parameter set failed: " + t.getMessage());
+        }
+        continue;
+      }
+      BaseDimension bd = dimByName.getOrDefault(k, dimByUpper.get(k.toUpperCase(Locale.ROOT)));
+      if (bd != null) {
+        try {
+          double oldV = bd.GetDimValue();
+          dimRollback.add(new Object[] {bd, oldV});
+          bd.SetDimValue(newVal);
+          applied.put(k, newVal);
+        } catch (Throwable t) {
+          failed.put(k, "dimension set failed: " + t.getMessage());
+        }
+        continue;
+      }
+      failed.put(k, "parameter or dimension not found");
+    }
+
+    boolean regenerated = false;
+    String regenError = "";
+    if (!failed.isEmpty()) {
+      for (int i = dimRollback.size() - 1; i >= 0; i--) {
+        Object[] rb = dimRollback.get(i);
+        try {
+          ((BaseDimension) rb[0]).SetDimValue((Double) rb[1]);
+        } catch (Throwable ignored) {
+        }
+      }
+      for (int i = paramRollback.size() - 1; i >= 0; i--) {
+        Object[] rb = paramRollback.get(i);
+        try {
+          ((Parameter) rb[0]).SetScaledValue((ParamValue) rb[1], null);
+        } catch (Throwable ignored) {
+        }
+      }
+      applied.clear();
+      StringBuilder fb = new StringBuilder("Failed parameter/dimension updates: ");
+      boolean first = true;
+      for (Map.Entry<String, String> fe : failed.entrySet()) {
+        if (!first) fb.append("; ");
+        first = false;
+        fb.append(fe.getKey()).append(" (").append(fe.getValue()).append(")");
+      }
+      regenError = fb.toString();
+    } else if (!applied.isEmpty()) {
+      try {
+        solid.Regenerate(null);
+        regenerated = true;
+      } catch (Throwable t) {
+        regenError = "Solid.Regenerate failed (rolled back): " + t.getMessage();
+        for (int i = dimRollback.size() - 1; i >= 0; i--) {
+          Object[] rb = dimRollback.get(i);
+          try {
+            ((BaseDimension) rb[0]).SetDimValue((Double) rb[1]);
+          } catch (Throwable ignored) {
+          }
+        }
+        for (int i = paramRollback.size() - 1; i >= 0; i--) {
+          Object[] rb = paramRollback.get(i);
+          try {
+            ((Parameter) rb[0]).SetScaledValue((ParamValue) rb[1], null);
+          } catch (Throwable ignored) {
+          }
+        }
+        applied.clear();
+        try {
+          solid.Regenerate(null);
+        } catch (Throwable ignored) {
+        }
+      }
+    }
+
+    Map<String, Object> dimsOut = new LinkedHashMap<>();
+    for (int i = 0; i < Math.min(80, dimList.size()); i++) {
+      BaseDimension bd = dimList.get(i);
+      String label = safeStr(() -> bd.GetName());
+      if (label.isEmpty()) {
+        label = safeStr(() -> bd.GetSymbol());
+      }
+      if (label.isEmpty()) {
+        label = "d" + bd.GetId();
+      }
+      try {
+        dimsOut.put(label, bd.GetDimValue());
+      } catch (Throwable ignored) {
+      }
+    }
+    Map<String, Object> paramsOut = new LinkedHashMap<>();
+    for (Map.Entry<String, Parameter> pe : paramByName.entrySet()) {
+      if (paramsOut.size() >= 80) {
+        break;
+      }
+      try {
+        ParamValue pv = pe.getValue().GetScaledValue();
+        ParamValueType vt = pv.Getdiscr();
+        if (vt == ParamValueType.PARAM_DOUBLE) {
+          paramsOut.put(pe.getKey(), pv.GetDoubleValue());
+        } else if (vt == ParamValueType.PARAM_INTEGER) {
+          paramsOut.put(pe.getKey(), pv.GetIntValue());
+        } else if (vt == ParamValueType.PARAM_BOOLEAN) {
+          paramsOut.put(pe.getKey(), pv.GetBoolValue());
+        } else if (vt == ParamValueType.PARAM_STRING) {
+          paramsOut.put(pe.getKey(), pv.GetStringValue());
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", regenError.isEmpty() && failed.isEmpty());
+    res.put("file_name", safeFileName(solid));
+    res.put("applied", applied);
+    res.put("failed_updates", failed);
+    res.put("regenerated", regenerated);
+    if (!regenError.isEmpty()) {
+      res.put("error", regenError);
+    }
+    res.put("dimension_count", dimList.size());
+    res.put("dimensions", dimsOut);
+    res.put("param_count", paramByName.size());
+    res.put("parameters", paramsOut);
+    try {
+      MassProperty mp = solid.GetMassProperty(null);
+      res.put("mass", mp.GetMass());
+      res.put("volume", mp.GetVolume());
+      res.put("surface_area", mp.GetSurfaceArea());
+    } catch (Throwable ignored) {
+    }
+    try {
+      Outline3D ol = solid.GetGeomOutline();
+      if (ol != null) {
+        Point3D p0 = ol.get(0);
+        Point3D p1 = ol.get(1);
+        res.put(
+            "bounding_box",
+            Arrays.asList(
+                Arrays.asList(p0.get(0), p0.get(1), p0.get(2)),
+                Arrays.asList(p1.get(0), p1.get(1), p1.get(2))));
+      }
+    } catch (Throwable ignored) {
+    }
+    return res;
+  }
+
+  private static Map<String, Object> opDrawingAndBom(Map<String, Object> req) throws Throwable {
+    Model mdl = requireModel();
+    boolean exportPdf = boolVal(req.get("export_pdf"), true);
+    String workDir = strVal(req.get("work_dir"));
+    String fname = safeFileName(mdl);
+
+    Map<String, Object> res = new LinkedHashMap<>();
+    res.put("ok", true);
+    res.put("model_file_name", fname);
+    res.put("model_type", modelTypeName(mdl));
+    res.put("export_pdf_requested", exportPdf);
+
+    Map<String, Integer> qtyByFile = new LinkedHashMap<>();
+    Map<String, Map<String, Object>> metaByFile = new LinkedHashMap<>();
+    if (mdl instanceof Assembly) {
+      Set<String> ancestors = new HashSet<>();
+      ancestors.add(fname.toUpperCase(Locale.ROOT));
+      collectAssemblyBom((Assembly) mdl, 0, 5, qtyByFile, metaByFile, ancestors);
+    } else if (mdl instanceof Solid) {
+      qtyByFile.put(fname, 1);
+      metaByFile.put(fname, solidBomMeta((Solid) mdl, fname));
+    }
+    List<Map<String, Object>> bomLines = new ArrayList<>();
+    int totalQty = 0;
+    for (Map.Entry<String, Integer> e : qtyByFile.entrySet()) {
+      Map<String, Object> line = new LinkedHashMap<>();
+      Map<String, Object> meta = metaByFile.get(e.getKey());
+      if (meta != null) {
+        line.putAll(meta);
+      } else {
+        line.put("file_name", e.getKey());
+      }
+      line.put("quantity", e.getValue());
+      totalQty += e.getValue();
+      bomLines.add(line);
+    }
+    res.put("bom_unique_parts", bomLines.size());
+    res.put("bom_total_instances", totalQty);
+    res.put("bom_lines", bomLines);
+
+    String pdfPath = "";
+    if (exportPdf && mdl.GetType() == ModelType.MDL_DRAWING) {
+      String outDir = !workDir.isEmpty() ? workDir : session.GetCurrentDirectory();
+      String stem = fname.contains(".") ? fname.substring(0, fname.lastIndexOf('.')) : fname;
+      File pdfFile = resolveConfinedFile(outDir, stem + ".pdf");
+      if (pdfFile.exists()) {
+        pdfFile.delete();
+      }
+      PDFExportInstructions pdfInstr = pfcExport.PDFExportInstructions_Create();
+      pdfInstr.SetFilePath(pdfFile.getAbsolutePath());
+      mdl.Export(pdfFile.getAbsolutePath(), pdfInstr);
+      if (pdfFile.isFile() && pdfFile.length() > 0) {
+        pdfPath = pdfFile.getAbsolutePath();
+        res.put("pdf_bytes", pdfFile.length());
+      }
+    }
+    res.put("exported_pdf_path", pdfPath);
+    return res;
+  }
+
+  private static void collectAssemblyBom(
+      Assembly asm,
+      int depth,
+      int maxDepth,
+      Map<String, Integer> qtyByFile,
+      Map<String, Map<String, Object>> metaByFile,
+      Set<String> activeAncestors) {
+    if (depth > maxDepth) {
+      return;
+    }
+    Features comps = null;
+    int cc = 0;
+    try {
+      comps = asm.ListFeaturesByType(Boolean.TRUE, FeatureType.FEATTYPE_COMPONENT);
+      cc = comps != null ? comps.getarraysize() : 0;
+    } catch (Throwable ignored) {
+      return;
+    }
+    for (int i = 0; i < cc; i++) {
+      try {
+        ComponentFeat cf = (ComponentFeat) comps.get(i);
+        if (cf.GetStatus() != FeatureStatus.FEAT_ACTIVE) {
+          continue;
+        }
+        ModelDescriptor md = cf.GetModelDescr();
+        if (md == null) {
+          continue;
+        }
+        String cfn = md.GetFileName();
+        if (cfn == null || cfn.isEmpty()) {
+          continue;
+        }
+        String upper = cfn.toUpperCase(Locale.ROOT);
+        qtyByFile.put(cfn, qtyByFile.getOrDefault(cfn, 0) + 1);
+        Model child = null;
+        try {
+          child = session.GetModelFromDescr(md);
+          if (child == null && !attachLive) {
+            child = session.RetrieveModel(md);
+          }
+        } catch (Throwable ignored) {
+          child = null;
+        }
+        if (!metaByFile.containsKey(cfn)) {
+          Map<String, Object> meta = new LinkedHashMap<>();
+          meta.put("file_name", cfn);
+          meta.put("instance_name", md.GetInstanceName());
+          meta.put("level", depth + 1);
+          if (child instanceof Solid) {
+            meta.putAll(solidBomMeta((Solid) child, cfn));
+          }
+          metaByFile.put(cfn, meta);
+        }
+        if (child instanceof Assembly && !activeAncestors.contains(upper)) {
+          activeAncestors.add(upper);
+          try {
+            collectAssemblyBom(
+                (Assembly) child, depth + 1, maxDepth, qtyByFile, metaByFile, activeAncestors);
+          } finally {
+            activeAncestors.remove(upper);
+          }
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+
+  private static Map<String, Object> solidBomMeta(Solid solid, String cfn) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("file_name", cfn);
+    m.put("model_type", modelTypeName(solid));
+    try {
+      MassProperty mp = solid.GetMassProperty(null);
+      m.put("unit_mass", mp.GetMass());
+      m.put("unit_volume", mp.GetVolume());
+    } catch (Throwable ignored) {
+    }
+    if (solid instanceof Part) {
+      try {
+        Material mat = ((Part) solid).GetCurrentMaterial();
+        m.put("material", mat != null ? mat.GetName() : "");
+      } catch (Throwable ignored) {
+      }
+    }
+    return m;
+  }
+
+  private static File resolveConfinedFile(String targetDir, String plainName) {
+    if (plainName == null
+        || plainName.isEmpty()
+        || ".".equals(plainName)
+        || plainName.contains("/")
+        || plainName.contains("\\")
+        || plainName.contains(":")
+        || plainName.contains("..")) {
+      throw new IllegalArgumentException(
+          "Disallowed output filename (must be a plain basename): " + plainName);
+    }
+    try {
+      Path baseRaw = Paths.get(targetDir).toAbsolutePath().normalize();
+      Path base = Files.exists(baseRaw) ? baseRaw.toRealPath() : baseRaw;
+      Path resolved = base.resolve(plainName).normalize();
+      if (!resolved.startsWith(base) || resolved.equals(base)) {
+        throw new IllegalArgumentException("Resolved path escapes targetDir: " + plainName);
+      }
+      if (Files.isSymbolicLink(resolved)) {
+        throw new IllegalArgumentException("Symbolic link target disallowed: " + plainName);
+      }
+      Path parent = resolved.getParent();
+      if (parent != null && Files.exists(parent)) {
+        Path realParent = parent.toRealPath();
+        if (!realParent.startsWith(base)) {
+          throw new IllegalArgumentException("Parent path escapes targetDir: " + plainName);
+        }
+      }
+      if (Files.exists(resolved)) {
+        Path realResolved = resolved.toRealPath();
+        if (!realResolved.startsWith(base) || realResolved.equals(base)) {
+          throw new IllegalArgumentException("Resolved real path escapes targetDir: " + plainName);
+        }
+      }
+      return resolved.toFile();
+    } catch (IOException ioe) {
+      throw new IllegalArgumentException(
+          "Failed to resolve confined path for " + plainName + ": " + ioe.getMessage(), ioe);
+    }
+  }
+
+  private static String extractModelOriginDir(Model mdl) {
+    if (mdl == null) {
+      return "";
+    }
+    try {
+      Object originObj = mdl.getClass().getMethod("GetOrigin").invoke(mdl);
+      if (originObj instanceof String) {
+        String originStr = ((String) originObj).trim();
+        if (!originStr.isEmpty()) {
+          File origFile = new File(originStr);
+          if (origFile.isDirectory()) {
+            return origFile.getAbsolutePath();
+          }
+          File parent = origFile.getParentFile();
+          if (parent != null && parent.isDirectory()) {
+            return parent.getAbsolutePath();
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    try {
+      Object descr = mdl.getClass().getMethod("GetDescr").invoke(mdl);
+      if (descr != null) {
+        Object pathObj = descr.getClass().getMethod("GetPath").invoke(descr);
+        if (pathObj instanceof String) {
+          String pathStr = ((String) pathObj).trim();
+          if (!pathStr.isEmpty() && new File(pathStr).isDirectory()) {
+            return pathStr;
+          }
+        }
+      }
+    } catch (Throwable ignored) {
+    }
+    return "";
+  }
+
+  private static Map<String, Object> opExportStep(Map<String, Object> req) throws Throwable {
+    Model mdl = requireModel();
+    String workDir = strVal(req.get("work_dir"));
+    String outName = strVal(req.get("output_name"));
+    boolean saveNative = boolVal(req.get("save_native"), false);
+    boolean exportStep = boolVal(req.get("export_step"), true);
+    String fname = safeFileName(mdl);
+    String stem = fname.contains(".") ? fname.substring(0, fname.lastIndexOf('.')) : fname;
+    if (outName.isEmpty()) {
+      outName = stem + ".stp";
+    }
+    String outLower = outName.toLowerCase(Locale.ROOT);
+    if (exportStep && !outLower.endsWith(".stp") && !outLower.endsWith(".step")) {
+      return errMap("export_step output_name must end with .stp or .step: " + outName);
+    }
+    String prevDir = "";
+    try {
+      prevDir = session.GetCurrentDirectory();
+    } catch (Throwable ignored) {
+    }
+    String targetDir = !workDir.isEmpty() ? workDir : prevDir;
+    if (saveNative) {
+      mdl.Save();
+    }
+    String originDir = extractModelOriginDir(mdl);
+    String nativePath = "";
+    for (String searchDir : new String[] {originDir, lastModelDir, prevDir, targetDir}) {
+      if (searchDir == null || searchDir.isEmpty()) {
+        continue;
+      }
+      File dirObj = new File(searchDir);
+      File[] entries = dirObj.listFiles();
+      if (entries == null) {
+        continue;
+      }
+      int bestRev = -2;
+      File bestFile = null;
+      String fnameLower = fname.toLowerCase(Locale.ROOT);
+      String revPrefix = fnameLower + ".";
+      for (File f : entries) {
+        if (!f.isFile()) {
+          continue;
+        }
+        String b = f.getName().toLowerCase(Locale.ROOT);
+        int rev = -2;
+        if (b.equals(fnameLower)) {
+          rev = -1;
+        } else if (b.startsWith(revPrefix)) {
+          String suffix = b.substring(revPrefix.length());
+          if (!suffix.isEmpty() && suffix.chars().allMatch(Character::isDigit)) {
+            try {
+              rev = Integer.parseInt(suffix);
+            } catch (NumberFormatException ignored) {
+            }
+          }
+        }
+        if (rev > bestRev) {
+          bestRev = rev;
+          bestFile = f;
+        }
+      }
+      if (bestFile != null) {
+        if (!targetDir.isEmpty()) {
+          String targetCanon = new File(targetDir).getCanonicalPath();
+          String bestCanon = bestFile.getCanonicalPath();
+          String targetPrefix =
+              targetCanon.endsWith(File.separator)
+                  ? targetCanon
+                  : targetCanon + File.separator;
+          if (!bestCanon.equalsIgnoreCase(targetCanon)
+              && !bestCanon
+                  .toLowerCase(Locale.ROOT)
+                  .startsWith(targetPrefix.toLowerCase(Locale.ROOT))) {
+            File targetDirObj = new File(targetDir);
+            if (!targetDirObj.exists()) {
+              targetDirObj.mkdirs();
+            }
+            File stagedNat = resolveConfinedFile(targetDir, bestFile.getName());
+            Files.copy(
+                bestFile.toPath(),
+                stagedNat.toPath(),
+                StandardCopyOption.REPLACE_EXISTING);
+            bestFile = stagedNat;
+          }
+        }
+        nativePath = bestFile.getAbsolutePath();
+        break;
+      }
+    }
+    boolean stepOk = false;
+    long stpBytes = 0;
+    File stpFile = null;
+    String stepErr = "";
+    if (exportStep) {
+      stpFile = resolveConfinedFile(targetDir, outName);
+      if (stpFile.exists()) {
+        stpFile.delete();
+      }
+      try {
+        if (!targetDir.isEmpty()) {
+          session.ChangeDirectory(targetDir);
+        }
+        GeometryFlags gflags = pfcExport.GeometryFlags_Create();
+        gflags.SetAsSolids(true);
+        AssemblyConfiguration cfg =
+            (mdl instanceof Assembly)
+                ? AssemblyConfiguration.EXPORT_ASM_SINGLE_FILE
+                : AssemblyConfiguration.EXPORT_ASM_FLAT_FILE;
+        STEP3DExportInstructions stp = pfcExport.STEP3DExportInstructions_Create(cfg, gflags);
+        mdl.Export(outName, stp);
+      } catch (Throwable expErr) {
+        stepErr =
+            expErr.getMessage() != null
+                ? expErr.getMessage()
+                : expErr.getClass().getSimpleName();
+      } finally {
+        if (!prevDir.isEmpty() && !prevDir.equals(targetDir)) {
+          try {
+            session.ChangeDirectory(prevDir);
+          } catch (Throwable ignored) {
+          }
+        }
+      }
+      if (stpFile.isFile() && stpFile.length() > 0) {
+        stpBytes = stpFile.length();
+        byte[] head = new byte[(int) Math.min(512, stpBytes)];
+        try (FileInputStream fis = new FileInputStream(stpFile)) {
+          fis.read(head);
+        }
+        stepOk = new String(head, StandardCharsets.ISO_8859_1).contains("ISO-10303-21");
+      }
+    }
+    Map<String, Object> res = new LinkedHashMap<>();
+    boolean okOut = exportStep ? stepOk : true;
+    res.put("ok", okOut);
+    if (!okOut) {
+      res.put("error_code", "creo_step_export_failed");
+      res.put(
+          "error",
+          stepErr.isEmpty()
+              ? "PTC Creo STEP export did not produce a valid ISO-10303-21 file."
+              : "PTC Creo STEP export failed: " + stepErr);
+      res.put(
+          "remediation",
+          "Verify the active Creo model has valid solid geometry and STEP export"
+              + " license/entitlement, then retry.");
+    }
+    res.put("model_file_name", fname);
+    res.put("saved_native", saveNative);
+    res.put("remote_native_path", nativePath);
+    res.put("remote_step_path", (stepOk && stpFile != null) ? stpFile.getAbsolutePath() : "");
+    res.put("step_exported", stepOk);
+    res.put("step_bytes", stpBytes);
+    if (mdl instanceof Solid) {
+      try {
+        MassProperty mp = ((Solid) mdl).GetMassProperty(null);
+        res.put("mass", mp.GetMass());
+        res.put("volume", mp.GetVolume());
+        res.put("surface_area", mp.GetSurfaceArea());
+      } catch (Throwable ignored) {
+      }
+    }
+    return res;
+  }
+
+  private static Map<String, Object> opRenderViews(Map<String, Object> req) throws Throwable {
+    Model mdl = requireModel();
+    String workDir = strVal(req.get("work_dir"));
+    boolean refit = boolVal(req.get("refit"), true);
+    String prevDir = "";
+    try {
+      prevDir = session.GetCurrentDirectory();
+    } catch (Throwable ignored) {
+    }
+    String targetDir = !workDir.isEmpty() ? workDir : prevDir;
+    Window win = null;
+    try {
+      win = session.GetModelWindow(mdl);
+    } catch (Throwable ignored) {
+    }
+    if (win == null) {
+      try {
+        win = session.GetCurrentWindow();
+      } catch (Throwable ignored) {
+      }
+    }
+    boolean isDrawing = false;
+    try {
+      isDrawing = mdl.GetType() == ModelType.MDL_DRAWING;
+    } catch (Throwable ignored) {
+    }
+    List<String> views = new ArrayList<>();
+    if (req.get("views") instanceof List) {
+      for (Object o : (List<?>) req.get("views")) {
+        views.add(strVal(o));
+      }
+    }
+    if (views.isEmpty()) {
+      views.add("ISOMETRIC");
+    }
+    if (win == null && !isDrawing) {
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("ok", false);
+      res.put("is_drawing", false);
+      res.put("error_code", "headless_no_window");
+      res.put("error", "No Creo graphics window active (-g:no_graphics mode).");
+      return res;
+    }
+    Map<String, Object> rendered = new LinkedHashMap<>();
+    String exportedPdfPath = "";
+    if (win != null) {
+      try {
+        try {
+          win.Activate();
+        } catch (Throwable ignored) {
+        }
+        if (!targetDir.isEmpty()) {
+          session.ChangeDirectory(targetDir);
+        }
+        for (String vname : views) {
+          if (!isDrawing) {
+            List<String> cands = new ArrayList<>();
+            cands.add(vname);
+            if ("ISOMETRIC".equalsIgnoreCase(vname)) {
+              cands.add("ISO-DEFAULT");
+              cands.add("DEFAULT");
+            }
+            for (String vc : cands) {
+              try {
+                if (mdl.RetrieveView(vc) != null) {
+                  break;
+                }
+              } catch (Throwable ignored) {
+              }
+            }
+          }
+          if (refit) {
+            try {
+              // Creo 10 pfcWindow.Window omits Refit(); invoke reflectively if available.
+              win.getClass().getMethod("Refit").invoke(win);
+            } catch (Throwable ignored) {
+              try {
+                win.Refresh();
+              } catch (Throwable ignored2) {
+              }
+            }
+          }
+          try {
+            win.Repaint();
+          } catch (Throwable ignored) {
+          }
+          String safeView = vname.replaceAll("[^A-Za-z0-9_-]", "_").toLowerCase(Locale.ROOT);
+          if (safeView.isEmpty()) {
+            safeView = "view";
+          }
+          String imgName = "creo_view_" + safeView + ".jpg";
+          File imgFile = resolveConfinedFile(targetDir, imgName);
+          if (imgFile.exists()) {
+            imgFile.delete();
+          }
+          try {
+            JPEGImageExportInstructions ji =
+                pfcWindow.JPEGImageExportInstructions_Create(10.0, 7.5);
+            session.ExportCurrentRasterImage(imgName, ji);
+          } catch (Throwable ignored) {
+          }
+          if (imgFile.isFile() && imgFile.length() > 0) {
+            Map<String, Object> vm = new LinkedHashMap<>();
+            vm.put("path", imgFile.getAbsolutePath());
+            vm.put("bytes", imgFile.length());
+            rendered.put(vname, vm);
+          }
+          if (isDrawing && !rendered.isEmpty()) {
+            break;
+          }
+        }
+      } finally {
+        if (!prevDir.isEmpty() && !prevDir.equals(targetDir)) {
+          try {
+            session.ChangeDirectory(prevDir);
+          } catch (Throwable ignored) {
+          }
+        }
+      }
+    }
+    if (isDrawing && rendered.isEmpty()) {
+      String fname = safeFileName(mdl);
+      String stem = fname.contains(".") ? fname.substring(0, fname.lastIndexOf('.')) : fname;
+      if (stem.isEmpty()) {
+        stem = "drawing";
+      }
+      File pdfFile = resolveConfinedFile(targetDir, stem + "_view.pdf");
+      if (pdfFile.exists()) {
+        pdfFile.delete();
+      }
+      try {
+        PDFExportInstructions pdfInstr = pfcExport.PDFExportInstructions_Create();
+        pdfInstr.SetFilePath(pdfFile.getAbsolutePath());
+        mdl.Export(pdfFile.getAbsolutePath(), pdfInstr);
+      } catch (Throwable ignored) {
+      }
+      if (pdfFile.isFile() && pdfFile.length() > 0) {
+        exportedPdfPath = pdfFile.getAbsolutePath();
+        Map<String, Object> vm = new LinkedHashMap<>();
+        vm.put("path", exportedPdfPath);
+        vm.put("bytes", pdfFile.length());
+        vm.put("format", "pdf");
+        rendered.put(views.get(0), vm);
+      }
+    }
+    Map<String, Object> res = new LinkedHashMap<>();
+    boolean okRender = !rendered.isEmpty();
+    res.put("ok", okRender);
+    res.put("is_drawing", isDrawing);
+    if (!exportedPdfPath.isEmpty()) {
+      res.put("exported_pdf_path", exportedPdfPath);
+    }
+    if (!okRender) {
+      res.put("error_code", "creo_viewport_export_failed");
+      res.put("error", "PTC Creo viewport render produced no image files.");
+    }
+    res.put("views", rendered);
+    return res;
+  }
+
+  private static String safeFileName(Model m) {
+    try {
+      return m.GetFileName();
+    } catch (Throwable t) {
+      return "";
+    }
+  }
+
+  private static String modelTypeName(Model m) {
+    try {
+      ModelType mt = m.GetType();
+      if (mt == ModelType.MDL_PART) return "PART";
+      if (mt == ModelType.MDL_ASSEMBLY) return "ASSEMBLY";
+      if (mt == ModelType.MDL_DRAWING) return "DRAWING";
+      return String.valueOf(mt.getValue());
+    } catch (Throwable t) {
+      return "UNKNOWN";
+    }
+  }
+
+  @FunctionalInterface
+  private interface StrSupplier {
+    String get() throws Throwable;
+  }
+
+  private static String safeStr(StrSupplier sup) {
+    try {
+      String s = sup.get();
+      return s != null ? s : "";
+    } catch (Throwable t) {
+      return "";
+    }
+  }
+
+  private static String strVal(Object o) {
+    return o == null ? "" : String.valueOf(o).trim();
+  }
+
+  private static boolean boolVal(Object o, boolean dflt) {
+    if (o instanceof Boolean) return (Boolean) o;
+    if (o instanceof String) return Boolean.parseBoolean(((String) o).trim());
+    return dflt;
+  }
+
+  private static Double doubleVal(Object o) {
+    if (o instanceof Number) {
+      double d = ((Number) o).doubleValue();
+      return Double.isFinite(d) ? d : null;
+    }
+    if (o instanceof String) {
+      try {
+        double d = Double.parseDouble(((String) o).trim());
+        return Double.isFinite(d) ? d : null;
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return null;
+  }
+
+  private static Map<String, Object> errMap(String msg) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("ok", false);
+    m.put("error", msg);
+    return m;
+  }
+
+  private static void emit(Object obj) {
+    OUT.println(PREFIX + toJson(obj));
+    OUT.flush();
+  }
+
+  private static String toJson(Object obj) {
+    StringBuilder sb = new StringBuilder();
+    appendJson(sb, obj);
+    return sb.toString();
+  }
+
+  private static void appendJson(StringBuilder sb, Object obj) {
+    if (obj == null) {
+      sb.append("null");
+    } else if (obj instanceof Boolean) {
+      sb.append(((Boolean) obj) ? "true" : "false");
+    } else if (obj instanceof Number) {
+      double d = ((Number) obj).doubleValue();
+      if (Double.isNaN(d) || Double.isInfinite(d)) {
+        sb.append("null");
+      } else {
+        sb.append(obj.toString());
+      }
+    } else if (obj instanceof String) {
+      appendJsonStr(sb, (String) obj);
+    } else if (obj instanceof Map) {
+      sb.append('{');
+      boolean first = true;
+      for (Map.Entry<?, ?> e : ((Map<?, ?>) obj).entrySet()) {
+        if (!first) sb.append(',');
+        first = false;
+        appendJsonStr(sb, String.valueOf(e.getKey()));
+        sb.append(':');
+        appendJson(sb, e.getValue());
+      }
+      sb.append('}');
+    } else if (obj instanceof Iterable) {
+      sb.append('[');
+      boolean first = true;
+      for (Object item : (Iterable<?>) obj) {
+        if (!first) sb.append(',');
+        first = false;
+        appendJson(sb, item);
+      }
+      sb.append(']');
+    } else {
+      appendJsonStr(sb, String.valueOf(obj));
+    }
+  }
+
+  private static void appendJsonStr(StringBuilder sb, String s) {
+    sb.append('"');
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '"':
+          sb.append("\\\"");
+          break;
+        case '\\':
+          sb.append("\\\\");
+          break;
+        case '\b':
+          sb.append("\\b");
+          break;
+        case '\f':
+          sb.append("\\f");
+          break;
+        case '\n':
+          sb.append("\\n");
+          break;
+        case '\r':
+          sb.append("\\r");
+          break;
+        case '\t':
+          sb.append("\\t");
+          break;
+        default:
+          if (c < 0x20 || c > 0x7f) {
+            sb.append(String.format("\\u%04x", (int) c));
+          } else {
+            sb.append(c);
+          }
+      }
+    }
+    sb.append('"');
+  }
+
+  private static final class MiniJson {
+    private final String s;
+    private int i = 0;
+
+    MiniJson(String s) {
+      this.s = s;
+    }
+
+    Object parse() {
+      skipWs();
+      return parseVal();
+    }
+
+    private void skipWs() {
+      while (i < s.length() && s.charAt(i) <= ' ') i++;
+    }
+
+    private Object parseVal() {
+      skipWs();
+      if (i >= s.length()) throw new IllegalArgumentException("Unexpected EOF");
+      char c = s.charAt(i);
+      if (c == '{') return parseObj();
+      if (c == '[') return parseArr();
+      if (c == '"') return parseStr();
+      if (c == 't') {
+        if (!s.startsWith("true", i)) {
+          throw new IllegalArgumentException("Invalid JSON literal at index " + i);
+        }
+        i += 4;
+        return Boolean.TRUE;
+      }
+      if (c == 'f') {
+        if (!s.startsWith("false", i)) {
+          throw new IllegalArgumentException("Invalid JSON literal at index " + i);
+        }
+        i += 5;
+        return Boolean.FALSE;
+      }
+      if (c == 'n') {
+        if (!s.startsWith("null", i)) {
+          throw new IllegalArgumentException("Invalid JSON literal at index " + i);
+        }
+        i += 4;
+        return null;
+      }
+      return parseNum();
+    }
+
+    private Map<String, Object> parseObj() {
+      i++;
+      Map<String, Object> m = new LinkedHashMap<>();
+      skipWs();
+      if (i < s.length() && s.charAt(i) == '}') {
+        i++;
+        return m;
+      }
+      while (i < s.length()) {
+        skipWs();
+        String k = parseStr();
+        skipWs();
+        if (i >= s.length() || s.charAt(i) != ':') throw new IllegalArgumentException("Expected :");
+        i++;
+        m.put(k, parseVal());
+        skipWs();
+        if (i < s.length() && s.charAt(i) == ',') {
+          i++;
+          continue;
+        }
+        if (i < s.length() && s.charAt(i) == '}') {
+          i++;
+          return m;
+        }
+        throw new IllegalArgumentException("Expected , or }");
+      }
+      throw new IllegalArgumentException("Unterminated object");
+    }
+
+    private List<Object> parseArr() {
+      i++;
+      List<Object> list = new ArrayList<>();
+      skipWs();
+      if (i < s.length() && s.charAt(i) == ']') {
+        i++;
+        return list;
+      }
+      while (i < s.length()) {
+        list.add(parseVal());
+        skipWs();
+        if (i < s.length() && s.charAt(i) == ',') {
+          i++;
+          continue;
+        }
+        if (i < s.length() && s.charAt(i) == ']') {
+          i++;
+          return list;
+        }
+        throw new IllegalArgumentException("Expected , or ]");
+      }
+      throw new IllegalArgumentException("Unterminated array");
+    }
+
+    private String parseStr() {
+      if (s.charAt(i) != '"') throw new IllegalArgumentException("Expected \"");
+      i++;
+      StringBuilder sb = new StringBuilder();
+      while (i < s.length()) {
+        char c = s.charAt(i++);
+        if (c == '"') return sb.toString();
+        if (c == '\\' && i < s.length()) {
+          char n = s.charAt(i++);
+          switch (n) {
+            case '"':
+              sb.append('"');
+              break;
+            case '\\':
+              sb.append('\\');
+              break;
+            case '/':
+              sb.append('/');
+              break;
+            case 'b':
+              sb.append('\b');
+              break;
+            case 'f':
+              sb.append('\f');
+              break;
+            case 'n':
+              sb.append('\n');
+              break;
+            case 'r':
+              sb.append('\r');
+              break;
+            case 't':
+              sb.append('\t');
+              break;
+            case 'u':
+              if (i + 4 > s.length()) {
+                throw new IllegalArgumentException("Truncated unicode escape at index " + i);
+              }
+              String hex = s.substring(i, i + 4);
+              sb.append((char) Integer.parseInt(hex, 16));
+              i += 4;
+              break;
+            default:
+              sb.append(n);
+          }
+        } else {
+          sb.append(c);
+        }
+      }
+      throw new IllegalArgumentException("Unterminated string");
+    }
+
+    private Number parseNum() {
+      int start = i;
+      while (i < s.length()) {
+        char c = s.charAt(i);
+        if ((c >= '0' && c <= '9')
+            || c == '-'
+            || c == '+'
+            || c == '.'
+            || c == 'e'
+            || c == 'E') {
+          i++;
+        } else {
+          break;
+        }
+      }
+      String num = s.substring(start, i);
+      if (num.contains(".") || num.contains("e") || num.contains("E")) {
+        return Double.parseDouble(num);
+      }
+      return Long.parseLong(num);
+    }
+  }
+}

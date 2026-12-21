@@ -14,12 +14,51 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync } from 'node:fs'
 import { join, dirname, resolve, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
-import { readManifest } from './manifest.js'
-import type { InstalledPluginsFile, PluginRecord } from './types.js'
+import { readManifest, readPluginMcpConfig } from './manifest.js'
+import { getEffectivePluginsDir } from '../persist/storagePaths.js'
+import type { InstalledPluginsFile, PluginMcpServerSpec, PluginRecord } from './types.js'
 
-/** 插件根目录：~/.mutark/plugins */
+/** 插件根目录：默认 ~/.mutark/plugins，可在设置中自定义 */
 export function pluginsRoot(homeDir?: string): string {
-  return join(homeDir ?? homedir(), '.mutark', 'plugins')
+  return getEffectivePluginsDir(homeDir)
+}
+
+/** 插件持久化数据目录：~/.mutark/plugins/data/<pluginName> */
+export function pluginDataDir(pluginName: string, homeDir?: string): string {
+  const safe = assertSafeId(pluginName)
+  return join(pluginsRoot(homeDir), 'data', safe)
+}
+
+/**
+ * 发现随应用内置的插件根目录（builtin-plugins/）：
+ *   1. MUTARK_BUILTIN_PLUGINS_DIR 环境变量显式指定
+ *   2. 打包后 mutark-runtime.exe 同级 builtin-plugins/（Electron extraResources）
+ *   3. 开发态仓库根 <repoRoot>/builtin-plugins/
+ *   4. process.cwd()/builtin-plugins/
+ */
+export function builtinPluginsRoot(): string | null {
+  const candidates: string[] = []
+  if (process.env.MUTARK_BUILTIN_PLUGINS_DIR?.trim()) {
+    candidates.push(process.env.MUTARK_BUILTIN_PLUGINS_DIR.trim())
+  }
+  try {
+    // 编译成 mutark-runtime.exe 后 execPath 位于 <resources>/mutark-runtime.exe
+    candidates.push(join(dirname(process.execPath), 'builtin-plugins'))
+  } catch {
+    /* ignore */
+  }
+  try {
+    // 源码位于 src/runtime/plugins/registry.ts → 向上 3 级是仓库根
+    candidates.push(resolve(import.meta.dir, '..', '..', '..', 'builtin-plugins'))
+  } catch {
+    /* ignore */
+  }
+  candidates.push(join(process.cwd(), 'builtin-plugins'))
+
+  for (const dir of candidates) {
+    if (existsSync(dir)) return resolve(dir)
+  }
+  return null
 }
 
 /**
@@ -55,6 +94,9 @@ export function readInstalled(root: string): InstalledPluginsFile {
     return {
       version: 1,
       plugins: parsed.plugins && typeof parsed.plugins === 'object' ? (parsed.plugins as InstalledPluginsFile['plugins']) : {},
+      ...(parsed.builtinEnabled && typeof parsed.builtinEnabled === 'object'
+        ? { builtinEnabled: parsed.builtinEnabled as Record<string, boolean> }
+        : {}),
     }
   } catch {
     return { version: 1, plugins: {} }
@@ -69,8 +111,50 @@ export function writeInstalled(root: string, file: InstalledPluginsFile): void {
   renameSync(tmp, target)
 }
 
-/** 扫描单个插件目录：读 manifest + 枚举技能子目录 + token 估算 */
-function scanPluginDir(dir: string, meta: { enabled: boolean; marketplace?: string; connectorId?: string }): PluginRecord | null {
+/** 扫描插件内 rules/ 与 manifest.rules 声明的规则文件（返回相对插件根的路径） */
+function discoverPluginRuleFiles(dir: string, extraRules?: string[]): string[] {
+  const rels = new Set<string>()
+  const pushRuleDir = (absDir: string) => {
+    if (!existsSync(absDir)) return
+    try {
+      const entries = readdirSync(absDir, { withFileTypes: true })
+      // AGENTS.md / GEMINI.md 优先，其余按字典序
+      const mdFiles = entries
+        .filter(e => e.isFile() && /\.md$/i.test(e.name))
+        .map(e => e.name)
+        .sort((a, b) => {
+          const score = (n: string) => (/^(AGENTS|GEMINI)\.md$/i.test(n) ? 0 : 1)
+          return score(a) - score(b) || a.localeCompare(b)
+        })
+      for (const name of mdFiles) {
+        rels.add(relative(dir, join(absDir, name)).replace(/\\/g, '/'))
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  pushRuleDir(join(dir, 'rules'))
+  for (const r of extraRules ?? []) {
+    const abs = resolve(dir, r)
+    if (!existsSync(abs)) continue
+    try {
+      const rel = relative(dir, abs).replace(/\\/g, '/')
+      if (rel.startsWith('..') || isAbsolute(rel)) continue
+      if (/\.md$/i.test(abs)) rels.add(rel)
+      else pushRuleDir(abs)
+    } catch {
+      /* ignore */
+    }
+  }
+  return [...rels]
+}
+
+/** 扫描单个插件目录：读 manifest + 枚举技能/规则/MCP + token 估算 */
+function scanPluginDir(
+  dir: string,
+  meta: { enabled: boolean; builtin?: boolean; marketplace?: string; connectorId?: string },
+): PluginRecord | null {
   const manifest = readManifest(dir)
   if (!manifest) return null
   // 技能目录：manifest.skills 额外路径 + 标准 skills/（每个子目录需含 SKILL.md）
@@ -98,23 +182,64 @@ function scanPluginDir(dir: string, meta: { enabled: boolean; marketplace?: stri
       /* 忽略 */
     }
   }
+  const rules = discoverPluginRuleFiles(dir, manifest.rules)
+  const mcpMap = readPluginMcpConfig(dir, manifest)
+  const mcpServers = Object.keys(mcpMap)
   return {
     name: manifest.name,
+    ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
     version: manifest.version ?? '0.0.0',
     description: manifest.description ?? '',
     dir,
     enabled: meta.enabled,
+    ...(meta.builtin ? { builtin: true } : {}),
     marketplace: meta.marketplace,
     connectorId: meta.connectorId,
     skills: skillDirs,
+    ...(rules.length > 0 ? { rules } : {}),
+    ...(mcpServers.length > 0 ? { mcpServers } : {}),
     skillTokens: tokens,
   }
 }
 
+/** 展开插件 MCP 配置中的 ${PLUGIN_ROOT} 和 ${PLUGIN_DATA} 变量 */
+function expandPluginVars(input: string, vars: { pluginRoot: string; pluginData: string }): string {
+  return input
+    .replace(/\$\{PLUGIN_ROOT\}/g, vars.pluginRoot)
+    .replace(/\$\{PLUGIN_DATA\}/g, vars.pluginData)
+}
+
+/** 加载随应用内置的插件（默认启用，可通过 installed_plugins.json 的 builtinEnabled 覆盖） */
+export function loadBuiltinPlugins(opts: { homeDir?: string; builtinDir?: string | null } = {}): PluginRecord[] {
+  const bRoot = opts.builtinDir !== undefined ? opts.builtinDir : builtinPluginsRoot()
+  if (!bRoot || !existsSync(bRoot)) return []
+  const installed = readInstalled(pluginsRoot(opts.homeDir))
+  const overrides = installed.builtinEnabled ?? {}
+  const out: PluginRecord[] = []
+  try {
+    for (const entry of readdirSync(bRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('_') || entry.name.startsWith('.')) continue
+      const dir = join(bRoot, entry.name)
+      const manifest = readManifest(dir)
+      if (!manifest) continue
+      const enabled =
+        overrides[manifest.name] !== undefined
+          ? overrides[manifest.name]!
+          : overrides[entry.name] !== undefined
+            ? overrides[entry.name]!
+            : true
+      const rec = scanPluginDir(dir, { enabled, builtin: true })
+      if (rec) out.push(rec)
+    }
+  } catch {
+    /* ignore */
+  }
+  return out
+}
+
 /**
- * 加载全部已安装插件。
+ * 加载全部已安装用户插件。
  *  - installed/<name>/：installed_plugins.json 有记录才认（防止误扫杂物目录）
- *  - cache/{mkt}/{plugin}/{ver}/：取每个 plugin 最高版本目录（未来 marketplace 用）
  */
 export function loadInstalledPlugins(opts: { homeDir?: string }): PluginRecord[] {
   const root = pluginsRoot(opts.homeDir)
@@ -128,6 +253,107 @@ export function loadInstalledPlugins(opts: { homeDir?: string }): PluginRecord[]
       const p = scanPluginDir(join(scanRoot, name), { enabled: rec.enabled, marketplace: rec.marketplace, connectorId: rec.connectorId })
       // 目录内 manifest.name 与目录名不一致时以 manifest 为准（installed_plugins.json 键为目录名）
       if (p) out.push(p)
+    }
+  }
+  return out
+}
+
+/** 加载全部插件（用户安装优先覆盖同名内置插件） */
+export function loadAllPlugins(opts: { homeDir?: string; builtinDir?: string | null } = {}): PluginRecord[] {
+  const installed = loadInstalledPlugins(opts)
+  const installedNames = new Set(installed.map(p => p.name))
+  const builtins = loadBuiltinPlugins(opts).filter(p => !installedNames.has(p.name))
+  return [...builtins, ...installed]
+}
+
+export interface PluginRuleEntry {
+  pluginName: string
+  file: string
+  content: string
+}
+
+/** 读取所有已启用插件的规则文件内容（rules/AGENTS.md 等） */
+export function loadPluginRules(opts: { homeDir?: string; builtinDir?: string | null } = {}): PluginRuleEntry[] {
+  const out: PluginRuleEntry[] = []
+  for (const plugin of loadAllPlugins(opts)) {
+    if (!plugin.enabled || !plugin.rules?.length) continue
+    for (const rel of plugin.rules) {
+      const abs = join(plugin.dir, rel)
+      try {
+        const content = readFileSync(abs, 'utf-8').trim()
+        if (content) out.push({ pluginName: plugin.name, file: rel, content })
+      } catch {
+        /* ignore unreadable rule */
+      }
+    }
+  }
+  return out
+}
+
+export interface ResolvedPluginMcpServer {
+  /** 唯一标识：优先使用 mcp_config.json key（已规范化） */
+  id: string
+  name: string
+  pluginName: string
+  transport: 'stdio' | 'http'
+  command?: string
+  args?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  timeoutSeconds?: number
+  description?: string
+  /** 插件目录（${PLUGIN_ROOT}） */
+  pluginRoot: string
+  /** 插件数据目录（${PLUGIN_DATA}） */
+  pluginData: string
+}
+
+/** 展开并解析所有已启用插件声明的 MCP 服务器 */
+export function loadPluginMcpServers(opts: { homeDir?: string; builtinDir?: string | null } = {}): ResolvedPluginMcpServer[] {
+  const out: ResolvedPluginMcpServer[] = []
+  for (const plugin of loadAllPlugins(opts)) {
+    if (!plugin.enabled) continue
+    const manifest = readManifest(plugin.dir)
+    const map: Record<string, PluginMcpServerSpec> = readPluginMcpConfig(plugin.dir, manifest)
+    const entries = Object.entries(map)
+    if (entries.length === 0) continue
+
+    const dataDir = pluginDataDir(plugin.name, opts.homeDir)
+    const vars = { pluginRoot: plugin.dir, pluginData: dataDir }
+    try {
+      mkdirSync(dataDir, { recursive: true })
+    } catch {
+      /* ignore mkdir error */
+    }
+
+    for (const [serverKey, spec] of entries) {
+      const safeId = serverKey.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '') || plugin.name
+      const expandMap = (m?: Record<string, string>) => {
+        if (!m) return undefined
+        const res: Record<string, string> = {}
+        for (const [k, v] of Object.entries(m)) {
+          res[k] = expandPluginVars(v, vars)
+        }
+        return res
+      }
+      out.push({
+        id: safeId,
+        name: serverKey,
+        pluginName: plugin.name,
+        transport: spec.transport ?? (spec.url && !spec.command ? 'http' : 'stdio'),
+        ...(spec.command ? { command: expandPluginVars(spec.command, vars) } : {}),
+        ...(spec.args ? { args: spec.args.map(a => expandPluginVars(a, vars)) } : {}),
+        ...(spec.cwd ? { cwd: expandPluginVars(spec.cwd, vars) } : {}),
+        ...(spec.env ? { env: expandMap(spec.env) } : {}),
+        ...(spec.url ? { url: expandPluginVars(spec.url, vars) } : {}),
+        ...(spec.headers ? { headers: expandMap(spec.headers) } : {}),
+        ...(spec.timeoutSeconds ? { timeoutSeconds: spec.timeoutSeconds } : {}),
+        ...(spec.description ? { description: spec.description } : {}),
+        pluginRoot: plugin.dir,
+        pluginData: dataDir,
+      })
     }
   }
   return out
@@ -167,14 +393,20 @@ export function uninstallPlugin(dirName: string, opts: { homeDir?: string }): vo
   writeInstalled(root, installed)
 }
 
-/** 启用/禁用插件（写 installed_plugins.json） */
+/** 启用/禁用插件（写 installed_plugins.json；同时支持内置插件覆盖） */
 export function setPluginEnabled(dirName: string, enabled: boolean, opts: { homeDir?: string }): void {
   assertSafeId(dirName)
   const root = pluginsRoot(opts.homeDir)
   const installed = readInstalled(root)
   const rec = installed.plugins[dirName]
-  if (!rec) throw new Error(`插件未安装: ${dirName}`)
-  rec.enabled = enabled
+  if (rec) {
+    rec.enabled = enabled
+    writeInstalled(root, installed)
+    return
+  }
+  const builtin = loadBuiltinPlugins({ homeDir: opts.homeDir }).find(p => p.name === dirName)
+  if (!builtin) throw new Error(`插件未安装: ${dirName}`)
+  installed.builtinEnabled = { ...(installed.builtinEnabled ?? {}), [dirName]: enabled }
   writeInstalled(root, installed)
 }
 

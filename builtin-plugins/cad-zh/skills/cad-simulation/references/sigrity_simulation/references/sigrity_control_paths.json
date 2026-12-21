@@ -1,0 +1,676 @@
+{
+  "schema_version": "1.0",
+  "description": "Single-source routing table mapping Cadence Sigrity, Clarity 3D, Celsius, PowerTree, PSpice, and Allegro Extracta simulation tasks to ranked MCP tools, verified batch CLI flags, Tcl/Python APIs, and solver-specific traps.",
+  "platform_rules": [
+    {
+      "rule_id": "linux_explicit_only_and_windows_default",
+      "vendor": "sigrity",
+      "conditions": {
+        "os": [
+          "linux"
+        ],
+        "products": []
+      },
+      "warning": "Windows execution is the primary full-suite target; Linux execution (target='linux') may have fewer installed apps or floating seats.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "cli"
+      ],
+      "source": "references/sigrity_apps.json"
+    },
+    {
+      "rule_id": "cli11_workbench_rejects_legacy_syntax",
+      "vendor": "sigrity",
+      "conditions": {
+        "os": [],
+        "products": [
+          "clarity3d_workbench",
+          "clarity_3d_workbench",
+          "clarity_3d_transient",
+          "celsius",
+          "celsius_studio"
+        ]
+      },
+      "warning": "Clarity3DWorkbench.exe, FDTDDesigner.exe, Celsius3D.exe, and CelsiusCFD.exe reject legacy '-noui -b -tcl' syntax with rc=1; invoke '-b -n tcl <script.tcl>' (or '-b -n py <script.py>') and exit via 'sigrity::close exe'.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "clarity_tcl",
+        "celsius_tcl"
+      ],
+      "source": "references/sigrity_apps.json"
+    },
+    {
+      "rule_id": "clarity_layout_no_pspowersi_flag",
+      "vendor": "sigrity",
+      "conditions": {
+        "os": [],
+        "products": [
+          "clarity3d_layout",
+          "clarity_3d_layout"
+        ]
+      },
+      "warning": "Never pass '-PSPowerSI_II' to Clarity3DLayout.exe in batch mode (causes license failure rc=-2); invoke 'Clarity3DLayout.exe -noui -b -wait:1 -tcl <script.tcl>' and exit via 'sigrity::exit'.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "sigrity_tcl"
+      ],
+      "source": "references/sigrity_apps.json"
+    },
+    {
+      "rule_id": "powertree_standalone_gui_only",
+      "vendor": "sigrity",
+      "conditions": {
+        "os": [],
+        "products": [
+          "powertree"
+        ]
+      },
+      "warning": "Standalone PowerTree.exe is GUI-only (passing '-noui -b' crashes with 0xC0000409); execute headless PowerTree Tcl commands ('sigrity::import powertree') inside PowerDC.exe or OptimizePI.exe.",
+      "recommended_kinds": [
+        "mcp_tool",
+        "sigrity_tcl",
+        "amm_python"
+      ],
+      "source": "references/sigrity_apps.json"
+    }
+  ],
+  "tasks": [
+    {
+      "vendor": "sigrity",
+      "task_id": "environment_license_and_api_discovery",
+      "category": "01. Discovery, Environment & License",
+      "title": "Inspect Sigrity installation, check FlexLM license seats, list 26 apps, and search API signatures",
+      "solver": "common",
+      "app": "Sigrity Suite Manager",
+      "keywords": [
+        "environment",
+        "describe_environment",
+        "check_license",
+        "lmstat",
+        "lmutil",
+        "license",
+        "seats",
+        "list_apps",
+        "search_sigrity_api",
+        "recommend_control_path",
+        "install root",
+        "suite manager"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "describe_environment",
+          "app": "Sigrity Suite Manager",
+          "before": [],
+          "after": [
+            "check_license",
+            "list_apps",
+            "search_sigrity_api"
+          ],
+          "traps": [
+            "Never hardcode install paths, product release strings, hostnames, or license server addresses; detect install roots and seats dynamically."
+          ],
+          "api_queries": [
+            "-noui",
+            "sigrity::exit"
+          ],
+          "source": "references/sigrity_apps.json"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "check_license",
+          "app": "Sigrity Suite Manager",
+          "before": [
+            "describe_environment"
+          ],
+          "after": [
+            "run_app_script"
+          ],
+          "traps": [
+            "Back-to-back Classic Sigrity launches should include '-wait:1' to avoid transient FlexLM checkout races (rc=-2)."
+          ],
+          "api_queries": [
+            "-PSPowerDC",
+            "-PSPowerSI_II"
+          ],
+          "source": "references/sigrity_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "powerdc_resistance_measurement",
+      "category": "02. PowerDC Resistance & IR-Drop",
+      "title": "Run PowerDC loop/path resistance measurement (RM) using pdcResist",
+      "solver": "powerdc",
+      "app": "PowerDC",
+      "keywords": [
+        "resistance_measurement",
+        "resistance measurement",
+        "loop resistance",
+        "path resistance",
+        "pdcresist",
+        "powerdc",
+        "dcr",
+        "dc resistance",
+        "powerdc_resistance_measurement"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "powerdc_resistance_measurement",
+          "app": "PowerDC",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result",
+            "fetch_job_files"
+          ],
+          "traps": [
+            "In batch mode use 'sigrity::update workflow -product {PowerDC} -workflowkey {ResistanceMeasurement}' rather than 'switch workflow' (which throws invalid command name in batch Tcl).",
+            "Do not treat 'sigrity::export networkRLGC' as verified without live confirmation; parse RM CSV or SimulationResult.xml outputs."
+          ],
+          "api_queries": [
+            "sigrity::add pdcResist",
+            "sigrity::update workflow"
+          ],
+          "source": "references/powerdc_and_powertree.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "run_app_script",
+          "app": "PowerDC",
+          "before": [
+            "search_sigrity_api"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Always launch PowerDC with '-noui -b -PSPowerDC -wait:1 -tcl <script.tcl>' and end the Tcl script with 'sigrity::exit'."
+          ],
+          "api_queries": [
+            "sigrity::begin simulation",
+            "sigrity::exit"
+          ],
+          "source": "references/powerdc_and_powertree.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "powerdc_irdrop_simulation",
+      "category": "02. PowerDC Resistance & IR-Drop",
+      "title": "Run PowerDC DC IR-drop VRM/sink voltage, via current, and current density analysis",
+      "solver": "powerdc",
+      "app": "PowerDC",
+      "keywords": [
+        "irdrop",
+        "ir-drop",
+        "ir drop",
+        "dc voltage drop",
+        "vrm",
+        "sink",
+        "current density",
+        "via current",
+        "powerdc_irdrop",
+        "simulationresult.xml"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "powerdc_irdrop",
+          "app": "PowerDC",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result",
+            "fetch_job_files"
+          ],
+          "traps": [
+            "Enable net voltages via 'sigrity::update net -Enable {1}' rather than calling unverified 'selectNet' commands.",
+            "Set explicit VRM sense tolerances and sink current thresholds before 'sigrity::begin simulation'."
+          ],
+          "api_queries": [
+            "sigrity::add pdcVRM",
+            "sigrity::add pdcSink"
+          ],
+          "source": "references/powerdc_and_powertree.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "powersi_sparam_extraction",
+      "category": "03. PowerSI S-Parameters & TraceCheck",
+      "title": "Extract DC-fitted Touchstone (.sNp) S-parameters or PDN Z-parameters in PowerSI",
+      "solver": "powersi",
+      "app": "PowerSI",
+      "keywords": [
+        "sparam",
+        "s-parameter",
+        "s-parameters",
+        "touchstone",
+        "snp",
+        "dcfitted",
+        "z-parameter",
+        "pdn impedance",
+        "powersi_extract_sparams",
+        "powersi"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "powersi_extract_sparams",
+          "app": "PowerSI",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result",
+            "broadband_spice_fit"
+          ],
+          "traps": [
+            "Include 0 Hz (DC point) and consume '*_DCfitted_Customized.sNp' outputs so downstream transient SPICE solves converge cleanly.",
+            "Use 'sigrity::update freq' for frequency sweeps; avoid deprecated '-SimMode' flags."
+          ],
+          "api_queries": [
+            "sigrity::update freq",
+            "sigrity::begin simulation"
+          ],
+          "source": "references/powersi_clarity_pspice_and_extracta.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "powersi_tracecheck_verification",
+      "category": "03. PowerSI S-Parameters & TraceCheck",
+      "title": "Run PowerSI TraceCheck impedance, coupling, and trace geometry DRC",
+      "solver": "powersi",
+      "app": "PowerSI",
+      "keywords": [
+        "tracecheck",
+        "trace check",
+        "traceckresult",
+        "impedance check",
+        "coupling check",
+        "iscoupline",
+        "isimpedance",
+        "powersi_tracecheck"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "powersi_tracecheck",
+          "app": "PowerSI",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Configure TraceCheck with 'sigrity::update workflow' and '-isCoupline' / '-isImpedance' options before running batch verification."
+          ],
+          "api_queries": [
+            "TraceCheck",
+            "-isImpedance"
+          ],
+          "source": "references/powersi_clarity_pspice_and_extracta.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "clarity3d_workbench_fem_solve",
+      "category": "04. Clarity 3D FEM & Transient EM",
+      "title": "Run 3D full-wave FEM extraction in Clarity 3D Workbench or FDTD transient in FDTDDesigner",
+      "solver": "clarity3d_workbench",
+      "app": "Clarity 3D Workbench",
+      "keywords": [
+        "clarity 3d workbench",
+        "clarity3d_workbench",
+        "clarity3dworkbench",
+        "dynamicclarity3dresource",
+        "3d fem",
+        "fdtddesigner",
+        "clarity 3d transient",
+        "process shape",
+        "clarity3d_workbench_solve"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "clarity3d_workbench_solve",
+          "app": "Clarity 3D Workbench",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result",
+            "fetch_job_files"
+          ],
+          "traps": [
+            "Clarity3DWorkbench.exe and FDTDDesigner.exe require '-b -n tcl <script.tcl>' (rejecting legacy '-noui -b -tcl' with rc=1) and must exit via 'sigrity::close exe'.",
+            "Run 'sigrity::process shape' BEFORE 'sigrity::save', configure compute resources with 'DynamicClarity3dResource', and set 'enableOutputTouchstone1 {1}' when Touchstone v1 output is needed."
+          ],
+          "api_queries": [
+            "DynamicClarity3dResource",
+            "enableOutputTouchstone1"
+          ],
+          "source": "references/powersi_clarity_pspice_and_extracta.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "clarity3d_layout_extraction",
+      "category": "04. Clarity 3D FEM & Transient EM",
+      "title": "Run layout-based 3D FEM extraction in Clarity 3D Layout",
+      "solver": "clarity3d_layout",
+      "app": "Clarity 3D Layout",
+      "keywords": [
+        "clarity 3d layout",
+        "clarity3d_layout",
+        "clarity3dlayout",
+        "clarity3d_layout_solve",
+        "polygonsimplify",
+        "coaxial port",
+        "cutout"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "clarity3d_layout_solve",
+          "app": "Clarity 3D Layout",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Never pass '-PSPowerSI_II' to Clarity3DLayout.exe; invoke 'Clarity3DLayout.exe -noui -b -wait:1 -tcl <script.tcl>' and exit via 'sigrity::exit'."
+          ],
+          "api_queries": [
+            "polygonSimplify",
+            "Clarity3DLayout"
+          ],
+          "source": "references/powersi_clarity_pspice_and_extracta.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "powertree_and_optimizepi_workflows",
+      "category": "05. PowerTree, AMM & OptimizePI",
+      "title": "Automate PowerTree topology/AMM model assignment and OptimizePI decap optimization",
+      "solver": "powertree",
+      "app": "OptimizePI",
+      "keywords": [
+        "powertree",
+        "powertree_run",
+        "amm",
+        "ammworkflow",
+        "amlibgen",
+        "optimizepi",
+        "optimize_pi",
+        "optimizepi_run",
+        "decap",
+        "target impedance",
+        "postlayoutdecapresp"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "powertree_run",
+          "app": "PowerDC",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Standalone PowerTree.exe is GUI-only; execute PowerTree Tcl ('sigrity::import powertree') inside PowerDC.exe or OptimizePI.exe ('-PSOptimizePI_20')."
+          ],
+          "api_queries": [
+            "powertree",
+            "AMMWorkflow"
+          ],
+          "source": "references/powerdc_and_powertree.md"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "optimizepi_run",
+          "app": "OptimizePI",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "OptimizePI batch requires '-PSOptimizePI_20' (not '-PSOptimizePI')."
+          ],
+          "api_queries": [
+            "OptimizePI",
+            "PostLayoutDecapResp"
+          ],
+          "source": "references/powerdc_and_powertree.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "celsius_thermal_and_ec_solve",
+      "category": "06. Celsius 3D Thermal & Electronics Cooling",
+      "title": "Run solid 3D/CFD electro-thermal analysis in Celsius Studio or EC Commander",
+      "solver": "celsius",
+      "app": "Celsius Studio",
+      "keywords": [
+        "celsius",
+        "celsius_run",
+        "celsius studio",
+        "celsius3d",
+        "celsiuscfd",
+        "celsius ec",
+        "commander",
+        "thermal",
+        "electro-thermal",
+        "cfd"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "celsius_run",
+          "app": "Celsius Studio",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Use Celsius3D.exe or CelsiusCFD.exe with '-b -n tcl <script.tcl>' and 'sigrity::close exe' for 3D/CFD scripts, or Commander.exe '-jsonlog <commands.json>' for Celsius EC Solver."
+          ],
+          "api_queries": [
+            "celsius",
+            "sigrity::close exe"
+          ],
+          "source": "references/sigrity_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "layout_translation_to_spd",
+      "category": "07. CAD Layout Translation & Extracta",
+      "title": "Translate Allegro .brd/.mcm, GDSII, OASIS, DSN, PADS, NDD, or RIF layouts into .spd or extract views",
+      "solver": "extracta",
+      "app": "SPDLinks",
+      "keywords": [
+        "layout_translation",
+        "layout translation",
+        "translate_to_spd",
+        "spdlinks",
+        "spdlinkscon",
+        "dsn2spd",
+        "gds2spd",
+        "ndd2spd",
+        "oasis2spd",
+        "pads2spd",
+        "rif2spd",
+        "spdgen",
+        "generator",
+        "brd to spd",
+        "allegro_extracta",
+        "extracta"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "translate_to_spd",
+          "app": "Dsn2Spd",
+          "before": [],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Always invoke the '*Con.exe -b' console companion (SPDLinksCon.exe, Dsn2SpdCon.exe, Gds2SpdCon.exe, Oasis2SpdCon.exe, Pads2SpdCon.exe, Ndd2SpdCon.exe, Rif2SpdCon.exe) so headless translation never blocks on a GUI modal."
+          ],
+          "api_queries": [
+            "SPDLinks",
+            "extracta"
+          ],
+          "source": "references/sigrity_apps.json"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "allegro_extracta",
+          "app": "SPDLinks",
+          "before": [],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "Verify view definition names before batch extracta runs."
+          ],
+          "api_queries": [
+            "extracta"
+          ],
+          "source": "references/powersi_clarity_pspice_and_extracta.md"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "package_broadband_and_pspice_models",
+      "category": "08. Broadband SPICE, Package Extraction & PSpice",
+      "title": "Fit passive SPICE macromodels in Broadband SPICE, extract package models in XtractIM/XcitePI/T2B, or run PSpice",
+      "solver": "broadband_spice",
+      "app": "Broadband SPICE",
+      "keywords": [
+        "broadband_spice_fit",
+        "broadband spice",
+        "bbscon",
+        "macromodel",
+        "passivity",
+        "causality",
+        "xtractim",
+        "xtractim_run",
+        "xcitepi",
+        "t2b",
+        "ibis",
+        "pspice",
+        "pspice_run",
+        "psp_cmd"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "broadband_spice_fit",
+          "app": "Broadband SPICE",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "pspice_run",
+            "parse_result"
+          ],
+          "traps": [
+            "BbsCon.exe uses '-b -Checking <file.sNp>' or '-py|-tcl <script>' (not '-i/-o'); when standalone BroadbandSPICE seats are unavailable, run BBS macromodel fitting inside PowerSI under '-PSPowerSI_II'."
+          ],
+          "api_queries": [
+            "BroadbandSPICE",
+            "XtractIM"
+          ],
+          "source": "references/sigrity_apps.json"
+        },
+        {
+          "kind": "mcp_tool",
+          "ref": "xtractim_run",
+          "app": "XtractIM",
+          "before": [
+            "check_license"
+          ],
+          "after": [
+            "parse_result"
+          ],
+          "traps": [
+            "XtractIM batch requires '-PSXtractIM_20'; XcitePI Tcl scripts exit via 'xpi_exit' rather than 'sigrity::exit'."
+          ],
+          "api_queries": [
+            "XtractIM"
+          ],
+          "source": "references/sigrity_apps.json"
+        }
+      ]
+    },
+    {
+      "vendor": "sigrity",
+      "task_id": "gui_session1_launch_capture_close",
+      "category": "09. Interactive Session 1 GUI Inspection",
+      "title": "Launch any of the 26 Sigrity apps in Windows Session 1, capture a window screenshot, and close owned PIDs",
+      "solver": "common",
+      "app": "LayoutWorkbench",
+      "keywords": [
+        "gui",
+        "gui_session1",
+        "screenshot",
+        "capture_app_window",
+        "launch_app",
+        "close_app",
+        "printwindow",
+        "window",
+        "visual check",
+        "control center",
+        "cadence help"
+      ],
+      "paths": [
+        {
+          "kind": "mcp_tool",
+          "ref": "launch_app",
+          "app": "LayoutWorkbench",
+          "before": [
+            "list_apps"
+          ],
+          "after": [
+            "capture_app_window",
+            "close_app"
+          ],
+          "traps": [
+            "GUI capture requires Windows Session 1; close_app and cancel_job only terminate PIDs launched by this MCP server (verified by PID + workdir token) and never kill by image name."
+          ],
+          "api_queries": [
+            "LayoutWorkbench"
+          ],
+          "source": "references/sigrity_apps.json"
+        }
+      ]
+    }
+  ]
+}

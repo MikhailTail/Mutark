@@ -1,0 +1,125 @@
+.mcp-app-frame {
+  margin: 6px 0 8px 26px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.24));
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-elevated, var(--surface, #fff));
+}
+
+.mcp-app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.2));
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.06));
+}
+
+.mcp-app-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-app-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary, inherit);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-app-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover, rgba(127, 127, 127, 0.14));
+  color: var(--text-secondary, inherit);
+  flex-shrink: 0;
+}
+
+.mcp-app-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mcp-app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary, inherit);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mcp-app-btn:hover {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  color: var(--text-primary, inherit);
+}
+
+.mcp-app-iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--bg-elevated, var(--surface, #fff));
+}
+
+.mcp-app-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  font-size: 12px;
+  color: var(--text-secondary, inherit);
+}
+
+.mcp-app-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--danger, #dc2626);
+}
+
+.mcp-app-error-detail {
+  color: var(--text-secondary, inherit);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mcp-app-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.mcp-app-modal {
+  width: min(1240px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  background: var(--bg-elevated, #1e1e1e);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+}
