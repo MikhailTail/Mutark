@@ -1,8 +1,7 @@
-/** 文件面板 —— 文件树 + 内置浏览器入口 */
+/** 文件面板 —— 工作区文件树 */
 import { useEffect, useState } from 'react'
 import { fetchTree, type TreeNode } from '../../api/client'
 import { FileTree } from './FileTree'
-import { BrowserPreview } from './BrowserPreview'
 
 export function FilesPanel({
   baseUrl,
@@ -15,7 +14,6 @@ export function FilesPanel({
 }) {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [error, setError] = useState<string | null>(null)
-  const [showBrowser, setShowBrowser] = useState(false)
 
   useEffect(() => {
     if (!sessionId) return
@@ -26,17 +24,7 @@ export function FilesPanel({
 
   return (
     <div className="files-panel">
-      <div className="files-bar">
-        <button className={`files-tab ${!showBrowser ? 'active' : ''}`} onClick={() => setShowBrowser(false)}>
-          文件树
-        </button>
-        <button className={`files-tab ${showBrowser ? 'active' : ''}`} onClick={() => setShowBrowser(true)}>
-          浏览器
-        </button>
-      </div>
-      {showBrowser ? (
-        <BrowserPreview />
-      ) : error ? (
+      {error ? (
         <div className="preview-error">{error}</div>
       ) : (
         <div className="files-tree-scroll">

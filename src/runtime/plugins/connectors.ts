@@ -8,9 +8,9 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
-import { pluginsRoot, installFromDir, uninstallPlugin, loadInstalledPlugins, readInstalled, writeInstalled } from './registry.js'
+import { pluginsRoot, installFromDir, uninstallPlugin, loadInstalledPlugins, readInstalled, writeInstalled, assertSafeId } from './registry.js'
 import { readMarketplaceFile } from './manifest.js'
 import type { ConnectorCatalogEntry, ConnectorStatus, MarketplaceFile } from './types.js'
 
@@ -135,6 +135,7 @@ function connectorManifest(id: string, name: string, description: string): strin
  * 返回插件目录名（= id）。unsupported 抛错。
  */
 export function prepareConnector(id: string, opts: { homeDir?: string } = {}): { pluginName: string } {
+  assertSafeId(id)
   const entry = CONNECTOR_CATALOG.find(c => c.id === id)
   if (!entry) throw new Error(`未知连接器: ${id}`)
   if (!entry.supported) throw new Error(`连接器「${entry.name}」暂不支持（需要 MCP 远端连接）`)
@@ -162,6 +163,7 @@ export function prepareConnector(id: string, opts: { homeDir?: string } = {}): {
 
 /** 连接器「认证/启用」：技能型连接器无需凭证，直接启用插件 */
 export function authenticateConnector(id: string, opts: { homeDir?: string } = {}): void {
+  assertSafeId(id)
   const home = opts.homeDir ?? homedir()
   const root = pluginsRoot(home)
   const installed = readInstalled(root)
@@ -173,6 +175,7 @@ export function authenticateConnector(id: string, opts: { homeDir?: string } = {
 
 /** 卸载连接器：disable → 删插件目录+记录 → marketplace.json 移除 entry → 删源目录 */
 export function removeConnector(id: string, opts: { homeDir?: string } = {}): void {
+  assertSafeId(id)
   const home = opts.homeDir ?? homedir()
   uninstallPlugin(id, { homeDir: home })
   const mktRoot = connectorsMarketplaceRoot(home)
@@ -180,7 +183,9 @@ export function removeConnector(id: string, opts: { homeDir?: string } = {}): vo
   if (mkt) {
     writeMarketplace(mktRoot, { ...mkt, plugins: mkt.plugins.filter(p => p.name !== id) })
   }
-  const staging = join(mktRoot, 'plugins', id)
+  const staging = resolve(join(mktRoot, 'plugins', id))
+  const rel = relative(resolve(join(mktRoot, 'plugins')), staging)
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`路径越出连接器目录: ${id}`)
   if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
 }
 

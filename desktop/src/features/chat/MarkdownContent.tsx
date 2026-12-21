@@ -11,6 +11,7 @@ import { useMemo } from 'react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
+import { copyText } from '../../utils/clipboard'
 
 marked.setOptions({
   gfm: true,
@@ -31,12 +32,22 @@ function highlightCode(text: string, lang?: string): { html: string; lang: strin
   }
 }
 
-// 代码块渲染成带复制按钮的容器 + 语法高亮
+const CODE_FOLD_LINES = 18
+const CODE_FOLD_CHARS = 1200
+
+// 代码块渲染成带复制按钮的容器 + 语法高亮（长文本/长代码自动折叠）
 const renderer = new marked.Renderer()
 renderer.code = ({ text, lang }: { text: string; lang?: string }) => {
   const safeLang = (lang ?? '').replace(/[^\w+-]/g, '')
   const { html, lang: usedLang } = highlightCode(text, safeLang)
-  return `<div class="md-code-block" data-lang="${safeLang}"><div class="md-code-head"><span>${usedLang || 'code'}</span><button class="md-code-copy">复制</button></div><pre class="md-pre"><code class="hljs language-${safeLang}">${html}</code></pre></div>`
+  const lineCount = text.replace(/\n$/, '').split('\n').length
+  const collapsible = lineCount > CODE_FOLD_LINES || text.length > CODE_FOLD_CHARS
+  const meta = collapsible ? `<span class="md-code-lines">${lineCount} 行</span>` : ''
+  const cls = collapsible ? 'md-code-block is-collapsible is-collapsed' : 'md-code-block'
+  const toggle = collapsible
+    ? `<button type="button" class="md-code-toggle" data-lines="${lineCount}">展开全部（共 ${lineCount} 行）</button>`
+    : ''
+  return `<div class="${cls}" data-lang="${safeLang}"><div class="md-code-head"><span class="md-code-head-left"><span>${usedLang || 'code'}</span>${meta}</span><button type="button" class="md-code-copy">复制</button></div><pre class="md-pre"><code class="hljs language-${safeLang}">${html}</code></pre>${toggle}</div>`
 }
 // 表格外包一层滚动容器：既能整宽自适应，又能在超宽时横向滚动（圆角在 table 上）
 const baseRenderer = new marked.Renderer()
@@ -68,16 +79,29 @@ export function MarkdownContent({
   const html = useMemo(() => {
     const raw = marked.parse(content) as string
     // 允许 class 属性（代码块高亮/复制按钮需要）
-    return DOMPurify.sanitize(raw, { ADD_ATTR: ['data-lang', 'target'] })
+    return DOMPurify.sanitize(raw, { ADD_ATTR: ['data-lang', 'data-lines', 'target'] })
   }, [content])
 
   const onClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
+    if (target.classList.contains('md-code-toggle')) {
+      const block = target.closest('.md-code-block')
+      if (!block) return
+      const collapsed = block.classList.toggle('is-collapsed')
+      const lines = target.getAttribute('data-lines') ?? ''
+      target.textContent = collapsed ? `展开全部（共 ${lines} 行）` : '收起'
+      return
+    }
     if (target.classList.contains('md-code-copy')) {
       const code = target.closest('.md-code-block')?.querySelector('code')?.textContent ?? ''
-      void navigator.clipboard?.writeText(code).then(() => {
-        target.textContent = '已复制'
-        setTimeout(() => (target.textContent = '复制'), 1200)
+      void copyText(code).then(ok => {
+        if (!ok) return
+        target.textContent = '✓ 已复制'
+        target.classList.add('copied')
+        setTimeout(() => {
+          target.textContent = '复制'
+          target.classList.remove('copied')
+        }, 1500)
       })
       return
     }

@@ -25,6 +25,11 @@ describe('secret 加密', () => {
     expect(decryptSecret('plain-old-key', dir)).toBe('plain-old-key')
   })
 
+  test('损坏的密文抛错（不再把密文当明文回退）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mutark-secret-'))
+    expect(() => decryptSecret('enc:v1:not:valid:data', dir)).toThrow()
+  })
+
   test('重复加密幂等（已加密不再二次加密）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mutark-secret-'))
     const enc = encryptSecret('key', dir)

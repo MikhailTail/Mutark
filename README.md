@@ -79,7 +79,7 @@ bun run start
 
 上下文窗口使用模型 API 返回的最大值，无需手动配置。
 
-> 凭据仅保存在本机（`localStorage`），不会上传到任何第三方服务。
+> 会话元数据与活动 provider 的 API Key 以 AES-256-GCM 加密落盘（密钥在 `~/.mutark/secret.key`，权限 0600）。桌面端设置里的 provider 配置保存在本机 `localStorage`，不会上传到任何第三方服务。
 
 ## 独立运行 runtime（调试）
 
@@ -88,6 +88,8 @@ MUTARK_PORT=39999 bun run src/runtime/server/index.ts
 # GET  /health
 # POST /api/sessions   { cwd, provider: { providerId, apiFormat, apiKey, defaultModel } }
 # WS   /ws/:sessionId?lastSeq=N
+# 设置 MUTARK_TOKEN 后，除 /health 外所有端点需带
+# Authorization: Bearer <token>（或 mutark_token cookie / ?token= 查询参数）
 ```
 
 ## 开发状态

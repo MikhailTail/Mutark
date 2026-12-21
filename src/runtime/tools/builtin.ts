@@ -9,6 +9,7 @@
 import { z } from 'zod'
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises'
 import { dirname, resolve, isAbsolute, relative, sep } from 'node:path'
+import { lookup } from 'node:dns/promises'
 import { Glob } from 'bun'
 import type { Tool, ToolResult } from './Tool.js'
 
@@ -220,7 +221,8 @@ export const GrepTool: Tool<{ pattern: string; path?: string }> = {
         const err = await new Response(proc.stderr).text()
         return { content: `rg 失败: ${err}`, isError: true }
       }
-      return { content: out.trim() || '（无匹配）', isError: false }
+      // 与 Bash 一致的输出上限，防止一次搜索撑爆上下文
+      return { content: truncateOutput(out.trim() || '（无匹配）'), isError: false }
     } catch {
       return { content: 'grep 不可用（未找到 rg）', isError: true }
     }
@@ -232,15 +234,15 @@ export const GrepTool: Tool<{ pattern: string; path?: string }> = {
 // ---------------------------------------------------------------------------
 
 /**
- * 尽力检测「命令位置」的 cd 是否切出 cwd。
+ * 尽力检测命令是否会越出 cwd。
  *
- * 只检查每段命令（以 ; && || | 换行 分割）的**开头**是否是 cd，避免误判：
- *   - `git commit -m "fix cd .."`  → cd 在引号里，不是命令，放行
- *   - `rg "cd \.\." src`           → 同上，放行
- * 能拦：`cd ..`、`cd /etc`、`cd ~`、`cd ../x && rm -rf .` 等。
+ * 两层检查：
+ *   1. 段首 `cd` 到工作目录之外（含 `~`、绝对路径）——直接拒绝的依据。
+ *   2. 其他越界迹象（`..`、cwd 之外的绝对路径、`git -C`、`Set-Location`/`pushd`/`cmd /c`）
+ *      ——返回标记，由权限层强制走用户确认，不再静默放行。
  *
- * 说明：这只是防误操作的提示性拦截，**不构成安全边界**——`cat ../x`、`git -C ..` 等
- * 仍可越界读写。真正的路径约束依赖平台级沙箱；请用 Read/Write 的路径校验。
+ * 说明：这只是静态检查，**不构成安全边界**——任意 shell 都能构造绕过。
+ * 真正的路径约束依赖平台级沙箱；读写越界路径请使用 Read/Write（它们有 realpath 校验）。
  */
 export function detectCwdEscape(command: string, cwd: string): string | null {
   // 粗切命令段（不处理引号内的分隔符——但 cd 只在段首才认，引号内 cd 不会在段首）
@@ -260,14 +262,79 @@ export function detectCwdEscape(command: string, cwd: string): string | null {
   return null
 }
 
-export const BashTool: Tool<{ command: string; timeout?: number }> = {
+/**
+ * 检测「虽不是 cd 越界、但可能读写 cwd 之外」的迹象。
+ * 命中时权限层应强制弹确认（即使在 bypassPermissions 下也一样）。
+ * 引号内的内容先剥离，避免 `git commit -m "fix .. bug"` 这类误报。
+ */
+export function detectCwdEscapeRisk(command: string, cwd: string): string | null {
+  if (detectCwdEscape(command, cwd)) return null // 已被硬拦截，无需重复标记
+  const stripped = command.replace(/"[^"]*"|'[^']*'/g, ' ')
+  if (/(^|[\s\\/=])\.\.([\\/\s]|$)/.test(stripped)) return '命令包含 .. 路径'
+  if (/\s-[Cc]\s+\S/.test(stripped)) return '命令使用了 -C 切换目录'
+  if (/\b(Set-Location|Push-Location|pushd|popd)\b/i.test(stripped)) return '命令包含目录切换（Set-Location/pushd）'
+  if (/\bcmd(\.exe)?\s+\/c\b/i.test(stripped)) return '命令经由 cmd /c 间接执行'
+  // 绝对路径：落在 cwd 之外才算风险
+  const absRe = process.platform === 'win32' ? /\b[A-Za-z]:[\\/][^\s"'|;]*/g : /(?:^|\s)(\/[^\s"'|;]*)/g
+  for (const m of stripped.matchAll(absRe)) {
+    const p = (m[1] ?? m[0]).trim()
+    const rel = relative(resolve(cwd), resolve(p))
+    if (rel.startsWith('..') || isAbsolute(rel)) return `命令引用了工作目录之外的绝对路径：${p}`
+  }
+  return null
+}
+
+const BASH_OUTPUT_LIMIT = 30_000
+const BASH_PREVIEW_LIMIT = 6_000
+const BASH_STDERR_SEPARATOR = '\n--- stderr ---\n'
+
+/** 两路分别保留头尾，合并时再按原始长度计算省略量（含分隔符）。 */
+class BashOutput {
+  length = 0
+  text = ''
+
+  append(chunk: string) {
+    this.length += chunk.length
+    this.text += chunk
+    if (this.text.length > BASH_OUTPUT_LIMIT) {
+      const head = Math.floor(BASH_OUTPUT_LIMIT * 2 / 3)
+      this.text = this.text.slice(0, head) + this.text.slice(head - BASH_OUTPUT_LIMIT)
+    }
+  }
+}
+
+function bashSnapshot(stdout: BashOutput, stderr: BashOutput, max: number): string {
+  const separator = stdout.length && stderr.length ? BASH_STDERR_SEPARATOR : ''
+  const text = stdout.text + separator + stderr.text
+  const omitted = stdout.length + separator.length + stderr.length - max
+  if (omitted <= 0) return text
+  const head = Math.floor(max * 2 / 3)
+  return `${text.slice(0, head)}\n\n... [输出过长，已省略 ${omitted} 字符] ...\n\n${text.slice(head - max)}`
+}
+
+async function readBashStream(reader: ReadableStreamDefaultReader<Uint8Array>, output: BashOutput) {
+  const decoder = new TextDecoder()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      output.append(decoder.decode(value, { stream: true }))
+    }
+    output.append(decoder.decode())
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export const BashTool: Tool<{ command: string; description?: string; timeout?: number }> = {
   name: 'Bash',
   description:
-    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。timeout 单位为秒（可选，默认 120，最大 600）。注意：Bash 仅拦截 cd 越界的常见误操作，不构成安全沙箱——读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
+    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。timeout 单位为秒（可选，默认 120，最大 600）。注意：Bash 不是安全沙箱，只做静态检查（cd 越界直接拒绝；包含 ..、cwd 外绝对路径、git -C、Set-Location/pushd、cmd /c 的命令会强制要求用户确认）。读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
   category: 'shell',
   isReadOnly: false,
   inputSchema: z.object({
     command: z.string(),
+    description: z.string().optional().describe('简短说明命令用途，仅供界面展示'),
     /** 超时（秒）；默认 120，上限 600。此前按毫秒处理导致长命令被秒杀（exit 143）。 */
     timeout: z.number().int().positive().optional().describe('超时时间（秒），默认 120，最大 600'),
   }),
@@ -288,6 +355,7 @@ export const BashTool: Tool<{ command: string; timeout?: number }> = {
     const argv = isWin
       ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', input.command]
       : ['bash', '-lc', input.command]
+    if (ctx.signal.aborted) return { content: '已中止', isError: true }
     const proc = Bun.spawn(argv, {
       cwd: ctx.cwd,
       stdout: 'pipe',
@@ -296,32 +364,57 @@ export const BashTool: Tool<{ command: string; timeout?: number }> = {
     // input.timeout 单位是**秒**（默认 120s，夹在 1s..600s）；转毫秒。
     // 历史上的 bug：直接当毫秒用，模型传 60/180 → 60/180ms 即被 kill，表现为 exit 143。
     const timeoutSec = Math.min(600, Math.max(1, input.timeout ?? 120))
+    const stdout = new BashOutput()
+    const stderr = new BashOutput()
+    const outReader = proc.stdout.getReader()
+    const errReader = proc.stderr.getReader()
     let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
+    const stop = () => {
       try {
         proc.kill()
       } catch {
-        /* ignore */
+        /* 进程可能已退出 */
       }
-    }, timeoutSec * 1000)
-
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    clearTimeout(timer)
-
-    // 截断超大输出（一条 git log 可能几 MB，会撑爆上下文）：保留头尾
-    const MAX_OUT = 30_000
-    const HEAD = 20_000
-    const truncate = (s: string): string => {
-      if (s.length <= MAX_OUT) return s
-      const omitted = s.length - MAX_OUT
-      return `${s.slice(0, HEAD)}\n\n... [输出过长，已省略 ${omitted} 字符] ...\n\n${s.slice(-(MAX_OUT - HEAD))}`
+      // 子进程可能仍持有管道，不能一直等 EOF。
+      void outReader.cancel().catch(() => {})
+      void errReader.cancel().catch(() => {})
     }
-    const combined = truncate([truncate(stdout), truncate(stderr)].filter(Boolean).join('\n--- stderr ---\n'))
+    const timer = setTimeout(() => {
+      timedOut = true
+      stop()
+    }, timeoutSec * 1000)
+    ctx.signal.addEventListener('abort', stop, { once: true })
+
+    let previewLength = 0
+    const emitPreview = () => {
+      const length = stdout.length + stderr.length
+      if (!ctx.previewOutput || ctx.signal.aborted || length === previewLength) return
+      previewLength = length
+      try {
+        ctx.previewOutput(Bun.stripANSI(bashSnapshot(stdout, stderr, BASH_PREVIEW_LIMIT)))
+      } catch {
+        /* UI 回调失败不影响命令 */
+      }
+    }
+    const previewTimer = ctx.previewOutput ? setInterval(emitPreview, 150) : undefined
+    let code: number
+    try {
+      ;[code] = await Promise.all([
+        proc.exited,
+        readBashStream(outReader, stdout),
+        readBashStream(errReader, stderr),
+      ])
+    } catch (err) {
+      stop()
+      throw err
+    } finally {
+      clearTimeout(timer)
+      clearInterval(previewTimer)
+      ctx.signal.removeEventListener('abort', stop)
+    }
+    if (ctx.signal.aborted) return { content: '已中止', isError: true }
+    emitPreview()
+    const combined = bashSnapshot(stdout, stderr, BASH_OUTPUT_LIMIT)
     const timeoutNote = timedOut ? `\n[命令超过 ${timeoutSec}s 被终止；可传更大的 timeout（秒，最大 600）]` : ''
     return {
       content: `exit ${code}${timeoutNote}\n${combined}`.trim(),
@@ -343,6 +436,14 @@ export interface TodoItem {
 }
 
 const TODO_FILE = '.mutark-todos.json'
+
+/** 截断超大输出（保留头尾），Bash 与 Grep 共用 */
+export function truncateOutput(s: string, max = 30_000): string {
+  if (s.length <= max) return s
+  const head = Math.floor(max * 2 / 3)
+  const omitted = s.length - max
+  return `${s.slice(0, head)}\n\n... [输出过长，已省略 ${omitted} 字符] ...\n\n${s.slice(-(max - head))}`
+}
 
 /** 读取 todo 文件（文件不存在时返回空列表） */
 async function readTodos(cwd: string): Promise<TodoItem[]> {
@@ -425,6 +526,59 @@ function htmlToText(html: string): string {
 
 type WebFetchInput = { url: string; maxChars?: number }
 
+/** IPv4 是否为回环/私网/链路本地/保留地址（SSRF 防护） */
+function isBlockedIPv4(ip: string): boolean {
+  const p = ip.split('.').map(Number)
+  if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
+  const [a, b] = p as [number, number, number, number]
+  if (a === 0 || a === 127 || a === 10) return true
+  if (a === 169 && b === 254) return true // 链路本地（含云元数据 169.254.169.254）
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
+  if (a >= 224) return true // 组播/保留
+  return false
+}
+
+/** IPv6 是否为回环/链路本地/唯一本地地址 */
+function isBlockedIPv6(ip: string): boolean {
+  const n = ip.toLowerCase()
+  if (n === '::1' || n === '::') return true
+  if (n.startsWith('fe80:') || n.startsWith('fc') || n.startsWith('fd')) return true
+  // IPv4 映射地址（::ffff:127.0.0.1）按内嵌的 IPv4 判定
+  const mapped = n.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+  if (mapped) return isBlockedIPv4(mapped[1]!)
+  return false
+}
+
+/**
+ * 校验 URL 可被安全抓取：仅 http(s)，且解析出的所有地址都不在
+ * 回环/私网/链路本地范围内。DNS 重绑定无法完全防御，但已覆盖常见 SSRF 目标。
+ */
+export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
+  let u: URL
+  try {
+    u = new URL(rawUrl)
+  } catch {
+    throw new Error(`非法 URL: ${rawUrl}`)
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`仅允许 http/https，拒绝 ${u.protocol} 协议`)
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error(`拒绝访问本地域名: ${host}`)
+  }
+  const numeric = host.includes(':') ? [{ address: host }] : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? [{ address: host }] : null
+  const addrs = numeric ?? (await lookup(host, { all: true }).catch(() => []))
+  if (addrs.length === 0) throw new Error(`域名无法解析: ${host}`)
+  for (const a of addrs) {
+    const blocked = a.address.includes(':') ? isBlockedIPv6(a.address) : isBlockedIPv4(a.address)
+    if (blocked) throw new Error(`拒绝访问内网/保留地址: ${host} (${a.address})`)
+  }
+  return u
+}
+
 export const WebFetchTool: Tool<WebFetchInput> = {
   name: 'WebFetch',
   description:
@@ -438,18 +592,32 @@ export const WebFetchTool: Tool<WebFetchInput> = {
   displayName: i => `WebFetch ${i.url}`,
   async execute(input, ctx): Promise<ToolResult> {
     const maxChars = Math.min(input.maxChars ?? 20_000, 100_000)
-    let resp: Response
+    // 手动跟随重定向（最多 5 跳），每一跳都重新做 SSRF 校验
+    let current = input.url
+    let resp: Response | null = null
     try {
-      resp = await fetch(input.url, {
-        signal: ctx.signal,
-        headers: { 'User-Agent': 'Mutark/1.0 (+https://github.com/mutark/mutark)' },
-        redirect: 'follow',
-      })
+      for (let hop = 0; hop <= 5; hop++) {
+        await assertPublicHttpUrl(current)
+        const r = await fetch(current, {
+          signal: ctx.signal,
+          headers: { 'User-Agent': 'Mutark/1.0 (+https://github.com/mutark/mutark)' },
+          redirect: 'manual',
+        })
+        if (r.status >= 300 && r.status < 400) {
+          const loc = r.headers.get('location')
+          if (!loc) return { content: `HTTP ${r.status} 重定向但缺少 Location`, isError: true }
+          if (hop === 5) return { content: '重定向次数过多（>5）', isError: true }
+          current = new URL(loc, current).href
+          continue
+        }
+        resp = r
+        break
+      }
     } catch (err: any) {
       return { content: `请求失败: ${err?.message ?? err}`, isError: true }
     }
-    if (!resp.ok) {
-      return { content: `HTTP ${resp.status} ${resp.statusText}`, isError: true }
+    if (!resp || !resp.ok) {
+      return { content: `HTTP ${resp?.status ?? '?'} ${resp?.statusText ?? ''}`.trim(), isError: true }
     }
     const contentType = resp.headers.get('content-type') ?? ''
     let body: string

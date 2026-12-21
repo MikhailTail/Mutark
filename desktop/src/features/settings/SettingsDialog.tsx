@@ -12,6 +12,10 @@ import type { SavedProvider } from '../../hooks/useMutarkSettings'
 import { useSkillStore } from '../../stores/skillStore'
 import { PluginsTab } from './PluginsTab'
 import { AgentsTab } from './AgentsTab'
+import { ComputerUseTab } from './ComputerUseTab'
+import { BrowserUseTab } from './BrowserUseTab'
+import { McpTab } from './McpTab'
+import { MemoryTab } from './MemoryTab'
 import { ProviderIcon } from '../../components/BrandIcon'
 
 const SKILL_SOURCE_LABEL: Record<string, string> = {
@@ -35,6 +39,12 @@ import {
   IconTag,
   IconMinimize,
   IconPower,
+  IconMonitor,
+  IconGlobe,
+  IconPlug,
+  IconServer,
+  IconUsers,
+  IconBookmark,
 } from '../../components/icons'
 
 export interface SettingsDialogProps {
@@ -85,8 +95,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const ALL_TABS = [
     { key: 'provider', label: '模型与供应商', icon: <IconChip size={15} /> },
     { key: 'skills', label: '技能', icon: <IconSkill size={15} /> },
-    { key: 'plugins', label: '插件', icon: <IconSkill size={15} /> },
-    { key: 'agents', label: 'Agents', icon: <IconChip size={15} /> },
+    { key: 'memory', label: '记忆', icon: <IconBookmark size={15} /> },
+    { key: 'plugins', label: '插件', icon: <IconPlug size={15} /> },
+    { key: 'mcp', label: 'MCP', icon: <IconServer size={15} /> },
+    { key: 'browser', label: '浏览器操控', icon: <IconGlobe size={15} /> },
+    { key: 'computer', label: '操作电脑', icon: <IconMonitor size={15} /> },
+    { key: 'agents', label: 'Agents', icon: <IconUsers size={15} /> },
     { key: 'session', label: '会话', icon: <IconChat size={15} /> },
   ]
   type TabKey = (typeof ALL_TABS)[number]['key']
@@ -362,6 +376,21 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       />
                     </div>
 
+                    <div className="settings-field">
+                      <span>协议格式</span>
+                      <RichSelect
+                        fullWidth
+                        direction="down"
+                        value={ed.apiFormat}
+                        triggerLabel={ed.apiFormat === 'openai-compat' ? 'OpenAI Chat 兼容' : 'Anthropic Messages'}
+                        options={[
+                          { value: 'anthropic', label: 'Anthropic Messages（/v1/messages）' },
+                          { value: 'openai-compat', label: 'OpenAI Chat 兼容（/v1/chat/completions）' },
+                        ]}
+                        onChange={v => props.updateProvider(ed.id, { apiFormat: v as 'anthropic' | 'openai-compat' })}
+                      />
+                    </div>
+
                     <label className="settings-field">
                       <span>API Key</span>
                       <input
@@ -498,7 +527,15 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
           {activeTab === 'skills' && <SkillsTab baseUrl={props.baseUrl} cwd={props.cwd} />}
 
+          {activeTab === 'memory' && <MemoryTab baseUrl={props.baseUrl} cwd={props.cwd} />}
+
           {activeTab === 'plugins' && <PluginsTab baseUrl={props.baseUrl} />}
+
+          {activeTab === 'mcp' && <McpTab baseUrl={props.baseUrl} />}
+
+          {activeTab === 'browser' && <BrowserUseTab baseUrl={props.baseUrl} />}
+
+          {activeTab === 'computer' && <ComputerUseTab baseUrl={props.baseUrl} />}
 
           {activeTab === 'agents' && (
             <AgentsTab baseUrl={props.baseUrl} modelOptions={props.modelOptions} providers={props.providers} />

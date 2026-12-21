@@ -1,5 +1,28 @@
 /** REST 客户端 —— 创建/列出会话 */
 
+/**
+ * runtime 鉴权 token（Electron 启动时生成，经 preload 下发）。
+ * 空字符串表示未鉴权（浏览器开发模式直接连 runtime）。
+ */
+let runtimeToken = ''
+
+export function setRuntimeToken(token: string): void {
+  runtimeToken = token
+}
+
+/** 给 <img src>/<iframe src> 这类无法带请求头的 URL 追加 token 查询参数 */
+export function withToken(url: string): string {
+  if (!runtimeToken) return url
+  return url + (url.includes('?') ? '&' : '?') + `token=${encodeURIComponent(runtimeToken)}`
+}
+
+/** 带鉴权头的 fetch 包装（token 为空时退化为普通 fetch） */
+function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers)
+  if (runtimeToken && !headers.has('authorization')) headers.set('authorization', `Bearer ${runtimeToken}`)
+  return fetch(input, { ...init, headers })
+}
+
 export interface ProviderInput {
   providerId: string
   apiFormat: 'anthropic' | 'openai-compat'
@@ -24,7 +47,7 @@ export interface SessionRow {
 
 /** 恢复历史会话（后端按 sqlite 里保存的配置重建 runner） */
 export async function restoreSession(baseUrl: string, sessionId: string): Promise<boolean> {
-  const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/restore`, { method: 'POST' })
+  const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/restore`, { method: 'POST' })
   const data = (await res.json()) as { ok: boolean }
   return !!data.ok
 }
@@ -35,7 +58,7 @@ export async function updateSessionMeta(
   sessionId: string,
   meta: { title?: string; messageCount?: number },
 ): Promise<void> {
-  await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, {
+  await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(meta),
@@ -44,12 +67,12 @@ export async function updateSessionMeta(
 
 /** 删除会话 */
 export async function deleteSession(baseUrl: string, sessionId: string): Promise<void> {
-  await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {})
+  await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {})
 }
 
 /** 导出会话为 Markdown 文本 */
 export async function exportSessionMarkdown(baseUrl: string, sessionId: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/export`)
+  const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/export`)
   const data = (await res.json()) as { markdown: string }
   return data.markdown ?? ''
 }
@@ -58,7 +81,7 @@ export async function createSession(
   baseUrl: string,
   body: { cwd: string; provider: ProviderInput; systemPrompt?: string; model?: string; permissionMode?: string },
 ): Promise<string> {
-  const res = await fetch(`${baseUrl}/api/sessions`, {
+  const res = await authFetch(`${baseUrl}/api/sessions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -69,7 +92,7 @@ export async function createSession(
 }
 
 export async function listSessions(baseUrl: string): Promise<SessionRow[]> {
-  const res = await fetch(`${baseUrl}/api/sessions`)
+  const res = await authFetch(`${baseUrl}/api/sessions`)
   return (await res.json()) as SessionRow[]
 }
 
@@ -86,7 +109,7 @@ export async function fetchSwarmSnapshot(
   if (opts.since !== undefined) qs.set('since', String(opts.since))
   if (opts.limit !== undefined) qs.set('limit', String(opts.limit))
   if (opts.omitRaw) qs.set('omitRaw', '1')
-  const res = await fetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}?${qs}`)
+  const res = await authFetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}?${qs}`)
   if (!res.ok) throw new Error(`swarm snapshot 失败: ${res.status}`)
   return (await res.json()) as import('../stores/swarmStore').SwarmSnapshot
 }
@@ -100,23 +123,23 @@ export async function fetchSwarmMessages(
   for (const [k, v] of Object.entries(opts)) {
     if (v !== undefined && v !== '') qs.set(k, String(v))
   }
-  const res = await fetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/messages?${qs}`)
+  const res = await authFetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/messages?${qs}`)
   if (!res.ok) throw new Error(`swarm messages 失败: ${res.status}`)
   return (await res.json()) as never
 }
 
 export async function fetchSwarmRaw(baseUrl: string, sessionId: string, file: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/raw?file=${encodeURIComponent(file)}`)
+  const res = await authFetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/raw?file=${encodeURIComponent(file)}`)
   if (!res.ok) throw new Error(`raw 读取失败: ${res.status}`)
   return res.text()
 }
 
 export function swarmFrameUrl(baseUrl: string, sessionId: string, path: string): string {
-  return `${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/frame?path=${encodeURIComponent(path)}`
+  return withToken(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/frame?path=${encodeURIComponent(path)}`)
 }
 
 export function swarmViewHtmlUrl(baseUrl: string, sessionId: string): string {
-  return `${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/view.html`
+  return withToken(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/view.html`)
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +167,7 @@ export interface ProbeBody {
 }
 
 export async function fetchPresets(baseUrl: string): Promise<ProviderPreset[]> {
-  const res = await fetch(`${baseUrl}/api/providers/presets`)
+  const res = await authFetch(`${baseUrl}/api/providers/presets`)
   return (await res.json()) as ProviderPreset[]
 }
 
@@ -152,7 +175,7 @@ export async function fetchModels(
   baseUrl: string,
   body: ProbeBody,
 ): Promise<{ ok: boolean; models: string[]; error?: string; contextWindows?: Record<string, number> }> {
-  const res = await fetch(`${baseUrl}/api/providers/models`, {
+  const res = await authFetch(`${baseUrl}/api/providers/models`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -164,7 +187,7 @@ export async function testProvider(
   baseUrl: string,
   body: ProbeBody,
 ): Promise<{ ok: boolean; latencyMs?: number; error?: string; sample?: string }> {
-  const res = await fetch(`${baseUrl}/api/providers/test`, {
+  const res = await authFetch(`${baseUrl}/api/providers/test`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -194,14 +217,14 @@ export interface FileContent {
 }
 
 export async function fetchTree(baseUrl: string, sessionId: string, path = '.', depth = 2): Promise<TreeNode[]> {
-  const res = await fetch(`${baseUrl}/api/fs/tree?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}&depth=${depth}`)
+  const res = await authFetch(`${baseUrl}/api/fs/tree?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}&depth=${depth}`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data.tree as TreeNode[]
 }
 
 export async function fetchFile(baseUrl: string, sessionId: string, path: string): Promise<FileContent> {
-  const res = await fetch(`${baseUrl}/api/fs/file?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`)
+  const res = await authFetch(`${baseUrl}/api/fs/file?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data as FileContent
@@ -236,7 +259,7 @@ export interface TrajectoryData {
 }
 
 export async function fetchTrajectory(baseUrl: string, sessionId: string): Promise<TrajectoryData> {
-  const res = await fetch(`${baseUrl}/api/trajectory?sessionId=${encodeURIComponent(sessionId)}`)
+  const res = await authFetch(`${baseUrl}/api/trajectory?sessionId=${encodeURIComponent(sessionId)}`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data as TrajectoryData
@@ -260,7 +283,7 @@ export interface SkillItem {
 }
 
 export async function fetchSkills(baseUrl: string, cwd: string): Promise<SkillItem[]> {
-  const res = await fetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`)
+  const res = await authFetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data.skills as SkillItem[]
@@ -271,14 +294,14 @@ export async function fetchSkillDetail(
   cwd: string,
   name: string,
 ): Promise<{ name: string; source: string; enabled: boolean; version?: string; body: string }> {
-  const res = await fetch(`${baseUrl}/api/skills/preview?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(name)}`)
+  const res = await authFetch(`${baseUrl}/api/skills/preview?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(name)}`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data
 }
 
 export async function setSkillEnabled(baseUrl: string, cwd: string, name: string, enabled: boolean): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`, {
+  const res = await authFetch(`${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name, enabled }),
@@ -286,6 +309,7 @@ export async function setSkillEnabled(baseUrl: string, cwd: string, name: string
   const data = await res.json()
   if (data.error) throw new Error(data.error)
 }
+
 
 // ---------------------------------------------------------------------------
 // 插件（Plugin）/ 连接器（Connector）
@@ -320,7 +344,7 @@ export interface ConnectorItem {
 }
 
 export async function fetchPlugins(baseUrl: string): Promise<PluginItem[]> {
-  const res = await fetch(`${baseUrl}/api/plugins`)
+  const res = await authFetch(`${baseUrl}/api/plugins`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data.plugins as PluginItem[]
@@ -331,7 +355,7 @@ export async function postPluginAction(
   action: 'enable' | 'disable' | 'uninstall' | 'reload',
   name?: string,
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/plugins/${action}`, {
+  const res = await authFetch(`${baseUrl}/api/plugins/${action}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(name ? { name } : {}),
@@ -340,8 +364,9 @@ export async function postPluginAction(
   if (data.error) throw new Error(data.error)
 }
 
+
 export async function fetchConnectors(baseUrl: string): Promise<ConnectorItem[]> {
-  const res = await fetch(`${baseUrl}/api/connectors`)
+  const res = await authFetch(`${baseUrl}/api/connectors`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data.connectors as ConnectorItem[]
@@ -352,7 +377,7 @@ export async function postConnectorAction(
   id: string,
   action: 'prepare' | 'authenticate' | 'remove',
 ): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/connectors/${encodeURIComponent(id)}/${action}`, {
+  const res = await authFetch(`${baseUrl}/api/connectors/${encodeURIComponent(id)}/${action}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({}),
@@ -360,6 +385,7 @@ export async function postConnectorAction(
   const data = await res.json()
   if (data.error) throw new Error(data.error)
 }
+
 
 // ---------------------------------------------------------------------------
 // 内置 Agents
@@ -382,18 +408,338 @@ export interface AgentItem {
 }
 
 export async function fetchAgents(baseUrl: string): Promise<AgentItem[]> {
-  const res = await fetch(`${baseUrl}/api/agents`)
+  const res = await authFetch(`${baseUrl}/api/agents`)
   const data = await res.json()
   if (data.error) throw new Error(data.error)
   return data.agents as AgentItem[]
 }
 
 export async function setAgentModel(baseUrl: string, agentType: string, model: string | null): Promise<void> {
-  const res = await fetch(`${baseUrl}/api/agents`, {
+  const res = await authFetch(`${baseUrl}/api/agents`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ agentType, model }),
   })
   const data = await res.json()
   if (data.error) throw new Error(data.error)
+}
+
+
+// ---------------------------------------------------------------------------
+// 内置操作电脑（Computer Use）
+// ---------------------------------------------------------------------------
+
+export interface ComputerUseConfig {
+  enabled: boolean
+  requireApproval: boolean
+  allowScreenshot: boolean
+  allowMouse: boolean
+  allowKeyboard: boolean
+  allowClipboard: boolean
+  blockedTitlePatterns: string[]
+  maxScreenshotWidth: number
+}
+
+export interface ComputerUseStateResponse {
+  config: ComputerUseConfig
+  platform: string
+  supported: boolean
+}
+
+export interface ComputerUseScreenshotTestResponse {
+  ok: boolean
+  width?: number
+  height?: number
+  screenWidth?: number
+  screenHeight?: number
+  dataUrl?: string
+  error?: string
+}
+
+export async function fetchComputerUse(baseUrl: string): Promise<ComputerUseStateResponse> {
+  const res = await authFetch(`${baseUrl}/api/computer-use`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data as ComputerUseStateResponse
+}
+
+export async function updateComputerUse(
+  baseUrl: string,
+  patch: Partial<ComputerUseConfig>,
+): Promise<ComputerUseConfig> {
+  const res = await authFetch(`${baseUrl}/api/computer-use`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.config as ComputerUseConfig
+}
+
+export async function testComputerUseScreenshot(baseUrl: string): Promise<ComputerUseScreenshotTestResponse> {
+  const res = await authFetch(`${baseUrl}/api/computer-use/test-screenshot`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return (await res.json()) as ComputerUseScreenshotTestResponse
+}
+
+// ---------------------------------------------------------------------------
+// 内置浏览器操控（Browser Use）
+// ---------------------------------------------------------------------------
+
+export interface BrowserUseConfig {
+  enabled: boolean
+  requireApproval: boolean
+  headless: boolean
+  executablePath: string
+  debugPort: number
+  allowedDomains: string[]
+  blockedDomains: string[]
+  viewportWidth: number
+  viewportHeight: number
+}
+
+export interface BrowserUseStateResponse {
+  config: BrowserUseConfig
+  detectedBrowser: string | null
+  running: boolean
+  tabCount: number
+}
+
+export interface BrowserUseTestLaunchResponse {
+  ok: boolean
+  tabCount?: number
+  dataUrl?: string
+  error?: string
+}
+
+export async function fetchBrowserUse(baseUrl: string): Promise<BrowserUseStateResponse> {
+  const res = await authFetch(`${baseUrl}/api/browser-use`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data as BrowserUseStateResponse
+}
+
+export async function updateBrowserUse(
+  baseUrl: string,
+  patch: Partial<BrowserUseConfig>,
+): Promise<BrowserUseStateResponse> {
+  const res = await authFetch(`${baseUrl}/api/browser-use`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data as BrowserUseStateResponse
+}
+
+export async function testBrowserUseLaunch(baseUrl: string): Promise<BrowserUseTestLaunchResponse> {
+  const res = await authFetch(`${baseUrl}/api/browser-use/test-launch`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return (await res.json()) as BrowserUseTestLaunchResponse
+}
+
+export async function closeBrowserUseInstance(baseUrl: string): Promise<{ ok: boolean; closed: boolean }> {
+  const res = await authFetch(`${baseUrl}/api/browser-use/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return (await res.json()) as { ok: boolean; closed: boolean }
+}
+
+// ---------------------------------------------------------------------------
+// MCP 服务器管理
+// ---------------------------------------------------------------------------
+
+export type McpTransport = 'stdio' | 'http'
+
+export interface McpServerConfig {
+  id: string
+  name: string
+  transport: McpTransport
+  enabled: boolean
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  headers?: Record<string, string>
+  description?: string
+}
+
+export interface McpToolSummary {
+  name: string
+  description?: string
+}
+
+export interface McpProbeResult {
+  ok: boolean
+  serverName?: string
+  serverVersion?: string
+  tools: McpToolSummary[]
+  error?: string
+}
+
+export async function fetchMcpServers(baseUrl: string): Promise<McpServerConfig[]> {
+  const res = await authFetch(`${baseUrl}/api/mcp/servers`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.servers as McpServerConfig[]
+}
+
+export async function upsertMcpServerApi(
+  baseUrl: string,
+  server: Partial<McpServerConfig>,
+): Promise<McpServerConfig[]> {
+  const res = await authFetch(`${baseUrl}/api/mcp/servers`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(server),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.servers as McpServerConfig[]
+}
+
+export async function patchMcpServerApi(
+  baseUrl: string,
+  id: string,
+  patch: Partial<McpServerConfig>,
+): Promise<McpServerConfig[]> {
+  const res = await authFetch(`${baseUrl}/api/mcp/servers/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.servers as McpServerConfig[]
+}
+
+export async function deleteMcpServerApi(baseUrl: string, id: string): Promise<McpServerConfig[]> {
+  const res = await authFetch(`${baseUrl}/api/mcp/servers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.servers as McpServerConfig[]
+}
+
+export async function testMcpServerApi(baseUrl: string, id: string): Promise<McpProbeResult> {
+  const res = await authFetch(`${baseUrl}/api/mcp/servers/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  return (await res.json()) as McpProbeResult
+}
+
+// ---------------------------------------------------------------------------
+// 持久化记忆管理（Memory） & Fork 对话
+// ---------------------------------------------------------------------------
+
+export type MemoryScope = 'global' | 'project'
+
+export interface MemoryItem {
+  id: string
+  content: string
+  scope: MemoryScope
+  cwd?: string
+  tags: string[]
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MemorySettings {
+  autoSave: boolean
+}
+
+export async function fetchMemories(baseUrl: string): Promise<{ items: MemoryItem[]; settings: MemorySettings }> {
+  const res = await authFetch(`${baseUrl}/api/memories`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return {
+    items: data.items as MemoryItem[],
+    settings: (data.settings as MemorySettings) ?? { autoSave: true },
+  }
+}
+
+export async function updateMemorySettingsApi(
+  baseUrl: string,
+  patch: Partial<MemorySettings>,
+): Promise<MemorySettings> {
+  const res = await authFetch(`${baseUrl}/api/memories/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.settings as MemorySettings
+}
+
+export async function addMemoryApi(
+  baseUrl: string,
+  payload: { content: string; scope: MemoryScope; cwd?: string; tags?: string[] },
+): Promise<MemoryItem[]> {
+  const res = await authFetch(`${baseUrl}/api/memories`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.items as MemoryItem[]
+}
+
+export async function patchMemoryApi(
+  baseUrl: string,
+  id: string,
+  patch: Partial<Pick<MemoryItem, 'content' | 'scope' | 'cwd' | 'tags' | 'enabled'>>,
+): Promise<MemoryItem[]> {
+  const res = await authFetch(`${baseUrl}/api/memories/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.items as MemoryItem[]
+}
+
+export async function deleteMemoryApi(baseUrl: string, id: string): Promise<MemoryItem[]> {
+  const res = await authFetch(`${baseUrl}/api/memories/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return data.items as MemoryItem[]
+}
+
+export async function forkSessionApi(
+  baseUrl: string,
+  sourceSessionId: string,
+  opts: {
+    title?: string
+    cwd?: string
+    agentId?: string
+    upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+  } = {},
+): Promise<{ sessionId: string; title: string; cwd: string }> {
+  const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sourceSessionId)}/fork`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  })
+  const data = await res.json()
+  if (!data.ok) throw new Error(data.error || 'Fork 会话失败')
+  return { sessionId: data.sessionId as string, title: data.title as string, cwd: data.cwd as string }
 }

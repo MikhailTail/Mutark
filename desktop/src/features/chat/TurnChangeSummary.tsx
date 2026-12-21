@@ -10,6 +10,7 @@ import type { ChatItem } from '../../stores/sessionStore'
 import { diffCountsFor } from './toolPresentation'
 import { DiffViewer } from './DiffViewer'
 import { extractOldNew } from './toolPresentation'
+import { IconFileDiff } from '../../components/icons'
 
 interface ChangedFile {
   path: string
@@ -75,7 +76,9 @@ export function TurnChangeSummary({ items, onUndo }: { items: ChatItem[]; onUndo
           onClick={() => setExpanded(v => !v)}
           aria-expanded={expanded}
         >
-          <span className="tcc-icon">▤</span>
+          <span className="tcc-icon" aria-hidden="true">
+            <IconFileDiff size={15} />
+          </span>
           <span className="tcc-title">{files.length} 个文件已更改</span>
           <span className="tcc-stat">
             <span className="diff-add">+{additions}</span>

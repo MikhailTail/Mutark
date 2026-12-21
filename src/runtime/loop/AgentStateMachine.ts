@@ -25,8 +25,10 @@ import { orchestrateTools, type ToolCall } from '../tools/orchestrator.js'
 import { resolveToolPool, type AgentToolSpec } from '../tools/pool.js'
 import type { RunStatus } from '../shared/events.js'
 import { decidePermission, type PermissionMode } from '../permissions/mode.js'
+import { detectCwdEscapeRisk } from '../tools/builtin.js'
 
 export interface AgentLoopDeps {
+  beforeModelRequest?: () => void
   modelClient: ModelClient
   allTools: Tool<any>[]
   /** agent 的工具规格（决定工具池） */
@@ -73,7 +75,9 @@ export interface AgentLoopDeps {
 export type AgentLoopEvent =
   | { type: 'status'; status: RunStatus; detail?: string }
   | { type: 'assistant_message'; message: ChatMessage }
-  | { type: 'tool_result'; toolUseId: string; name: string; content: string; isError: boolean }
+  | { type: 'tool_started'; toolUseId: string; startedAt: number; updatedInput?: Record<string, unknown> }
+  | { type: 'tool_preview'; toolUseId: string; snapshot: string }
+  | ({ type: 'tool_result'; name: string } & import('../shared/events.js').ToolResultPayload)
   | {
       type: 'model_request'
       model: string
@@ -179,12 +183,18 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       return { kind: 'interrupted' }
     }
 
+    deps.beforeModelRequest?.()
     // --- 压缩检查（同一回合最多压缩一次，避免反复摘要震荡） ---
     if (deps.compact && !compactedThisTurn && deps.estimateTokens() > compactThreshold) {
       compactedThisTurn = true
       emitStatus('compacting')
       const startTs = Date.now()
-      const res = await deps.compact()
+      const res = await deps.compact().catch(() => null)
+      if (deps.signal.aborted) {
+        emitStatus('interrupted')
+        return { kind: 'interrupted' }
+      }
+      deps.beforeModelRequest?.()
       if (res) {
         deps.emit({ type: 'context_compacted', savedChars: res.savedChars, summaryChars: res.summaryChars, durationMs: Date.now() - startTs })
       }
@@ -301,19 +311,25 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
 
     for (const call of toolCalls) {
       const tool = toolMap.get(call.name)
-      if (!tool) {
-        const content = `未知工具: ${call.name}`
+      if (!tool || deps.signal.aborted) {
+        const content = deps.signal.aborted ? '已中止' : `未知工具: ${call.name}`
         toolResults.push({ type: 'tool_result', tool_use_id: call.toolUseId, content, is_error: true })
-        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true, outcome: deps.signal.aborted ? 'cancelled' : 'invalid' })
         continue
       }
 
       // 按权限模式裁定（照搬 cc-haha：default/plan/acceptEdits/bypassPermissions/dontAsk）
       const currentMode = deps.getPermissionMode ? deps.getPermissionMode() : deps.permissionMode ?? 'default'
+      // Bash 有越界迹象时强制确认（detectCwdEscapeRisk 已剥离引号内容，避免误报）
+      const risky =
+        call.name === 'Bash' &&
+        typeof (call.input as { command?: unknown }).command === 'string' &&
+        detectCwdEscapeRisk((call.input as { command: string }).command, deps.cwd) !== null
       const decision = decidePermission(currentMode, {
         name: call.name,
         isReadOnly: tool.isReadOnly,
         category: tool.category,
+        risky,
       })
 
       if (decision.kind === 'deny') {
@@ -323,7 +339,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
           content: decision.reason,
           is_error: true,
         })
-        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content: decision.reason, isError: true })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content: decision.reason, isError: true, outcome: 'denied' })
         continue
       }
 
@@ -332,6 +348,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
         const display = tool.displayName ? tool.displayName(call.input as never) : `${call.name}`
         const resp = await deps.requestPermission({
           toolName: call.name,
+          toolUseId: call.toolUseId,
           displayName: display,
           input: call.input,
         })
@@ -348,6 +365,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
             name: call.name,
             content: resp.denyMessage ?? '用户拒绝了该操作',
             isError: true,
+            outcome: deps.signal.aborted ? 'cancelled' : 'denied',
           })
           continue
         }
@@ -356,7 +374,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       approvedCalls.push(call)
     }
 
-    emitStatus('dispatching_tools')
+    if (!deps.signal.aborted) emitStatus('dispatching_tools')
     const outcomes = await orchestrateTools(approvedCalls, toolPool, {
       cwd: deps.cwd,
       allowedRoots: deps.allowedRoots,
@@ -366,6 +384,15 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       askUser: deps.askUser,
       requestPlanApproval: deps.requestPlanApproval,
       emitTodo: deps.emitTodo,
+    }, {
+      onStart: (call, startedAt) => deps.emit({ type: 'tool_started', toolUseId: call.toolUseId, startedAt, updatedInput: call.input }),
+      onPreview: (toolUseId, snapshot) => deps.emit({ type: 'tool_preview', toolUseId, snapshot }),
+      onFinish: (o, timing) => deps.emit({
+        type: 'tool_result', toolUseId: o.toolUseId, name: o.name,
+        content: o.result.content, isError: o.result.isError, ...timing,
+        ...(o.result.images && o.result.images.length > 0 ? { images: o.result.images } : {}),
+        outcome: deps.signal.aborted ? 'cancelled' : !timing ? 'invalid' : o.result.isError ? 'error' : 'success',
+      }),
     })
 
     for (const o of outcomes) {
@@ -375,24 +402,19 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
         content: o.result.content,
         is_error: o.result.isError,
       })
-      deps.emit({
-        type: 'tool_result',
-        toolUseId: o.toolUseId,
-        name: o.name,
-        content: o.result.content,
-        isError: o.result.isError,
-      })
     }
 
     // 工具结果作为 user 消息喂回模型
+    const callOrder = new Map(toolCalls.map((call, index) => [call.toolUseId, index]))
+    toolResults.sort((a, b) => (a.type === 'tool_result' ? callOrder.get(a.tool_use_id) ?? 0 : 0) - (b.type === 'tool_result' ? callOrder.get(b.tool_use_id) ?? 0 : 0))
     deps.appendMessages([{ role: 'user', content: toolResults }])
 
-    // 工具附带图片（AskUserQuestion 的图片回答）：作为紧随其后的 user 消息注入。
-    // 图片只在运行时内存中保留，不写入 jsonl。
+    // 工具附带图片（AskUserQuestion 的图片回答 / ComputerUse・BrowserUse 截图）：作为紧随其后的 user 消息注入。
+    const hasAskImages = outcomes.some(o => o.name === 'AskUserQuestion' && (o.result.images?.length ?? 0) > 0)
     const toolImages = outcomes.flatMap(o => o.result.images ?? [])
     if (toolImages.length > 0) {
       const blocks: ContentBlock[] = [
-        { type: 'text', text: '用户随上面的回答上传了以下图片：' },
+        { type: 'text', text: hasAskImages ? '用户随上面的回答上传了以下图片：' : '上面的工具执行返回了以下截图：' },
         ...toolImages.map(img => ({
           type: 'image' as const,
           source: { type: 'base64' as const, media_type: img.mediaType, data: img.data },

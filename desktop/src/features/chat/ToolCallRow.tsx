@@ -1,119 +1,222 @@
-/**
- * ToolCallRow —— 工具调用行，参照 cc-haha src/components/chat/ToolCallBlock.tsx
- *
- * 结构：左侧状态节点 → 动词 + 目标 → 右侧 +N −N / 耗时 → 展开 chevron
- * 展开后：Edit/Write 显示 DiffViewer；Grep/Glob 显示 file:line 列表；
- *         Read/Bash 等显示纯文本输出。
- */
-
-import { useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ChatItem } from '../../stores/sessionStore'
+import { activityTiming, statusLabel, toolStatus } from './activityGroupModel'
 import {
-  toolVerb,
-  hasToolVerb,
-  toolTarget,
-  diffCountsFor,
-  extractOldNew,
-  parseSearchResult,
-  countReadLines,
+  commandDescription, countReadLines, diffCountsFor, extractOldNew, formatDuration,
+  hasToolVerb, isCommand, parseSearchResult, toolTarget, toolVerb,
 } from './toolPresentation'
+import {
+  IconBookmark, IconChat, IconChip, IconEditPencil, IconFileText, IconGlobe,
+  IconList, IconMonitor, IconSearch, IconTerminal, IconUsers,
+} from '../../components/icons'
 import { DiffViewer } from './DiffViewer'
+import { openImageLightbox } from '../../components/ImageLightbox'
+import './activity.css'
 
-const STATUS_ICON: Record<string, string> = {
-  running: '◐',
-  ok: '✓',
-  error: '✕',
-  cancelled: '✕',
+/** 根据工具名返回对应的细线条图标（已完成态替代 ✓/✕） */
+function toolIcon(name: string) {
+  switch (name) {
+    case 'Bash':
+    case 'PowerShell':
+      return <IconTerminal size={14} />
+    case 'Read':
+      return <IconFileText size={14} />
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+      return <IconEditPencil size={14} />
+    case 'Grep':
+    case 'Glob':
+      return <IconSearch size={14} />
+    case 'WebSearch':
+    case 'WebFetch':
+    case 'BrowserUse':
+      return <IconGlobe size={14} />
+    case 'TodoWrite':
+    case 'TaskCreate':
+    case 'TaskUpdate':
+    case 'TaskList':
+      return <IconList size={14} />
+    case 'Agent':
+      return <IconUsers size={14} />
+    case 'SendMessage':
+    case 'SessionReference':
+      return <IconChat size={14} />
+    case 'Memory':
+      return <IconBookmark size={14} />
+    case 'ComputerUse':
+      return <IconMonitor size={14} />
+    default:
+      return <IconChip size={14} />
+  }
 }
 
-export function ToolCallRow({ item }: { item: ChatItem }) {
-  const [expanded, setExpanded] = useState(false)
+/** 只刷新耗时节点，避免计时重绘 diff 和终端。 */
+export function ElapsedTime({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <span className="activity-duration" role="timer">{formatDuration(now - startedAt)}</span>
+}
+
+export function ToolCallRow({ item, live = true }: { item: ChatItem; live?: boolean }) {
+  const [manual, setManual] = useState<boolean>()
+  const detailsId = useId()
   const name = item.toolName ?? ''
   const input = item.input ?? {}
-  const result = item.result
-
-  const status: 'running' | 'ok' | 'error' | 'cancelled' = !result
-    ? 'running'
-    : result.cancelled
-      ? 'cancelled'
-      : result.isError
-        ? 'error'
-        : 'ok'
-
-  const verb = toolVerb(name)
+  const status = toolStatus(item)
+  const label = statusLabel[status]
+  const description = isCommand(name) && commandDescription(input)
   const target = toolTarget(name, input)
-  const showVerb = hasToolVerb(name)
   const diff = diffCountsFor(name, input)
-
-  // 是否可展开
-  const expandable =
-    name === 'Edit' || name === 'MultiEdit' || name === 'Write'
-      ? true
-      : Boolean(result && result.content.trim())
-
-  // 右侧摘要
-  let summary: ReactNode = null
-  if (diff) {
-    summary = (
-      <span className="tool-stat">
-        <span className="diff-add">+{diff.additions}</span>
-        <span className="diff-del">−{diff.deletions}</span>
-      </span>
-    )
-  } else if (name === 'Read' && result && !result.isError) {
-    summary = <span className="tool-meta">{countReadLines(result.content)} 行</span>
-  }
+  const timing = activityTiming([item])
+  const expanded = manual ?? (live && status === 'running' && !!item.preview)
+  const statusIcon = status === 'success' ? '✓' : status === 'running' ? '◐' : status === 'queued' ? '○' : '✕'
+  const showStatusMark = live || status === 'running' || status === 'queued'
+  const tone = status === 'success' ? 'ok' : status
 
   return (
-    <div className={`tool-row tool-${status}`} data-status={status}>
+    <div className={`tool-row tool-${tone}`} data-status={tone}>
       <button
         type="button"
         className="tool-head"
-        title={`${name}${target ? ' · ' + target : ''}`}
-        onClick={() => expandable && setExpanded(v => !v)}
-        disabled={!expandable}
+        title={`${name}${target ? ' · ' + target : ''} · ${label}`}
+        aria-expanded={expanded}
+        aria-controls={expanded ? detailsId : undefined}
+        onClick={() => setManual(!expanded)}
       >
-        <span className={`tool-node tool-node-${status}`}>{STATUS_ICON[status]}</span>
+        <span
+          className={`tool-node ${showStatusMark ? `tool-node-${tone}` : `tool-node-glyph${status !== 'success' ? ' is-error' : ''}`}`}
+          aria-hidden
+        >
+          {showStatusMark ? statusIcon : toolIcon(name)}
+        </span>
         <span className="tool-label">
-          {showVerb ? (
+          {description ? <span className="tool-description">{description}</span> : (
             <>
-              <span className="tool-verb">{verb}</span>
+              <span className={hasToolVerb(name) ? 'tool-verb' : 'tool-name'}>{toolVerb(name) || '工具'}</span>
               {target && <span className="tool-target">{target}</span>}
             </>
-          ) : (
-            <span className="tool-name">{name}</span>
           )}
-          {!showVerb && target && <span className="tool-target">{target}</span>}
         </span>
         <span className="tool-spacer" />
-        {summary}
-        {expandable && <span className={`tool-chevron ${expanded ? 'open' : ''}`}>›</span>}
+        {status !== 'success' && <span className={`activity-state state-${status}`}>{label}</span>}
+        {diff && (
+          <span className="tool-stat">
+            <span className="diff-add">+{diff.additions}</span>
+            <span className="diff-del">−{diff.deletions}</span>
+          </span>
+        )}
+        {name === 'Read' && status === 'success' && item.result && (
+          <span className="tool-meta">{countReadLines(item.result.content)} 行</span>
+        )}
+        {live && timing.startedAt != null && <ElapsedTime startedAt={timing.startedAt} />}
+        {timing.durationMs != null && <span className="tool-meta">{formatDuration(timing.durationMs)}</span>}
+        <span className={`tool-chevron ${expanded ? 'open' : ''}`} aria-hidden>›</span>
       </button>
-
-      {expanded && (
-        <div className="tool-details">
-          {name === 'Edit' || name === 'MultiEdit' ? (
-            <DiffViewer
-              filePath={String(input.path ?? input.file_path ?? '')}
-              oldString={extractOldNew(input).oldString}
-              newString={extractOldNew(input).newString}
-            />
-          ) : name === 'Write' ? (
-            <DiffViewer
-              filePath={String(input.path ?? input.file_path ?? '')}
-              oldString=""
-              newString={String(input.content ?? '')}
-            />
-          ) : name === 'Grep' || name === 'Glob' ? (
-            <SearchResultView content={result?.content ?? ''} />
-          ) : name === 'Bash' || name === 'PowerShell' ? (
-            <pre className="tool-output terminal">{result?.content ?? ''}</pre>
-          ) : (
-            <pre className={`tool-output ${result?.isError ? 'err' : ''}`}>{result?.content ?? ''}</pre>
-          )}
-        </div>
-      )}
+      {expanded && <div id={detailsId} className="tool-details"><ToolDetails item={item} /></div>}
     </div>
+  )
+}
+
+/** 单工具摘要直接呈现此视图，避免二次展开。 */
+export function ToolDetails({ item }: { item: ChatItem }) {
+  const { toolName: name = '', input = {}, result, preview } = item
+  const status = toolStatus(item)
+  const command = isCommand(name)
+  const edit = name === 'Edit' || name === 'MultiEdit'
+  const write = name === 'Write'
+  const search = name === 'Grep' || name === 'Glob'
+  // 命令和改动单独展示，参数区保留路径、超时、替换选项等其余输入。
+  const params = { ...input }
+  if (command) delete params.command
+  if (write) delete params.content
+  if (edit) {
+    delete params.oldString
+    delete params.newString
+    delete params.old_string
+    delete params.new_string
+  }
+  const failed = !!result && status !== 'success'
+  return (
+    <div className="activity-io">
+      {Object.keys(params).length > 0 && (
+        <>
+          <div className="activity-caption">输入 · {name}</div>
+          <pre className="tool-output">{JSON.stringify(params, null, 2)}</pre>
+        </>
+      )}
+      {command && (
+        <>
+          <div className="activity-caption">命令 · {name}</div>
+          <pre className="tool-output terminal">{toolTarget(name, input)}</pre>
+        </>
+      )}
+      {(edit || write) && (
+        <DiffViewer
+          filePath={toolTarget(name, input)}
+          {...(write ? { oldString: '', newString: String(input.content ?? '') } : extractOldNew(input))}
+        />
+      )}
+      {result ? (
+        <>
+          <div className={`activity-caption state-${status}`}>
+            {failed ? statusLabel[status] : '输出'}
+            {name === 'Read' && !failed && ` · ${countReadLines(result.content)} 行`}
+          </div>
+          {!result.content ? <div className="tool-empty">无输出</div> : search && !failed ? (
+            <SearchResultView content={result.content} />
+          ) : (
+            <pre className={`tool-output${command ? ' terminal' : ''}${failed ? ' err' : ''}`}>{result.content}</pre>
+          )}
+          {result.images && result.images.length > 0 && (
+            <div className="tool-images">
+              {result.images.map((img, i) => {
+                const src = `data:${img.mediaType};base64,${img.data}`
+                const label = img.name || `截图 ${i + 1}`
+                return (
+                  <button
+                    key={`${label}-${i}`}
+                    type="button"
+                    className="tool-image-card"
+                    title={`点击放大查看：${label}`}
+                    onClick={() => openImageLightbox(src, label)}
+                  >
+                    <img src={src} alt={label} />
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </>
+      ) : preview ? (
+        <>
+          <div className="activity-caption">实时输出</div>
+          <LivePreview text={preview} />
+        </>
+      ) : <div className="activity-caption">{statusLabel[status]}</div>}
+    </div>
+  )
+}
+
+function LivePreview({ text }: { text: string }) {
+  const output = useRef<HTMLPreElement>(null)
+  const follow = useRef(true)
+  useEffect(() => {
+    const node = output.current
+    if (node && follow.current) node.scrollTop = node.scrollHeight
+  }, [text])
+  return (
+    <pre
+      className="tool-output terminal"
+      ref={output}
+      tabIndex={0}
+      onScroll={({ currentTarget: node }) => {
+        follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 8
+      }}
+    >{text}</pre>
   )
 }
 

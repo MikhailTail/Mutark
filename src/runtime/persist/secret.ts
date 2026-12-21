@@ -5,7 +5,8 @@
  *   - 在 baseDir（~/.mutark）下生成一个随机 32 字节主密钥 secret.key
  *     （POSIX 设 600；Windows 用 icacls 尽力收紧到仅当前用户）
  *   - 用 AES-256-GCM 加密具体字段，密文格式 "enc:v1:<iv>:<tag>:<data>"（均 base64）
- *   - 解密失败（旧明文 / 换机器）时回退为原值，保证兼容
+ *   - 解密失败（损坏/换机器）时抛错，绝不把密文或损坏数据当作明文密钥使用；
+ *     旧明文（无前缀）仍原样返回以保持兼容。
  *
  * 注意：这是"落盘加密"，防的是数据库/备份被顺手拷走后明文泄漏；
  * 不防本机同用户进程（它能读到 secret.key）。对桌面应用已是显著改进。
@@ -66,13 +67,13 @@ export function encryptSecret(plain: string, baseDir: string): string {
   return `${PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`
 }
 
-/** 解密字符串；非密文/解密失败返回原值 */
+/** 解密字符串；非密文（旧明文）原样返回。带 enc:v1: 前缀但解密失败时抛错，避免把损坏数据当密钥用 */
 export function decryptSecret(value: string, baseDir: string): string {
   if (!value || !value.startsWith(PREFIX)) return value
+  const key = loadKey(baseDir)
+  const [ivB64, tagB64, dataB64] = value.slice(PREFIX.length).split(':')
+  if (!ivB64 || !tagB64 || !dataB64) throw new Error('密钥密文格式损坏')
   try {
-    const key = loadKey(baseDir)
-    const [ivB64, tagB64, dataB64] = value.slice(PREFIX.length).split(':')
-    if (!ivB64 || !tagB64 || !dataB64) return value
     const iv = Buffer.from(ivB64, 'base64')
     const tag = Buffer.from(tagB64, 'base64')
     const data = Buffer.from(dataB64, 'base64')
@@ -81,6 +82,6 @@ export function decryptSecret(value: string, baseDir: string): string {
     const dec = Buffer.concat([decipher.update(data), decipher.final()])
     return dec.toString('utf-8')
   } catch {
-    return value
+    throw new Error('密钥解密失败（secret.key 不匹配或密文已损坏）')
   }
 }

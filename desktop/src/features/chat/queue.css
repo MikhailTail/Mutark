@@ -1,0 +1,123 @@
+.queued-message-list {
+  container-type: inline-size;
+  width: calc(100% - 24px);
+  max-width: var(--chat-col-max);
+  align-self: center;
+  margin: 0 auto 2px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  color: var(--text-2);
+  font: var(--fs-sm)/1.45 var(--font-body);
+}
+
+.queued-message-heading,
+.queued-message-body,
+.queued-message-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.queued-message-heading {
+  justify-content: space-between;
+  padding-left: var(--sp-1);
+  min-height: 22px;
+  color: var(--dim);
+  font-weight: 600;
+}
+
+.queued-message-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(26vh, 200px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.queued-message-item {
+  display: grid;
+  grid-template-columns: minmax(2ch, max-content) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  padding: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.queued-message-index {
+  color: var(--dim);
+  font: var(--fs-xs) var(--font-mono);
+  text-align: right;
+}
+
+.queued-message-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queued-message-attachments {
+  color: var(--dim);
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+}
+
+.queued-message-editor {
+  min-width: 0;
+  width: 100%;
+  max-height: 16vh;
+  resize: vertical;
+  font: inherit;
+}
+
+.queued-message-actions {
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.queued-message-list button {
+  padding: 3px 6px;
+  min-height: 24px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.queued-message-list .queued-message-quiet,
+.queued-message-list .queued-message-danger {
+  color: var(--text-2);
+}
+
+.queued-message-list button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.queued-message-list .queued-message-danger:hover:not(:disabled) {
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.queued-message-list button:disabled {
+  color: var(--dim);
+  opacity: .7;
+}
+
+.queued-message-list :is(button, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@container (max-width: 340px) {
+  .queued-message-item {
+    grid-template-columns: 2ch minmax(0, 1fr);
+  }
+
+  .queued-message-actions {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+}

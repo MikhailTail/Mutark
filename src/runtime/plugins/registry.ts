@@ -12,7 +12,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
 import { readManifest } from './manifest.js'
 import type { InstalledPluginsFile, PluginRecord } from './types.js'
@@ -20,6 +20,28 @@ import type { InstalledPluginsFile, PluginRecord } from './types.js'
 /** 插件根目录：~/.mutark/plugins */
 export function pluginsRoot(homeDir?: string): string {
   return join(homeDir ?? homedir(), '.mutark', 'plugins')
+}
+
+/**
+ * 校验插件/连接器标识：只允许安全字符，拒绝 `.`/`..` 与路径分隔符。
+ * 这些标识会直接拼进文件系统路径并参与 rmSync，必须严格收敛。
+ */
+export function assertSafeId(name: string): string {
+  if (!/^[a-zA-Z0-9._-]{1,64}$/.test(name) || name === '.' || name === '..') {
+    throw new Error(`非法的插件标识: ${JSON.stringify(name)}`)
+  }
+  return name
+}
+
+/** 校验目标路径确实落在 root 之内（防御 join 被穿越后的 rmSync/写入） */
+function assertInsideRoot(root: string, target: string): string {
+  const absRoot = resolve(root)
+  const absTarget = resolve(target)
+  const rel = relative(absRoot, absTarget)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(`路径越出插件根目录: ${target}`)
+  }
+  return absTarget
 }
 
 function installedPath(root: string): string {
@@ -113,8 +135,9 @@ export function loadInstalledPlugins(opts: { homeDir?: string }): PluginRecord[]
 
 /** 从源目录复制安装一个插件（先 disabled，调用方自行 enable） */
 export function installFromDir(src: string, dirName: string, opts: { homeDir?: string; marketplace?: string; connectorId?: string; enabled?: boolean }): PluginRecord {
+  assertSafeId(dirName)
   const root = pluginsRoot(opts.homeDir)
-  const dest = join(root, 'installed', dirName)
+  const dest = assertInsideRoot(join(root, 'installed'), join(root, 'installed', dirName))
   if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
   mkdirSync(dirname(dest), { recursive: true })
   cpSync(src, dest, { recursive: true })
@@ -135,8 +158,9 @@ export function installFromDir(src: string, dirName: string, opts: { homeDir?: s
 
 /** 卸载：删目录 + 删记录 */
 export function uninstallPlugin(dirName: string, opts: { homeDir?: string }): void {
+  assertSafeId(dirName)
   const root = pluginsRoot(opts.homeDir)
-  const dest = join(root, 'installed', dirName)
+  const dest = assertInsideRoot(join(root, 'installed'), join(root, 'installed', dirName))
   if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
   const installed = readInstalled(root)
   delete installed.plugins[dirName]
@@ -145,6 +169,7 @@ export function uninstallPlugin(dirName: string, opts: { homeDir?: string }): vo
 
 /** 启用/禁用插件（写 installed_plugins.json） */
 export function setPluginEnabled(dirName: string, enabled: boolean, opts: { homeDir?: string }): void {
+  assertSafeId(dirName)
   const root = pluginsRoot(opts.homeDir)
   const installed = readInstalled(root)
   const rec = installed.plugins[dirName]

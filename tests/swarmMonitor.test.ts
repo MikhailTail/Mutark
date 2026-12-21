@@ -26,10 +26,10 @@ function makeClient() {
   return { client, calls: () => calls }
 }
 
-async function waitFor(fn: () => boolean, timeoutMs = 2000): Promise<void> {
+async function waitFor(fn: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
-    if (fn()) return
+    if (await fn()) return
     await Bun.sleep(10)
   }
   throw new Error('waitFor 超时')
@@ -71,9 +71,9 @@ describe('monitor 停滞检测（假时钟间隔）', () => {
       { name: 'coordinator', role: 'coordinator' },
     )
     // add 会触发 monitor 首回合；随后 timer tick
-    await waitFor(() => routed.calls() >= 2)
-    const snap = await swarm.snapshotFull()
-    expect(snap.members.find(m => m.name === 'monitor')?.state).toBe('waiting')
+    // stream 入口就会计数，等本轮状态也写回后再检查停表行为。
+    await waitFor(async () => routed.calls() >= 2 &&
+      (await swarm.snapshotFull()).members.find(m => m.name === 'monitor')?.state === 'waiting')
 
     // 协调者发 [done]（不带 @）→ 停止 timer
     await swarm.post('coordinator', '[done] all work complete')

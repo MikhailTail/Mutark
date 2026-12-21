@@ -58,10 +58,16 @@ export interface ToolUseCompletePayload {
 }
 
 export interface ToolResultPayload {
+  startedAt?: number
+  finishedAt?: number
+  durationMs?: number
+  outcome?: 'success' | 'error' | 'denied' | 'invalid' | 'cancelled'
   toolUseId: string
   /** 是否报错 */
   isError: boolean
   content: string
+  /** 工具附带的图片/截图（base64，供对话流直接渲染） */
+  images?: Array<{ name?: string; mediaType: string; data: string }>
 }
 
 /** 随用户消息上传的附件（data URL，形如 data:image/png;base64,... / data:application/pdf;base64,...） */
@@ -73,6 +79,8 @@ export interface UserAttachment {
 
 /** 用户消息（作为事件落盘，供历史会话完整回放） */
 export interface UserMessagePayload {
+  /** 预输入队列项出队时的稳定 ID，用于 UI 移除对应预览 */
+  queueId?: string
   text: string
   /** 随消息上传的附件（图片 / PDF 作为对应 content block；文本文件内容并入 text） */
   attachments?: UserAttachment[]
@@ -220,6 +228,7 @@ export interface PermissionResolvedPayload {
 export type AgentStatus = 'pending' | 'running' | 'idle' | 'completed' | 'failed' | 'killed'
 
 export interface AgentSpawnedPayload {
+  parentToolUseId?: string
   agentId: AgentId
   name: string
   role?: string
@@ -432,6 +441,9 @@ export type MutarkEvent =
   | EventEnvelope<ContentStartPayload> & { type: 'content_start' }
   | EventEnvelope<ContentDeltaPayload> & { type: 'content_delta' }
   | EventEnvelope<ToolUseCompletePayload> & { type: 'tool_use_complete' }
+  | EventEnvelope<{ toolUseId: string; startedAt: number; updatedInput?: Record<string, unknown> }> & { type: 'tool_started' }
+  | EventEnvelope<{ toolUseId: string; snapshot: string }> & { type: 'tool_preview' }
+  | EventEnvelope<QueueSnapshot> & { type: 'queue_snapshot' }
   | EventEnvelope<ToolResultPayload> & { type: 'tool_result' }
   | EventEnvelope<UserMessagePayload> & { type: 'user_message' }
   | EventEnvelope<ThinkingPayload> & { type: 'thinking' }
@@ -443,6 +455,7 @@ export type MutarkEvent =
   | EventEnvelope<{ requestId: RequestId }> & { type: 'ask_user_resolved' }
   | EventEnvelope<{ requestId: RequestId; plan: string }> & { type: 'plan_approval_request' }
   | EventEnvelope<{ requestId: RequestId; approved: boolean }> & { type: 'plan_approval_resolved' }
+  | EventEnvelope<{ mode: string }> & { type: 'permission_mode_changed' }
   | EventEnvelope<PermissionResolvedPayload> & { type: 'permission_resolved' }
   | EventEnvelope<AgentSpawnedPayload> & { type: 'agent_spawned' }
   | EventEnvelope<AgentStatusPayload> & { type: 'agent_status' }
@@ -471,8 +484,14 @@ export type MutarkEventType = MutarkEvent['type']
 // 客户端 → 服务端 的消息（UI 主动调用）
 // ---------------------------------------------------------------------------
 
+export interface QueueSnapshot {
+  items: Array<{ id: string; text: string; attachments?: Array<{ name?: string }>; skill?: { name: string }; steering?: boolean }>
+  paused: boolean
+}
+
 export type ClientMessage =
-  | { type: 'user_message'; text: string; attachments?: UserAttachment[]; skill?: { name: string } }
+  | { type: 'queue_action'; action: 'edit' | 'delete' | 'steer' | 'resume'; id: string; text?: string }
+  | { type: 'user_message'; id?: string; text: string; attachments?: UserAttachment[]; skill?: { name: string } }
   | { type: 'agent_reply'; agentId: string; text: string }
   | { type: 'set_permission_mode'; mode: string }
   | {

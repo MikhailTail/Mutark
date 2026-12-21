@@ -13,6 +13,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
+import { UserInputQueue, type QueuedUserInput } from './UserInputQueue.js'
+import type { QueueSnapshot, UserMessagePayload } from '../shared/events.js'
 import type { ChatMessage, ContentBlock, ModelClient } from '../proxy/types.js'
 import type { Tool } from '../tools/Tool.js'
 import type { AgentToolSpec } from '../tools/pool.js'
@@ -34,6 +39,17 @@ export interface AskImage {
   data: string
 }
 
+type TurnInput = {
+  id?: string
+  text: string
+  attachments?: UserAttachment[]
+  skill?: { name: string }
+  displayText?: string
+  injected?: 'swarm'
+  boardSeq?: number
+  marker?: string
+}
+
 /** 解析 data URL 前缀，返回 mimeType 与 base64 载荷；非 base64 data URL 返回 null */
 function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
   const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl)
@@ -50,7 +66,39 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | nul
  *   - PDF（application/pdf）：document block。
  * 附件上限 8 个，单文件 base64 超 20MB 跳过（避免撑爆请求体）。
  */
-export function buildUserContentBlocks(text: string, attachments?: UserAttachment[]): ContentBlock[] {
+const TEXT_EXT_RE = /\.(txt|md|markdown|json|jsonc|ya?ml|toml|ini|conf|cfg|xml|csv|tsv|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|log|svg|env|gitignore|editorconfig)$/i
+const MAX_INLINE_TEXT_CHARS = 120_000
+
+function isLikelyBinary(buf: Buffer): boolean {
+  const sample = buf.subarray(0, Math.min(buf.length, 4096))
+  if (sample.includes(0)) return true
+  let suspicious = 0
+  for (let i = 0; i < sample.length; i++) {
+    const b = sample[i]!
+    if (b < 32 && b !== 9 && b !== 10 && b !== 13) suspicious++
+  }
+  return sample.length > 0 && suspicious / sample.length > 0.05
+}
+
+function fmtByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function saveAttachmentFile(dir: string, name: string, buf: Buffer): string {
+  mkdirSync(dir, { recursive: true })
+  const safe = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
+  const fullPath = join(dir, `${Date.now()}-${safe}`)
+  writeFileSync(fullPath, buf)
+  return fullPath
+}
+
+export function buildUserContentBlocks(
+  text: string,
+  attachments?: UserAttachment[],
+  uploadDir?: string,
+): ContentBlock[] {
   const textParts: string[] = []
   if (text) textParts.push(text)
   const mediaBlocks: ContentBlock[] = []
@@ -59,20 +107,61 @@ export function buildUserContentBlocks(text: string, attachments?: UserAttachmen
       if (!att || typeof att.dataUrl !== 'string') continue
       const parsed = parseDataUrl(att.dataUrl)
       if (!parsed) continue
-      if (parsed.data.length > 20 * 1024 * 1024) continue
-      const mt = parsed.mimeType
+      const mt = (att.mimeType || parsed.mimeType || '').toLowerCase()
+      const name = att.name ?? '未命名'
+      const ext = extname(name).replace(/^\./, '').toUpperCase() || 'FILE'
+
       if (mt.startsWith('image/')) {
         mediaBlocks.push({ type: 'image', source: { type: 'base64', media_type: mt, data: parsed.data } })
-      } else if (mt === 'application/pdf') {
-        mediaBlocks.push({ type: 'document', source: { type: 'base64', media_type: mt, data: parsed.data }, title: att.name })
-      } else if (mt.startsWith('text/') || /json|xml|javascript|typescript|yaml|csv|markdown|x-sh|svg/.test(mt)) {
-        // 文本/代码：解码后作为文本附上（便于模型直接阅读，无需再调 Read）
-        try {
-          const content = Buffer.from(parsed.data, 'base64').toString('utf-8')
-          textParts.push(`【文件：${att.name ?? '未命名'}】\n${content}`)
-        } catch {
-          /* 解码失败则忽略该附件 */
+        continue
+      }
+      if (mt === 'application/pdf' || /\.pdf$/i.test(name)) {
+        mediaBlocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: parsed.data }, title: name })
+        if (uploadDir) {
+          try {
+            const buf = Buffer.from(parsed.data, 'base64')
+            const saved = saveAttachmentFile(uploadDir, name, buf)
+            textParts.push(`【已附加文档：${name}（PDF · ${fmtByteSize(buf.length)}）】\n已保存到：${saved}`)
+          } catch {
+            /* 保存失败不影响 PDF 媒体块发送 */
+          }
         }
+        continue
+      }
+
+      let buf: Buffer
+      try {
+        buf = Buffer.from(parsed.data, 'base64')
+      } catch {
+        continue
+      }
+
+      const mimeLooksText = mt.startsWith('text/') || /json|xml|javascript|typescript|yaml|csv|markdown|x-sh|svg/.test(mt)
+      const extLooksText = TEXT_EXT_RE.test(name)
+      const canInlineText = (mimeLooksText || extLooksText) && !isLikelyBinary(buf)
+
+      if (canInlineText) {
+        const raw = buf.toString('utf-8')
+        const body =
+          raw.length > MAX_INLINE_TEXT_CHARS
+            ? `${raw.slice(0, MAX_INLINE_TEXT_CHARS)}\n…（内容过长，已截断前 ${MAX_INLINE_TEXT_CHARS.toLocaleString()} 字符）`
+            : raw
+        textParts.push(`【文件：${name}】\n${body}`)
+      } else {
+        let savedPath = ''
+        if (uploadDir) {
+          try {
+            savedPath = saveAttachmentFile(uploadDir, name, buf)
+          } catch {
+            /* ignore */
+          }
+        }
+        const lines = [
+          `【已附加文件：${name}（${ext} · ${fmtByteSize(buf.length)}）】`,
+          ...(savedPath ? [`已保存到：${savedPath}`] : []),
+          '此文件为二进制或非文本格式，未直接展开原始内容以避免乱码；如需查看或处理请使用相应工具读取。',
+        ]
+        textParts.push(lines.join('\n'))
       }
     }
   }
@@ -116,6 +205,12 @@ export interface SessionRunnerOptions {
   permissionTimeoutMs?: number
   /** 外部中断信号（与编排器子 agent 共享）：中断主回合时一并中断子 agent */
   externalSignal?: AbortSignal
+  /**
+   * 权限模式被运行时自行切换时的回调（如计划批准后退出 plan）。
+   * 由 SessionManager 注入：负责落盘、同步 orchestrator/swarm，并广播给前端。
+   * 用户主动切换走 setPermissionMode，不触发此回调，避免回环。
+   */
+  onPermissionModeChanged?: (mode: import('../permissions/mode.js').PermissionMode) => void
 }
 
 export class SessionRunner {
@@ -162,16 +257,10 @@ export class SessionRunner {
     }
   >()
 
-  /** Swarm 注入/用户输入队列（仅 swarm 模式使用；legacy 仍走 sendUserMessage 的互斥语义） */
-  private inputQueue: Array<{
-    text: string
-    attachments?: UserAttachment[]
-    skill?: { name: string }
-    displayText?: string
-    injected?: 'swarm'
-    boardSeq?: number
-    marker?: string
-  }> = []
+  private readonly users: UserInputQueue
+  private readonly steering = new Set<string>()
+  /** Swarm 的内部输入与用户待发消息分开，停止成员时只清空内部输入。 */
+  private inputQueue: TurnInput[] = []
   private pumping = false
   private closed = false
   private currentTurn: Promise<void> | null = null
@@ -180,6 +269,8 @@ export class SessionRunner {
 
   /** 当前权限模式（可变，运行时切换即时生效） */
   private permissionMode: import('../permissions/mode.js').PermissionMode
+  /** 进入 plan 之前的模式；批准计划后恢复它（对齐 cc-haha 的 prePlanMode） */
+  private prePlanMode: import('../permissions/mode.js').PermissionMode | null = null
   /** 当前模型（可变，运行时热切换） */
   private model: string
   /** 上下文窗口（可变，运行时调整） */
@@ -190,6 +281,9 @@ export class SessionRunner {
   private lastEstimateAtRequest = 0
 
   constructor(private opts: SessionRunnerOptions) {
+    const queuePath = typeof opts.eventLog.path === 'string' ? join(dirname(opts.eventLog.path), 'pending-inputs.json') : undefined
+    this.users = new UserInputQueue(queuePath)
+    if (this.users.size) this.users.paused = true
     this.permissionMode = opts.permissionMode ?? 'default'
     this.model = opts.model
     this.contextWindow = opts.contextWindow
@@ -237,6 +331,12 @@ export class SessionRunner {
 
   /** 运行时切换权限模式 */
   setPermissionMode(mode: import('../permissions/mode.js').PermissionMode): void {
+    if (mode === 'plan' && this.permissionMode !== 'plan') {
+      // 记录进入计划模式前的模式，批准后恢复
+      this.prePlanMode = this.permissionMode
+    } else if (mode !== 'plan') {
+      this.prePlanMode = null
+    }
     this.permissionMode = mode
   }
 
@@ -310,13 +410,58 @@ export class SessionRunner {
     return () => this.turnEndHooks.delete(fn)
   }
 
-  /** 用户发来一条消息，触发一个回合（legacy 同步语义：运行中直接抛错） */
-  async sendUserMessage(text: string, attachments?: UserAttachment[], skill?: { name: string }, displayText?: string): Promise<void> {
-    if (this.running) {
-      throw new Error('会话正在运行中')
-    }
+  async sendUserMessage(text: string, attachments?: UserAttachment[], skill?: { name: string }, displayText?: string, id: string = randomUUID()): Promise<void> {
     if (this.closed) throw new Error('会话已关闭')
-    await this.runTurnTracked({ text, attachments, skill, displayText })
+    if (!this.users.add({ id, text, attachments, skill, displayText })) {
+      this.publishQueue()
+      return
+    }
+    if (this.running || this.pumping || this.users.paused) this.publishQueue()
+    await this.pumpQueue()
+  }
+
+  queueSnapshot(): QueueSnapshot {
+    return {
+      paused: this.users.paused,
+      items: this.users.preview().map(item => ({ ...item, steering: this.steering.has(item.id) })),
+    }
+  }
+
+  private publishQueue(): void {
+    this.opts.onTransient?.('queue_snapshot', this.queueSnapshot())
+  }
+
+  queueAction(action: 'edit' | 'delete' | 'steer' | 'resume', id: string, text?: string, displayText?: string): boolean {
+    if (this.closed) return false
+    switch (action) {
+      case 'resume':
+        this.users.paused = false
+        break
+      case 'delete':
+        if (!this.users.remove(id)) return false
+        this.steering.delete(id)
+        if (!this.users.size) this.users.paused = false
+        break
+      case 'edit':
+        if (typeof text !== 'string' || !this.users.update(id, text, displayText)) return false
+        break
+      case 'steer':
+        if (this.users.paused || !this.users.preview().some(item => item.id === id)) return false
+        this.steering.add(id)
+        break
+      default: return false
+    }
+    this.publishQueue()
+    if (!this.running) void this.pumpQueue()
+    return true
+  }
+
+  private takeSteering(): QueuedUserInput | undefined {
+    const id = this.steering.values().next().value
+    if (!id || this.users.paused) return
+    const item = this.users.takeById(id)
+    this.steering.delete(id)
+    return item
   }
 
   /** 会话关闭：拒绝新输入、中断当前回合并等待其收敛（最多 5s） */
@@ -375,34 +520,46 @@ export class SessionRunner {
     if (this.pumping) return
     this.pumping = true
     try {
-      while (!this.closed && !this.running && this.inputQueue.length > 0) {
-        const next = this.inputQueue.shift()!
-        await this.runTurnTracked(next).catch(err => {
-          // 兜底：runTurn 内部已处理模型异常，这里只防止队列永久停摆
-          console.error('[mutark] swarm 输入回合异常:', err)
-        })
+      while (!this.closed && !this.running) {
+        const user = this.takeSteering() ?? this.users.take()
+        const next = user ?? this.inputQueue.shift()
+        if (!next) break
+        if (user) this.publishQueue()
+        await this.runTurnTracked(next)
       }
     } finally {
       this.pumping = false
     }
   }
 
-  private runTurnTracked(input: { text: string; attachments?: UserAttachment[]; skill?: { name: string }; displayText?: string; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
-    const p = this.runTurn(input)
-    this.currentTurn = p
-    p.then(
-      () => {
-        if (this.currentTurn === p) this.currentTurn = null
-      },
-      () => {
-        if (this.currentTurn === p) this.currentTurn = null
-      },
-    )
-    return p
+  private runTurnTracked(input: TurnInput): Promise<void> {
+    const turn = this.runTurn(input).finally(() => {
+      this.currentTurn = null
+    })
+    this.currentTurn = turn
+    return turn
+  }
+
+  /** 追加并展示用户输入；预输入队列与 Swarm 内部消息都走这一入口。 */
+  private appendInput(input: TurnInput): void {
+    const { text } = input
+    const uploadDir = join(homedir(), '.mutark', 'uploads', this.opts.sessionId)
+    this.messages.push({ role: 'user', content: buildUserContentBlocks(text, input.attachments, uploadDir) })
+    const payload: UserMessagePayload = {
+      ...(input.id ? { queueId: input.id } : {}),
+      text: input.displayText ?? text,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.skill ? { skill: input.skill } : {}),
+      ...(input.injected ? { injected: input.injected } : {}),
+      ...(input.boardSeq !== undefined ? { boardSeq: input.boardSeq } : {}),
+      ...(input.marker ? { marker: input.marker } : {}),
+    }
+    this.enqueueEmit('user_message', payload)
+    this.emitContextUsage()
   }
 
   /** 跑一个回合（统一入口：用户消息 / 板注入） */
-  private async runTurn(input: { text: string; attachments?: UserAttachment[]; skill?: { name: string }; displayText?: string; injected?: 'swarm'; boardSeq?: number; marker?: string }): Promise<void> {
+  private async runTurn(input: TurnInput): Promise<void> {
     const { text } = input
     this.running = true
     this.interruptedEmittedThisTurn = false
@@ -414,22 +571,18 @@ export class SessionRunner {
       else this.opts.externalSignal.addEventListener('abort', onExternalAbort, { once: true })
     }
 
-    const userBlocks = buildUserContentBlocks(text, input.attachments)
-    this.messages.push({ role: 'user', content: userBlocks })
-    // 用户消息也作为事件落盘。斜杠技能：气泡显示 /名称 参数，模型上下文用完整正文。
-    this.enqueueEmit('user_message', {
-      text: input.displayText ?? text,
-      ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
-      ...(input.skill ? { skill: input.skill } : {}),
-      ...(input.injected ? { injected: input.injected } : {}),
-      ...(input.boardSeq !== undefined ? { boardSeq: input.boardSeq } : {}),
-      ...(input.marker ? { marker: input.marker } : {}),
-    })
-    this.emitContextUsage()
-
     let turnOutcome: AgentTurnOutcome = { kind: 'done' }
     try {
+      this.appendInput(input)
       turnOutcome = await runAgentTurn({
+        beforeModelRequest: () => {
+          while (this.steering.size && !this.users.paused) {
+            const next = this.takeSteering()
+            if (!next) break
+            this.appendInput(next)
+            this.publishQueue()
+          }
+        },
         modelClient: this.opts.modelClient,
         allTools: this.opts.tools,
         toolSpec: this.opts.toolSpec,
@@ -506,6 +659,11 @@ export class SessionRunner {
   /** 中断当前回合 */
   interrupt(): void {
     this.abortController?.abort()
+    if (this.users.size) {
+      this.steering.clear()
+      this.users.paused = true
+      this.publishQueue()
+    }
     // 释放所有挂起的权限请求（否则 loop 卡在 await 里无法感知中断）
     for (const [id, pending] of this.pendingPermissions) {
       clearTimeout(pending.timer)
@@ -583,6 +741,7 @@ export class SessionRunner {
 
   /** 请求用户批准一次工具调用（主会话与子 agent 共用同一套审批/事件/超时逻辑） */
   requestPermission(req: {
+    toolUseId?: string
     toolName: string
     displayName: string
     input: Record<string, unknown>
@@ -593,7 +752,7 @@ export class SessionRunner {
     const deadline = Date.now() + timeout
     const payload: PermissionRequestPayload = {
       requestId,
-      toolUseId: '',
+      toolUseId: req.toolUseId ?? '',
       toolName: req.toolName,
       displayName: req.displayName,
       input: req.input,
@@ -703,9 +862,13 @@ export class SessionRunner {
     if (!pending) return
     clearTimeout(pending.timer)
     this.pendingPlans.delete(resp.requestId)
-    // 批准后：切出 plan 模式，允许执行（用 default 仍保留写操作审批，或用 acceptEdits 更顺滑）
+    // 批准后切出 plan，恢复进入计划模式之前的模式（对齐 cc-haha 的 prePlanMode；
+    // 此前硬编码 acceptEdits，会让 UI 显示的模式与实际执行模式不一致）
     if (resp.approved && this.permissionMode === 'plan') {
-      this.permissionMode = 'acceptEdits'
+      const restore = this.prePlanMode ?? 'default'
+      this.prePlanMode = null
+      this.permissionMode = restore
+      this.opts.onPermissionModeChanged?.(restore)
     }
     pending.resolve({ approved: resp.approved, feedback: resp.feedback })
     this.enqueueEmit('plan_approval_resolved', { requestId: resp.requestId, approved: resp.approved })
@@ -720,13 +883,17 @@ export class SessionRunner {
         }
         this.enqueueEmit('status', { status: e.status, detail: e.detail })
         break
-      case 'tool_result':
-        this.enqueueEmit('tool_result', {
-          toolUseId: e.toolUseId,
-          isError: e.isError,
-          content: e.content,
-        })
+      case 'tool_started':
+        this.enqueueEmit('tool_started', { toolUseId: e.toolUseId, startedAt: e.startedAt, updatedInput: e.updatedInput })
         break
+      case 'tool_preview':
+        this.opts.onTransient?.('tool_preview', { toolUseId: e.toolUseId, snapshot: e.snapshot })
+        break
+      case 'tool_result': {
+        const { type: _type, name: _name, ...payload } = e
+        this.enqueueEmit('tool_result', payload)
+        break
+      }
       case 'assistant_message':
         // 已在 appendMessages 中处理（落盘 + 广播；前端据此把流式临时项定稿）
         break

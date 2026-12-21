@@ -37,6 +37,11 @@ import { createOrchestratorTools } from '../orchestrator/orchestratorTools.js'
 import { AskUserQuestionTool } from '../tools/askUser.js'
 import { ExitPlanModeTool } from '../tools/planMode.js'
 import { SkillTool } from '../tools/skill.js'
+import { ComputerUseTool } from '../tools/computerUse.js'
+import { BrowserUseTool } from '../tools/browserUse.js'
+import { MemoryTool } from '../tools/memory.js'
+import { SessionReferenceTool, registerSessionRefHooks } from '../tools/sessionRef.js'
+import { addMemory, formatMemoriesForPrompt, loadMemories, loadMemorySettings } from '../memory/store.js'
 import { loadAll as loadAllSkills, setEnabled as setSkillEnabledCfg, getByName as getSkillByName } from '../skills/registry.js'
 import { setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
 import { AgentRegistry } from '../agents/registry.js'
@@ -93,6 +98,37 @@ export class SessionManager {
   constructor(baseDir = join(homedir(), '.mutark')) {
     this.baseDir = baseDir
     this.agentRegistry = new AgentRegistry(baseDir)
+    registerSessionRefHooks({
+      listSessions: () =>
+        this.listVisibleSessions().map(s => ({
+          id: s.id,
+          title: s.title,
+          cwd: s.cwd,
+          model: s.model ?? undefined,
+          updatedAt: s.updatedAt,
+        })),
+      readSession: async (sessionId, limit = 20) => {
+        const row = this.db.getSession(sessionId)
+        if (!row) return null
+        const events = await this.replaySince(sessionId, 0)
+        const messages: Array<{ role: string; text: string }> = []
+        for (const e of events) {
+          const p = e.payload as Record<string, unknown> | null
+          if (e.type === 'user_message') {
+            const t = extractUserText(p)
+            if (t) messages.push({ role: 'user', text: t.slice(0, 2000) })
+          } else if (e.type === 'assistant_message') {
+            const t = extractAssistantText(p)
+            if (t) messages.push({ role: 'assistant', text: t.slice(0, 2000) })
+          }
+        }
+        return {
+          title: row.title,
+          cwd: row.cwd,
+          messages: messages.slice(-Math.min(60, Math.max(1, limit))),
+        }
+      },
+    })
     this.db = new IndexDb(join(baseDir, 'index.sqlite'))
     // 恢复上次探测到的上下文窗口（例如 1M）。否则应用重启后会退回默认 200k。
     try {
@@ -166,6 +202,10 @@ export class SessionManager {
 
     // 摘要器：用当前模型把早期对话压成一段 markdown 摘要
     const summarize = makeSummarizer(modelClient, model)
+    // 对话后自主记忆提取器：模型自行判断本轮是否有值得长期保存的偏好/约定/上下文
+    const extractMemories = makeMemoryExtractor(modelClient, model)
+    let lastUserTurn = ''
+    let lastAssistantTurn = ''
 
     // 会话级 abort 控制器（供编排器与主 loop 共享中断信号）
     const sessionAbort = new AbortController()
@@ -182,6 +222,34 @@ export class SessionManager {
         /* 会话记录可能尚未插入或已删除 */
       }
       this.broadcast(sessionId, event)
+
+      const p = event.payload as unknown as Record<string, unknown> | null
+      if (event.type === 'user_message') {
+        const text = extractUserText(p)
+        if (text) {
+          lastUserTurn = text
+          lastAssistantTurn = ''
+        }
+      } else if (event.type === 'assistant_message') {
+        const text = extractAssistantText(p)
+        if (text) lastAssistantTurn = lastAssistantTurn ? `${lastAssistantTurn}\n${text}` : text
+      } else if (event.type === 'status' && p?.status === 'idle' && lastUserTurn && lastAssistantTurn) {
+        const u = lastUserTurn
+        const a = lastAssistantTurn
+        lastUserTurn = ''
+        lastAssistantTurn = ''
+        if (loadMemorySettings().autoSave && !this.closed) {
+          void extractMemories(u, a, params.cwd)
+            .then(saved => {
+              if (saved.length > 0) {
+                this.emitNotice(sessionId, `已自动保存 ${saved.length} 条记忆（可在「设置 → 记忆」管理）`, 'info')
+              }
+            })
+            .catch(() => {
+              /* 后台记忆提取失败不影响主对话 */
+            })
+        }
+      }
     }
 
     const emitOrch = async (type: MutarkEvent['type'], payload: unknown): Promise<void> => {
@@ -194,7 +262,7 @@ export class SessionManager {
       cwd: params.cwd,
       allowedRoots: resolveAllowedRoots(params.provider),
       modelClient,
-      tools: [...getBuiltinTools(), SkillTool],
+      tools: [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool],
       systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 8192,
@@ -272,8 +340,8 @@ export class SessionManager {
       })
     })
 
-    // 主 agent 工具池 = 内置工具 + 技能 + 编排工具
-    const tools = [...getBuiltinTools(), SkillTool, AskUserQuestionTool, ExitPlanModeTool, ...createOrchestratorTools(orchestrator, this.agentRegistry)]
+    // 主 agent 工具池 = 内置工具 + 技能 + 记忆 + 跨会话引用 + 编排工具 + 操作电脑 + 浏览器操控
+    const tools = [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool, AskUserQuestionTool, ExitPlanModeTool, ComputerUseTool, BrowserUseTool, ...createOrchestratorTools(orchestrator, this.agentRegistry)]
 
     const opts: SessionRunnerOptions = {
       sessionId,
@@ -302,6 +370,8 @@ export class SessionManager {
           payload,
         } as MutarkEvent),
       externalSignal: sessionAbort.signal,
+      // 计划批准等运行时自发的模式切换：落盘 + 同步子 agent/swarm + 通知前端
+      onPermissionModeChanged: mode => this.setPermissionMode(sessionId, mode),
     }
 
     const runner = new SessionRunner(opts)
@@ -723,22 +793,23 @@ export class SessionManager {
     return this.swarms.get(sessionId)
   }
 
-  /** 用户消息入口：swarm 模式下允许排队（busy 不丢），legacy 保持互斥抛错 */
+  /** 普通用户输入与板唤醒分别排队，Swarm 保持异步提交。 */
   async submitUserMessage(
     sessionId: string,
     text: string,
     attachments?: import('../shared/events.js').UserAttachment[],
     skill?: { name: string },
     displayText?: string,
+    id?: string,
   ): Promise<void> {
     const runner = this.sessions.get(sessionId)
     if (!runner) throw new Error('会话不存在')
-    const swarm = this.swarms.get(sessionId)
-    if (swarm?.active) {
-      runner.enqueueInput(text, { ...(attachments ? { attachments } : {}), ...(skill ? { skill } : {}), ...(displayText ? { displayText } : {}) })
+    const pending = runner.sendUserMessage(text, attachments, skill, displayText, id)
+    if (this.swarms.get(sessionId)?.active) {
+      void pending.catch(err => this.emitNotice(sessionId, String(err), 'error'))
       return
     }
-    await runner.sendUserMessage(text, attachments, skill, displayText)
+    await pending
   }
 
   /** 停止 swarm：全员 park、停 timer、不删板（可再唤醒） */
@@ -771,7 +842,7 @@ export class SessionManager {
     return swarm.setModel(name, model, caller)
   }
 
-  /** 运行时切换某会话的权限模式（主对话 + 子 agent + swarm 成员） */
+  /** 运行时切换某会话的权限模式（主对话 + 子 agent + swarm 成员），并落盘供恢复时读取 */
   setPermissionMode(sessionId: string, mode: import('../permissions/mode.js').PermissionMode): boolean {
     const runner = this.sessions.get(sessionId)
     const orch = this.orchestrators.get(sessionId)
@@ -779,6 +850,19 @@ export class SessionManager {
     runner?.setPermissionMode(mode)
     orch?.setPermissionMode(mode)
     this.swarms.get(sessionId)?.setPermissionMode(mode)
+    try {
+      this.db.updateSessionMeta(sessionId, { permissionMode: mode })
+    } catch (err) {
+      console.error('[mutark] 权限模式落盘失败:', err)
+    }
+    this.broadcast(sessionId, {
+      v: 1,
+      sessionId,
+      seq: 0,
+      ts: Date.now(),
+      type: 'permission_mode_changed',
+      payload: { mode },
+    })
     return true
   }
 
@@ -1025,6 +1109,104 @@ export class SessionManager {
     return this.db.listSessions().filter(s => !!s.title)
   }
 
+  /**
+   * Fork 会话（支持主会话按轮次 Fork、跨项目 cwd Fork，以及从子 Agent 对话独立派生新会话）
+   */
+  async forkSession(
+    sourceSessionId: string,
+    opts: {
+      title?: string
+      cwd?: string
+      agentId?: string
+      /** 按轮次截断：userIndex 为 0-based 用户消息序号 */
+      upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+    } = {},
+  ): Promise<{ sessionId: string; title: string; cwd: string }> {
+    const srcRow = this.db.getSession(sourceSessionId)
+    if (!srcRow) throw new Error('源会话不存在')
+
+    const newSessionId = crypto.randomUUID()
+    const targetCwd = opts.cwd?.trim() || srcRow.cwd
+    const baseTitle = srcRow.title || '对话'
+    const newTitle = opts.title?.trim() || (opts.agentId ? `${baseTitle} · ${opts.agentId} (Fork)` : `${baseTitle} (Fork)`)
+    const now = Date.now()
+
+    const srcEvents = await this.replaySince(sourceSessionId, 0)
+    const sessionDir = join(this.baseDir, 'sessions', newSessionId)
+    const newLog = new EventLog(sessionDir, newSessionId)
+    await newLog.init()
+
+    const cut = opts.upToTurn
+    if (opts.agentId) {
+      // 从子 Agent 对话派生独立主会话：提取该 agent 的 agent_message 并映射为主对话事件
+      let seenUsers = 0
+      for (const e of srcEvents) {
+        if (e.type !== 'agent_message') continue
+        const p = e.payload as unknown as Record<string, unknown> | null
+        if (!p || p.agentId !== opts.agentId) continue
+        const kind = p.kind
+        if (kind === 'user' && typeof p.text === 'string') {
+          if (cut && seenUsers > cut.userIndex) break
+          await newLog.append('user_message', { text: p.text })
+          seenUsers++
+          if (cut?.kind === 'user' && seenUsers - 1 === cut.userIndex) break
+        } else if (kind === 'assistant_text' && typeof p.text === 'string') {
+          await newLog.append('assistant_message', {
+            message: { role: 'assistant', content: [{ type: 'text', text: p.text }] },
+          })
+        } else if (kind === 'tool_call') {
+          await newLog.append('tool_started', {
+            toolUseId: p.toolUseId,
+            toolName: p.toolName,
+            input: p.input ?? {},
+          })
+        } else if (kind === 'tool_result') {
+          await newLog.append('tool_result', {
+            toolUseId: p.toolUseId,
+            content: p.content ?? '',
+            isError: !!p.isError,
+          })
+        }
+      }
+    } else {
+      // 主会话 Fork：复制主对话事件链（传 upToTurn 时严格按轮次截断）
+      const COPY_TYPES = new Set<string>([
+        'user_message',
+        'assistant_message',
+        'tool_started',
+        'tool_use_complete',
+        'tool_result',
+        'context_compacted',
+      ])
+      let seenUsers = 0
+      for (const e of srcEvents) {
+        if (!COPY_TYPES.has(e.type)) continue
+        if (e.type === 'user_message') {
+          if (cut && seenUsers > cut.userIndex) break
+          await newLog.append(e.type, e.payload)
+          seenUsers++
+          if (cut?.kind === 'user' && seenUsers - 1 === cut.userIndex) break
+          continue
+        }
+        await newLog.append(e.type, e.payload)
+      }
+    }
+
+    this.db.upsertSession({
+      id: newSessionId,
+      cwd: targetCwd,
+      title: newTitle,
+      createdAt: now,
+      updatedAt: now,
+      lastSeq: newLog.currentSeq,
+      model: srcRow.model ?? '',
+      providerJson: srcRow.providerJson,
+      messageCount: srcRow.messageCount ?? 0,
+    })
+
+    return { sessionId: newSessionId, title: newTitle, cwd: targetCwd }
+  }
+
   /** 关闭数据库连接（测试/退出时调用；不等待后台回合收敛） */
   close(): void {
     if (this.closed) return
@@ -1099,6 +1281,111 @@ function makeSummarizer(
   }
 }
 
+function extractUserText(p: Record<string, unknown> | null): string {
+  if (!p) return ''
+  if (typeof p.text === 'string') return p.text.trim()
+  const msg = p.message as { content?: Array<{ type?: string; text?: string }> } | undefined
+  if (Array.isArray(msg?.content)) {
+    return msg.content
+      .filter(b => b.type === 'text' && typeof b.text === 'string')
+      .map(b => b.text!)
+      .join('\n')
+      .trim()
+  }
+  return ''
+}
+
+function extractAssistantText(p: Record<string, unknown> | null): string {
+  if (!p) return ''
+  if (typeof p.text === 'string') return p.text.trim()
+  const msg = p.message as { content?: Array<{ type?: string; text?: string }> } | undefined
+  if (Array.isArray(msg?.content)) {
+    return msg.content
+      .filter(b => b.type === 'text' && typeof b.text === 'string')
+      .map(b => b.text!)
+      .join('\n')
+      .trim()
+  }
+  return ''
+}
+
+/**
+ * 自主记忆提取器：在每轮对话结束后后台运行，由模型自主判断是否值得保存新记忆。
+ * 没有长期价值（如寒暄、一次性报错排查）时返回 []，不保存任何内容。
+ */
+function makeMemoryExtractor(
+  modelClient: import('../proxy/types.js').ModelClient,
+  model: string,
+): (userText: string, assistantText: string, cwd: string) => Promise<Array<{ id: string; content: string }>> {
+  const system = [
+    '你是 Mutark 的长期记忆判断器。请审视本轮对话，自主决定是否有值得跨对话长期记住的信息。',
+    '只有当信息满足以下条件之一时才保存：用户明确的偏好或习惯、项目架构/技术栈/构建规范、长期有效的约束或重要决策。',
+    '不要保存寒暄、临时状态、一次性调试过程或与已有记忆重复的内容。',
+    '请只输出严格 JSON 数组（最多 2 条），不要输出任何额外解释或 markdown 代码块：',
+    '[{"content":"简洁的一句话记忆","scope":"global"|"project","tags":["可选标签"]}]',
+    '如果没有任何值得保存的内容，请只输出：[]',
+  ].join('\n')
+
+  return async (userText: string, assistantText: string, cwd: string) => {
+    const existing = loadMemories()
+      .filter(m => m.enabled)
+      .slice(0, 30)
+      .map(m => `- [${m.scope}] ${m.content}`)
+      .join('\n')
+    const prompt = [
+      existing ? `已有记忆（请勿重复）：\n${existing}\n` : '已有记忆：无\n',
+      `当前项目目录：${cwd}`,
+      `\n用户消息：\n${userText.slice(0, 3000)}`,
+      `\n助手回复：\n${assistantText.slice(0, 3000)}`,
+    ].join('\n')
+
+    let out = ''
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 15_000)
+    try {
+      for await (const ev of modelClient.stream({
+        model,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        tools: [],
+        maxTokens: 512,
+        signal: ac.signal,
+      })) {
+        if (ev.type === 'text_delta') out += ev.delta
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+
+    const cleaned = out.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
+    const start = cleaned.indexOf('[')
+    const end = cleaned.lastIndexOf(']')
+    if (start < 0 || end <= start) return []
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(cleaned.slice(start, end + 1))
+    } catch {
+      return []
+    }
+    if (!Array.isArray(parsed)) return []
+
+    const existingLower = new Set(loadMemories().map(m => m.content.trim().toLowerCase()))
+    const saved: Array<{ id: string; content: string }> = []
+    for (const raw of parsed.slice(0, 2)) {
+      if (!raw || typeof raw !== 'object') continue
+      const o = raw as { content?: unknown; scope?: unknown; tags?: unknown }
+      const content = typeof o.content === 'string' ? o.content.trim() : ''
+      if (!content || content.length < 4 || existingLower.has(content.toLowerCase())) continue
+      const scope = o.scope === 'project' ? 'project' : 'global'
+      const tags = Array.isArray(o.tags) ? o.tags.filter((t): t is string => typeof t === 'string') : []
+      const item = addMemory({ content, scope, cwd: scope === 'project' ? cwd : undefined, tags })
+      existingLower.add(content.toLowerCase())
+      saved.push({ id: item.id, content: item.content })
+    }
+    return saved
+  }
+}
+
 /** 基础系统提示（不含技能清单） */
 export function defaultSystemPrompt(): string {
   return [
@@ -1106,6 +1393,7 @@ export function defaultSystemPrompt(): string {
     '你可以读写文件、执行命令来完成软件工程任务。',
     '修改文件前会由系统向用户请求批准。',
     '需要澄清需求时用 AskUserQuestion 向用户提问（选项+自定义）。',
+    '当用户表达了长期有效的偏好、约定、项目规范或重要决策时，你也可以主动调用 Memory 工具（save）保存为全局或项目级记忆。',
     '当你需要多条互不依赖的只读信息（读多个文件、查多个路径、跑多条只读命令）时，尽量在同一个回合里一次性并行发起所有调用，不要一条一条串行探测——每次串行往返都会额外消耗一次模型请求。',
     '在计划模式（permission mode = plan）下：你只能只读探索，先充分调研并写出完整的实施计划，然后调用 ExitPlanMode 把计划提交给用户审批；用户批准后才可开始实施，被拒绝则按用户反馈修订计划后再次提交。',
   ].join('\n')
@@ -1150,9 +1438,13 @@ export function skillsBlock(cwd: string): string {
   return lines.join('\n')
 }
 
-/** 拼接基础提示 + 技能清单 */
+/** 拼接基础提示 + 技能清单 + 持久化记忆 */
 function composeSystemPrompt(cwd: string, custom?: string): string {
   const base = custom ?? defaultSystemPrompt()
-  const block = skillsBlock(cwd)
-  return block ? `${base}\n\n${block}` : base
+  const parts = [base]
+  const skillTxt = skillsBlock(cwd)
+  if (skillTxt) parts.push(skillTxt)
+  const memTxt = formatMemoriesForPrompt(cwd)
+  if (memTxt) parts.push(memTxt)
+  return parts.join('\n\n')
 }

@@ -33,6 +33,8 @@ export interface SubAgentConfig {
   name: string
   agentType: string
   prompt: string
+  /** 本次派发的父工具调用，只属于该次调用上下文。 */
+  parentToolUseId?: string
   role?: string
   color?: string
   /** 只读 agent 不分配 worktree，直接在主 cwd 只读运行 */
@@ -45,6 +47,19 @@ export interface SubAgentConfig {
   systemPrompt?: string
   /** 覆盖子 agent 权限模式（如 guide 的 dontAsk）；缺省跟随会话 */
   permissionMode?: import('../permissions/mode.js').PermissionMode
+}
+
+/**
+ * 子 agent 的有效权限模式（对齐 cc-haha runAgent.ts 的父模式优先规则）：
+ * 父会话显式选择的放行模式（bypassPermissions / acceptEdits）始终优先，
+ * 子 agent 定义里的 permissionMode 不得把权限降级；其余模式允许子 agent 覆盖。
+ */
+export function effectiveChildPermissionMode(
+  parentMode: import('../permissions/mode.js').PermissionMode,
+  childMode: import('../permissions/mode.js').PermissionMode | undefined,
+): import('../permissions/mode.js').PermissionMode {
+  if (parentMode === 'bypassPermissions' || parentMode === 'acceptEdits') return parentMode
+  return childMode ?? parentMode
 }
 
 export interface OrchestratorDeps {
@@ -104,7 +119,7 @@ export class AgentOrchestrator {
   /** 挂起的计划审批 Promise（planId → resolve） */
   private pendingPlans = new Map<string, (r: { approved: boolean; feedback?: string }) => void>()
   private worktrees: WorktreeManager | null
-  private agents = new Map<AgentId, { name: string; status: AgentStatus; config: SubAgentConfig }>()
+  private agents = new Map<AgentId, { name: string; status: AgentStatus; spawn: AgentSpawnedPayload }>()
   /** 保留每个子 agent 的会话上下文，支持后续继续对话 */
   private sessions = new Map<
     AgentId,
@@ -112,6 +127,10 @@ export class AgentOrchestrator {
   >()
   /** 每个子 agent 的独立中断控制器（用于手动停止/强制结束） */
   private agentAborts = new Map<AgentId, AbortController>()
+  /** 待自动唤醒的收件人（已收到 peer 消息但当前不在运行，需要起一个新回合回复） */
+  private pendingWake = new Set<AgentId>()
+  /** 已安排自动唤醒的成员（防抖，避免多条消息 / 连续 sendFromPeer 重复起回合） */
+  private wakeScheduled = new Set<AgentId>()
   private colorIdx = 0
   /** 当前权限模式（可变，运行时切换即时生效） */
   private permissionMode: import('../permissions/mode.js').PermissionMode
@@ -162,10 +181,14 @@ export class AgentOrchestrator {
     return [...this.agents.keys()]
   }
 
-  /** 按名字查找已存在的成员（严格去重：同名只保留一个实例） */
+  /**
+   * 按名字查找可复用的成员（严格去重：同名只保留一个实例）。
+   * — 只返回「可用」实例：跳过 killed（被用户强制停止，语义上已永久退场）；
+   *   若同名成员全是 killed，返回 undefined，让调用方新建成员。
+   */
   private findAgentByName(name: string): { agentId: AgentId; running: boolean } | undefined {
     for (const [agentId, a] of this.agents) {
-      if (a.name === name) {
+      if (a.name === name && a.status !== 'killed') {
         const session = this.sessions.get(agentId)
         return { agentId, running: session?.running ?? a.status === 'running' }
       }
@@ -213,7 +236,11 @@ export class AgentOrchestrator {
       if (existing.running) {
         return `成员「${config.name}」正在执行中，未重复创建。`
       }
-      // 复用已有成员：追加本次任务并继续
+      // 复用上下文时也标记本次派发的起点。普通跟进和自动唤醒没有父调用。
+      if (config.parentToolUseId) {
+        const { spawn } = this.agents.get(existing.agentId)!
+        this.deps.emitAgentSpawned({ ...spawn, parentToolUseId: config.parentToolUseId })
+      }
       await this.sendToAgent(existing.agentId, config.prompt)
       return (this.lastText.get(existing.agentId) ?? '') + this.drainMainMessages(existing.agentId)
     }
@@ -245,9 +272,7 @@ export class AgentOrchestrator {
       }
     }
 
-    this.agents.set(agentId, { name: config.name, status: 'running', config })
-
-    this.deps.emitAgentSpawned({
+    const spawn: AgentSpawnedPayload = {
       agentId,
       name: config.name,
       role: config.role,
@@ -255,7 +280,10 @@ export class AgentOrchestrator {
       worktree: worktreePath,
       color,
       agentType: config.agentType,
-    })
+      parentToolUseId: config.parentToolUseId,
+    }
+    this.agents.set(agentId, { name: config.name, status: 'running', spawn })
+    this.deps.emitAgentSpawned(spawn)
     this.deps.emitAgentStatus(agentId, 'running')
 
     const messages: ChatMessage[] = [{ role: 'user', content: [{ type: 'text', text: config.prompt }] }]
@@ -324,6 +352,8 @@ export class AgentOrchestrator {
     const session = this.sessions.get(agentId)
     if (!session) return false
     if (session.running) return false // 正在跑，拒绝并发
+    // 主动调用方已接管本次回合：清掉待唤醒标记，避免 wakeAgent 稍后再起一轮重复回合
+    this.pendingWake.delete(agentId)
     // 把此前收到的未读消息一并并入本次输入，避免读不到回复
     const unread = this.readInbox(agentId)
     const unreadText = unread.length
@@ -393,7 +423,7 @@ export class AgentOrchestrator {
           : undefined,
         requestPermission: req => this.deps.requestPermission({ ...req, agentId }),
         askUser: this.deps.askUser,
-        permissionMode: config.permissionMode ?? this.permissionMode,
+        permissionMode: effectiveChildPermissionMode(this.permissionMode, config.permissionMode),
         emit: e => {
           if (e.type === 'status' && (e.status === 'done' || e.status === 'failed' || e.status === 'interrupted')) {
             turnStatus = e.status
@@ -488,6 +518,18 @@ export class AgentOrchestrator {
     } finally {
       this.deps.signal.removeEventListener('abort', onExternalAbort)
       if (this.agentAborts.get(agentId) === ac) this.agentAborts.delete(agentId)
+      // 回合期间若收到过 peer 消息（pendingWake），而收尾时没人接管，则补一次唤醒，
+      // 避免“发消息给运行中的成员 → 它完成 → 消息留在收件箱无人读”。
+      if (this.pendingWake.has(agentId) && !session.running) {
+        const status = this.agents.get(agentId)?.status
+        if (status !== 'killed') {
+          queueMicrotask(() => {
+            if (this.pendingWake.has(agentId) && !this.sessions.get(agentId)?.running) {
+              void this.wakeAgent(agentId)
+            }
+          })
+        }
+      }
     }
   }
 
@@ -568,11 +610,15 @@ export class AgentOrchestrator {
   /**
    * 成员间发消息：发送者自身 id。用于子 agent 的 SendMessage 工具。
    * 成功广播为 mailbox 事件（画布渲染 from→to 虚线动画）。
+   *
+   * 收件人若当前不在运行（completed / failed / killed / 未启动），消息不能
+   * 永远躺在收件箱里——这里自动为它起一个新回合（带上未读消息作为输入），
+   * 让它能回复询问方。同一收件人多条消息只安排一次唤醒（防抖）。
    */
   sendFromPeer(fromId: AgentId, to: string, message: string): boolean {
     const target = this.resolveTarget(to)
     if (!target) return false
-    this.mailbox.send({
+    const msg = this.mailbox.send({
       from: fromId,
       to: target,
       type: target === '*' ? 'broadcast' : 'message',
@@ -580,7 +626,65 @@ export class AgentOrchestrator {
       body: message,
       broadcastTargets: this.broadcastTargets(),
     })
+    if (target !== '*') this.scheduleWake(target, msg)
     return true
+  }
+
+  /**
+   * 安排被消息击中的成员自动唤醒：
+   *   - 运行中：置 pendingWake，回合结束后若还有未读会再起一轮（不打断当前回合）
+   *   - 非运行：置 pendingWake 并（若还没排期）异步起一轮回复
+   *   - killed：被永久停用（用户强制停止）的成员不自动复活，消息留在箱中
+   */
+  private scheduleWake(agentId: AgentId, _msg?: unknown): void {
+    const a = this.agents.get(agentId)
+    const session = this.sessions.get(agentId)
+    if (!a || !session) return
+    if (a.status === 'killed') return // 被强制停止的成员不再自动复活
+    // 无论是否正在运行都先登记：运行中则由 wakeAgent 在回合收尾的 finally 里接手，
+    // 避免消息在“正在运行的成员”收件箱里躺到无人唤醒。
+    this.pendingWake.add(agentId)
+    if (session.running) return
+    if (this.wakeScheduled.has(agentId)) return
+    this.wakeScheduled.add(agentId)
+    // 延后一个微任务再起回合，让同一 tick 里连续发送的消息合并成一次唤醒
+    queueMicrotask(() => {
+      this.wakeScheduled.delete(agentId)
+      if (!this.pendingWake.has(agentId)) return
+      void this.wakeAgent(agentId)
+    })
+  }
+
+  /** 实际唤醒：把收件箱里的未读消息交给成员，起一轮回合；结束后若又有新消息会再次唤醒 */
+  private async wakeAgent(agentId: AgentId): Promise<void> {
+    const session = this.sessions.get(agentId)
+    const a = this.agents.get(agentId)
+    if (!session || !a) return
+    if (session.running) return // 已被别的路径（sendToAgent 等）启动
+    if (!this.pendingWake.has(agentId)) return
+    this.pendingWake.delete(agentId)
+    if (a.status === 'killed') return
+    const unread = this.readInbox(agentId)
+    if (unread.length === 0) return
+    const wakeText = unread.map(m => `来自 ${m.from}: ${m.text}`).join('\n')
+    session.messages.push({
+      role: 'user',
+      content: [{ type: 'text', text: `[收到成员消息，请回复]\n${wakeText}` }],
+    })
+    this.deps.emitAgentMessage({ agentId, kind: 'user', text: `[收到成员消息]\n${wakeText}` })
+    session.running = true
+    a.status = 'running'
+    this.deps.emitAgentStatus(agentId, 'running')
+    try {
+      await this.trackTurn(agentId, () => this.runAgentSession(agentId))
+    } finally {
+      // 回合期间若又收到新消息，且之后没人再触发，补一次唤醒
+      if (this.pendingWake.has(agentId) && !session.running) {
+        queueMicrotask(() => {
+          if (this.pendingWake.has(agentId)) void this.wakeAgent(agentId)
+        })
+      }
+    }
   }
 
   // ---- 团队组建计划（TeamPlan）----
@@ -730,6 +834,8 @@ export class AgentOrchestrator {
     this.agentAborts.clear()
     this.turnPromises.clear()
     this.agents.clear()
+    this.pendingWake.clear()
+    this.wakeScheduled.clear()
     this.plans.clear() // 清空计划，避免同名团队复用到上一场已结束的 planId
   }
 }

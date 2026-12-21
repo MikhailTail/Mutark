@@ -1,0 +1,118 @@
+.subagent-group {
+  container-type: inline-size;
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  margin: 6px 0 10px;
+  color: var(--text-2);
+  font: var(--fs-md)/1.55 var(--font-body);
+  --run-blue: light-dark(#1d60bf, #91bcff);
+}
+.subagent-group-head, .subagent-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px 0;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+}
+.subagent-group-head { flex-wrap: wrap; font-weight: 500; }
+.subagent-group-head svg, .subagent-row-head svg { color: var(--dim); flex: none; }
+.subagent-group-head:hover, .subagent-row-head:hover { color: var(--text); background: var(--hover); }
+.subagent-group :focus-visible { outline: 2px solid var(--run-blue); outline-offset: 1px; }
+.subagent-status { color: var(--dim); font-size: var(--fs-sm); white-space: nowrap; }
+.subagent-status[data-state="running"] { color: var(--run-blue); }
+.subagent-status[data-state="completed"] { color: color-mix(in srgb, var(--green) 72%, var(--text)); }
+.subagent-status[data-state="failed"], .subagent-reason { color: color-mix(in srgb, var(--red) 80%, var(--text)); }
+.subagent-group-head .subagent-status {
+  padding: 1px 7px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+}
+.subagent-list {
+  list-style: none;
+  margin: 5px 0 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+}
+.subagent-row { min-width: 0; padding: 6px 14px 12px; }
+.subagent-row + .subagent-row { border-top: 1px solid var(--border); }
+.subagent-row-head { width: 100%; }
+.subagent-row-head strong, .subagent-type, .subagent-step, .subagent-reason, .subagent-dialog .agent-chat-name {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.subagent-row-head strong { color: var(--text); font-weight: 600; }
+.subagent-type { flex: 0 1 auto; max-width: 40%; font: var(--fs-xs) var(--font-mono); color: var(--dim); }
+.subagent-row-head .subagent-status { margin-left: auto; }
+.subagent-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px 14px;
+  align-items: center;
+  font-size: var(--fs-sm);
+  color: var(--dim);
+}
+.subagent-steps { min-width: 0; line-height: 1.75; }
+.subagent-step { border-left: 2px solid var(--border); padding-left: 9px; }
+.subagent-step:last-child { border-color: var(--border-strong); color: var(--text-2); }
+.subagent-prompt { margin: 2px 0 6px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.subagent-row-head[aria-expanded="true"] + .subagent-content .subagent-steps { grid-column: 1 / -1; }
+.subagent-row-head[aria-expanded="true"] + .subagent-content :is(.subagent-step, .subagent-reason) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.subagent-meta, .subagent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.subagent-meta { grid-column: 2; font: var(--fs-xs) var(--font-mono); }
+.subagent-actions button {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  font: inherit;
+}
+.subagent-actions button:disabled { color: var(--faint); cursor: default; }
+.subagent-actions button:enabled:hover { background: var(--hover); border-color: var(--border-strong); }
+.subagent-dialog {
+  width: min(720px, 94vw);
+  height: min(740px, 84vh);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xl);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.subagent-dialog[open] { display: flex; }
+.subagent-dialog::backdrop { background: var(--overlay); }
+.subagent-dialog .agent-chat-messages { overflow-wrap: anywhere; overscroll-behavior: contain; }
+.subagent-dialog .agent-chat-messages > * { flex-shrink: 0; }
+.subagent-dialog .agent-chat-close { margin-left: auto; flex: none; }
+@container (max-width: 550px) {
+  .subagent-row { padding-inline: 10px; }
+  .subagent-content { grid-template-columns: 1fr auto; }
+  .subagent-steps { grid-column: 1 / -1; }
+  .subagent-steps:empty { display: none; }
+  .subagent-meta { grid-column: 1; }
+}
+@container (max-width: 340px) {
+  .subagent-content { display: flex; flex-direction: column; align-items: stretch; }
+  .subagent-row-head { flex-wrap: wrap; gap: 4px; }
+  .subagent-row-head strong { width: 100%; }
+  .subagent-type { max-width: 55%; }
+}

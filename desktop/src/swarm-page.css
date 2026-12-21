@@ -11,8 +11,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg, var(--background, #17181b));
-  color: var(--text, var(--foreground, #e6e6e6));
+  background: var(--bg, var(--background, var(--panel)));
+  color: var(--text, var(--foreground, var(--text)));
 }
 
 .swarm-header {
@@ -20,23 +20,23 @@
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
-  border-bottom: 1px solid var(--border, #2c2f34);
+  border-bottom: 1px solid var(--border, var(--border));
   flex: 0 0 auto;
   flex-wrap: wrap;
 }
 
 .swarm-back {
   background: transparent;
-  border: 1px solid var(--border, #2c2f34);
-  color: var(--dim, #9aa0a6);
-  border-radius: 6px;
+  border: 1px solid var(--border, var(--border));
+  color: var(--dim, var(--dim));
+  border-radius: var(--r-md);
   padding: 4px 10px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .swarm-back:hover {
-  color: var(--text, #e6e6e6);
-  border-color: var(--accent, #4c8bf5);
+  color: var(--text, var(--text));
+  border-color: var(--accent, var(--accent));
 }
 
 .swarm-title-wrap {
@@ -46,7 +46,7 @@
   min-width: 0;
 }
 .swarm-title {
-  font-size: 15px;
+  font-size: var(--fs-xl);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -54,21 +54,21 @@
   max-width: 42vw;
 }
 .swarm-live {
-  font-size: 11px;
-  color: var(--green, #4cc38a);
+  font-size: var(--fs-xs);
+  color: var(--green, var(--green));
 }
 .swarm-stale {
-  font-size: 11px;
-  color: var(--yellow, #e2b93d);
+  font-size: var(--fs-xs);
+  color: var(--yellow, var(--yellow));
   border: 1px solid rgba(226, 185, 61, 0.4);
-  border-radius: 999px;
+  border-radius: var(--r-full);
   padding: 0 8px;
 }
 .swarm-meta {
   display: flex;
   gap: 12px;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
   flex-wrap: wrap;
 }
 .swarm-meta-dim {
@@ -81,20 +81,20 @@
 }
 
 .swarm-btn {
-  background: var(--panel, #22252a);
-  color: var(--text, #e6e6e6);
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 6px;
+  background: var(--panel, var(--surface-2));
+  color: var(--text, var(--text));
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-md);
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .swarm-btn:hover:not(:disabled) {
-  border-color: var(--accent, #4c8bf5);
+  border-color: var(--accent, var(--accent));
 }
 .swarm-btn.primary {
-  background: var(--accent, #4c8bf5);
-  border-color: var(--accent, #4c8bf5);
+  background: var(--accent, var(--accent));
+  border-color: var(--accent, var(--accent));
   color: #fff;
 }
 .swarm-btn.ghost {
@@ -107,9 +107,9 @@
 .swarm-link {
   background: none;
   border: none;
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 0;
 }
 .swarm-link:hover {
@@ -120,39 +120,39 @@
   display: flex;
   gap: 2px;
   padding: 0 12px;
-  border-bottom: 1px solid var(--border, #2c2f34);
+  border-bottom: 1px solid var(--border, var(--border));
   flex: 0 0 auto;
 }
 .swarm-tab {
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  color: var(--dim, #9aa0a6);
+  color: var(--dim, var(--dim));
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: var(--fs-md);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 .swarm-tab.active {
-  color: var(--text, #e6e6e6);
-  border-bottom-color: var(--accent, #4c8bf5);
+  color: var(--text, var(--text));
+  border-bottom-color: var(--accent, var(--accent));
 }
 .swarm-tab:hover {
-  color: var(--text, #e6e6e6);
+  color: var(--text, var(--text));
 }
 .swarm-badge {
-  background: var(--accent, #4c8bf5);
+  background: var(--accent, var(--accent));
   color: #fff;
-  border-radius: 999px;
-  font-size: 10px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-xs);
   padding: 1px 6px;
   line-height: 1.4;
 }
 .swarm-badge.dim {
-  background: var(--panel, #2a2d33);
-  color: var(--dim, #9aa0a6);
+  background: var(--panel, var(--border));
+  color: var(--dim, var(--dim));
 }
 
 .swarm-body {
@@ -165,25 +165,25 @@
 .swarm-loading,
 .swarm-error {
   padding: 10px 16px;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
 }
 .swarm-error {
-  color: var(--red, #e06c75);
+  color: var(--red, var(--red));
 }
 .swarm-dim {
-  color: var(--dim, #9aa0a6);
-  font-size: 12px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-sm);
 }
 .swarm-hint {
-  color: var(--dim, #9aa0a6);
-  font-size: 12px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-sm);
 }
 .swarm-empty-line {
   padding: 24px;
   text-align: center;
-  color: var(--dim, #9aa0a6);
-  font-size: 12px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-sm);
 }
 
 /* Overview */
@@ -202,18 +202,18 @@
 }
 .swarm-empty-card {
   max-width: 520px;
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 12px;
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-xl);
   padding: 24px;
-  background: var(--panel, #1e2126);
+  background: var(--panel, var(--surface));
 }
 .swarm-empty-card h2 {
   margin: 0 0 8px;
-  font-size: 18px;
+  font-size: var(--fs-2xl);
 }
 .swarm-empty-card p {
-  color: var(--dim, #9aa0a6);
-  font-size: 13px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-md);
   line-height: 1.6;
   margin: 8px 0;
 }
@@ -222,41 +222,41 @@
   gap: 16px;
   justify-content: space-between;
   align-items: flex-start;
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 10px;
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-lg);
   padding: 14px 16px;
-  background: var(--panel, #1e2126);
+  background: var(--panel, var(--surface));
 }
 .swarm-goal-main h2 {
   margin: 0 0 4px;
-  font-size: 17px;
+  font-size: var(--fs-xl);
 }
 .swarm-goal-main p {
   margin: 0;
-  color: var(--dim, #9aa0a6);
-  font-size: 13px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-md);
 }
 .swarm-goal-side {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
   flex-shrink: 0;
 }
 .swarm-narrator-state {
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 999px;
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-full);
   padding: 1px 8px;
 }
 .swarm-narrator-state.working {
-  color: var(--green, #4cc38a);
+  color: var(--green, var(--green));
   border-color: rgba(76, 195, 138, 0.4);
 }
 .swarm-narrator-state.paused,
 .swarm-narrator-state.killed {
-  color: var(--yellow, #e2b93d);
+  color: var(--yellow, var(--yellow));
 }
 .swarm-system-strip {
   display: flex;
@@ -264,22 +264,22 @@
   flex-wrap: wrap;
 }
 .swarm-sys-item {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border, #2c2f34);
-  color: var(--dim, #9aa0a6);
+  border-radius: var(--r-full);
+  border: 1px solid var(--border, var(--border));
+  color: var(--dim, var(--dim));
 }
 .swarm-sys-item.quota,
 .swarm-sys-item.error {
-  color: var(--red, #e06c75);
+  color: var(--red, var(--red));
   border-color: rgba(224, 108, 117, 0.35);
 }
 .swarm-overview h3 {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--dim, #9aa0a6);
+  color: var(--dim, var(--dim));
   margin: 0 0 8px;
 }
 .swarm-attention-list {
@@ -288,24 +288,24 @@
   gap: 10px;
 }
 .swarm-att-card {
-  border: 1px solid var(--border, #2c2f34);
-  border-left: 3px solid var(--dim, #9aa0a6);
-  border-radius: 8px;
+  border: 1px solid var(--border, var(--border));
+  border-left: 3px solid var(--dim, var(--dim));
+  border-radius: var(--r-md);
   padding: 10px 12px;
-  background: var(--panel, #1e2126);
+  background: var(--panel, var(--surface));
 }
 .swarm-att-card.decision {
-  border-left-color: var(--accent, #4c8bf5);
+  border-left-color: var(--accent, var(--accent));
 }
 .swarm-att-card.failure,
 .swarm-att-card.error {
-  border-left-color: var(--red, #e06c75);
+  border-left-color: var(--red, var(--red));
 }
 .swarm-att-card.review {
-  border-left-color: var(--yellow, #e2b93d);
+  border-left-color: var(--yellow, var(--yellow));
 }
 .swarm-att-card.stuck {
-  border-left-color: #c678dd;
+  border-left-color: var(--purple);
 }
 .swarm-att-head {
   display: flex;
@@ -313,31 +313,31 @@
   align-items: center;
 }
 .swarm-att-kind {
-  font-size: 10px;
-  border-radius: 999px;
+  font-size: var(--fs-xs);
+  border-radius: var(--r-full);
   padding: 0 6px;
-  background: var(--bg, #17181b);
-  color: var(--dim, #9aa0a6);
+  background: var(--bg, var(--panel));
+  color: var(--dim, var(--dim));
   flex-shrink: 0;
 }
 .swarm-att-kind.decision {
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
 }
 .swarm-att-kind.failure,
 .swarm-att-kind.error {
-  color: var(--red, #e06c75);
+  color: var(--red, var(--red));
 }
 .swarm-att-kind.review {
-  color: var(--yellow, #e2b93d);
+  color: var(--yellow, var(--yellow));
 }
 .swarm-att-title {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
 }
 .swarm-att-why {
   margin: 4px 0;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
 }
 .swarm-att-refs {
   display: flex;
@@ -345,16 +345,16 @@
   flex-wrap: wrap;
 }
 .swarm-ref {
-  background: var(--bg, #17181b);
-  border: 1px solid var(--border, #2c2f34);
-  color: var(--accent, #4c8bf5);
-  border-radius: 4px;
-  font-size: 11px;
+  background: var(--bg, var(--panel));
+  border: 1px solid var(--border, var(--border));
+  color: var(--accent, var(--accent));
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
   padding: 0 5px;
   cursor: pointer;
 }
 .swarm-ref:hover {
-  border-color: var(--accent, #4c8bf5);
+  border-color: var(--accent, var(--accent));
 }
 .swarm-threads {
   display: flex;
@@ -362,8 +362,8 @@
   gap: 14px;
 }
 .swarm-thread {
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 10px;
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-lg);
   padding: 10px 14px;
 }
 .swarm-thread-head {
@@ -373,12 +373,12 @@
   margin-bottom: 8px;
 }
 .swarm-thread-title {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 600;
 }
 .swarm-thread-now {
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
 }
 .swarm-ws-list {
   display: flex;
@@ -386,15 +386,15 @@
   gap: 8px;
 }
 .swarm-ws {
-  border-left: 2px solid var(--border, #2c2f34);
+  border-left: 2px solid var(--border, var(--border));
   padding-left: 10px;
 }
 .swarm-ws.active {
-  border-left-color: var(--green, #4cc38a);
+  border-left-color: var(--green, var(--green));
 }
 .swarm-ws.blocked,
 .swarm-ws.failed {
-  border-left-color: var(--red, #e06c75);
+  border-left-color: var(--red, var(--red));
 }
 .swarm-ws.done {
   opacity: 0.7;
@@ -405,11 +405,11 @@
   gap: 10px;
 }
 .swarm-ws-title {
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .swarm-ws-state {
-  font-size: 10px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
 }
 .swarm-ws-meta {
   display: flex;
@@ -418,31 +418,31 @@
   margin-top: 4px;
 }
 .swarm-chip {
-  font-size: 10px;
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 999px;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-full);
   padding: 0 6px;
-  color: var(--dim, #9aa0a6);
+  color: var(--dim, var(--dim));
 }
 .swarm-chip.role {
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
 }
 .swarm-chip.danger {
-  color: var(--red, #e06c75);
+  color: var(--red, var(--red));
   border-color: rgba(224, 108, 117, 0.4);
 }
 .swarm-progress {
-  font-size: 10px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
 }
 .swarm-ws-note {
   margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
 }
 .swarm-milestones,
 .swarm-risks {
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .swarm-milestone,
 .swarm-risk {
@@ -450,7 +450,7 @@
   gap: 8px;
   align-items: center;
   padding: 3px 0;
-  color: var(--dim, #9aa0a6);
+  color: var(--dim, var(--dim));
 }
 .swarm-reel-strip {
   display: flex;
@@ -465,13 +465,13 @@
 }
 .swarm-reel-frame img {
   width: 100%;
-  border-radius: 8px;
-  border: 1px solid var(--border, #2c2f34);
+  border-radius: var(--r-md);
+  border: 1px solid var(--border, var(--border));
   display: block;
 }
 .swarm-reel-frame figcaption {
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
   margin-top: 4px;
   display: flex;
   gap: 6px;
@@ -479,7 +479,7 @@
 }
 .swarm-overview-footer {
   margin-top: auto;
-  border-top: 1px solid var(--border, #2c2f34);
+  border-top: 1px solid var(--border, var(--border));
   padding-top: 12px;
   display: flex;
   flex-direction: column;
@@ -491,19 +491,19 @@
 }
 .swarm-feedback input {
   flex: 1;
-  background: var(--panel, #1e2126);
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 6px;
+  background: var(--panel, var(--surface));
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-md);
   padding: 6px 10px;
-  color: var(--text, #e6e6e6);
-  font-size: 12px;
+  color: var(--text, var(--text));
+  font-size: var(--fs-sm);
 }
 .swarm-footer-actions {
   display: flex;
   gap: 12px;
   align-items: center;
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
 }
 .swarm-ack {
   opacity: 0.8;
@@ -516,18 +516,18 @@
   gap: 6px;
 }
 .swarm-viewhtml-label {
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
 }
 .swarm-viewhtml-frame {
   width: 100%;
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 10px;
-  background: var(--panel, #1e2126);
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-lg);
+  background: var(--panel, var(--surface));
 }
 .swarm-viewhtml-error {
-  font-size: 12px;
-  color: var(--red, #e06c75);
+  font-size: var(--fs-sm);
+  color: var(--red, var(--red));
   display: flex;
   gap: 8px;
   align-items: center;
@@ -545,31 +545,31 @@
   gap: 8px;
   align-items: center;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--border, #2c2f34);
+  border-bottom: 1px solid var(--border, var(--border));
   flex-wrap: wrap;
 }
 .swarm-board-toolbar select,
 .swarm-graph-controls select {
-  background: var(--panel, #1e2126);
-  color: var(--text, #e6e6e6);
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 6px;
+  background: var(--panel, var(--surface));
+  color: var(--text, var(--text));
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-md);
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .swarm-search {
   flex: 1;
   min-width: 160px;
-  background: var(--panel, #1e2126);
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 6px;
+  background: var(--panel, var(--surface));
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-md);
   padding: 5px 10px;
-  color: var(--text, #e6e6e6);
-  font-size: 12px;
+  color: var(--text, var(--text));
+  font-size: var(--fs-sm);
 }
 .swarm-follow {
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
   display: inline-flex;
   gap: 4px;
   align-items: center;
@@ -584,33 +584,33 @@
 }
 .swarm-load-earlier {
   align-self: center;
-  background: var(--panel, #1e2126);
-  border: 1px solid var(--border, #2c2f34);
-  color: var(--dim, #9aa0a6);
-  border-radius: 999px;
+  background: var(--panel, var(--surface));
+  border: 1px solid var(--border, var(--border));
+  color: var(--dim, var(--dim));
+  border-radius: var(--r-full);
   padding: 4px 14px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   margin-bottom: 8px;
 }
 /* 留言卡片：与主对话一致的消息卡片 + Markdown 渲染 */
 .swarm-post-card {
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 10px;
-  background: var(--panel, #1e2126);
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-lg);
+  background: var(--panel, var(--surface));
   padding: 10px 14px;
   margin-bottom: 8px;
   animation: swarm-fade-in 0.22s ease-out;
   transition: background 0.6s ease, box-shadow 0.2s ease;
 }
 .swarm-post-card:hover {
-  box-shadow: 0 0 0 1px var(--border, #2c2f34);
+  box-shadow: 0 0 0 1px var(--border, var(--border));
 }
 .swarm-post-card.brief {
-  border-left: 3px solid var(--accent, #4c8bf5);
+  border-left: 3px solid var(--accent, var(--accent));
 }
 .swarm-post-card.done {
-  border-left: 3px solid var(--green, #4cc38a);
+  border-left: 3px solid var(--green, var(--green));
 }
 .swarm-post-card.system {
   background: transparent;
@@ -625,36 +625,36 @@
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
   flex-wrap: wrap;
 }
 .swarm-post-avatar {
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  border-radius: var(--r-md);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: #fff;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 700;
   flex-shrink: 0;
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
 }
 .swarm-post-card .swarm-post-agent {
-  color: var(--text, #e6e6e6);
+  color: var(--text, var(--text));
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: var(--fs-md);
 }
 .swarm-post-md {
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.65;
-  color: var(--text, #e6e6e6);
+  color: var(--text, var(--text));
   word-break: break-word;
 }
 .swarm-post-md .msg-markdown {
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.65;
 }
 .swarm-post-md .msg-markdown > :first-child {
@@ -672,7 +672,7 @@
   cursor: pointer;
 }
 .swarm-post-md .swarm-mention {
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
   font-weight: 500;
 }
 .swarm-post-md .md-code-block {
@@ -682,7 +682,7 @@
 
 .swarm-post {
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: var(--r-md);
   transition: background 0.6s;
 }
 .swarm-post.flash {
@@ -695,25 +695,25 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
-  font-size: 12px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-sm);
+  color: var(--dim, var(--dim));
 }
 .swarm-post-agent {
-  color: var(--text, #e6e6e6);
+  color: var(--text, var(--text));
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .swarm-post-recipients {
-  color: var(--dim, #9aa0a6);
-  font-size: 11px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
 }
 .swarm-post-time {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   opacity: 0.6;
 }
 .swarm-post-body {
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -722,20 +722,20 @@
   margin-left: 0;
 }
 .swarm-mention {
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
 }
 .swarm-seq-ref {
-  background: var(--panel, #1e2126);
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 4px;
-  color: var(--accent, #4c8bf5);
-  font-size: 11px;
+  background: var(--panel, var(--surface));
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-sm);
+  color: var(--accent, var(--accent));
+  font-size: var(--fs-xs);
   padding: 0 4px;
   cursor: pointer;
 }
 .swarm-unread-divider {
-  color: var(--accent, #4c8bf5);
-  font-size: 10px;
+  color: var(--accent, var(--accent));
+  font-size: var(--fs-xs);
   text-align: center;
   border-top: 1px solid rgba(76, 139, 245, 0.4);
   margin: 8px 0 4px;
@@ -765,15 +765,15 @@
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 8px 10px;
-  color: var(--text, #e6e6e6);
+  color: var(--text, var(--text));
   cursor: pointer;
 }
 .swarm-member-row:hover,
 .swarm-member-row.selected {
-  border-color: var(--border, #2c2f34);
-  background: var(--panel, #1e2126);
+  border-color: var(--border, var(--border));
+  background: var(--panel, var(--surface));
 }
 .swarm-member-row.killed {
   opacity: 0.5;
@@ -784,21 +784,21 @@
   height: 8px;
   border-radius: 50%;
   margin-top: 5px;
-  border: 1px solid var(--dim, #9aa0a6);
+  border: 1px solid var(--dim, var(--dim));
   flex-shrink: 0;
 }
 .swarm-dot.working {
-  background: var(--green, #4cc38a);
-  border-color: var(--green, #4cc38a);
+  background: var(--green, var(--green));
+  border-color: var(--green, var(--green));
 }
 .swarm-dot.waiting {
   background: transparent;
-  border-color: var(--green, #4cc38a);
+  border-color: var(--green, var(--green));
 }
 .swarm-dot.stopped,
 .swarm-dot.killed {
-  background: var(--dim, #6b7078);
-  border-color: var(--dim, #6b7078);
+  background: var(--dim, var(--faint));
+  border-color: var(--dim, var(--faint));
 }
 .swarm-member-main {
   flex: 1;
@@ -809,27 +809,27 @@
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .swarm-member-line.dim {
-  color: var(--dim, #9aa0a6);
-  font-size: 11px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
 }
 .swarm-member-name {
   font-weight: 600;
 }
 .swarm-member-model {
-  color: var(--dim, #9aa0a6);
-  font-size: 11px;
+  color: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
 }
 .swarm-member-reason {
-  font-size: 11px;
-  color: var(--red, #e06c75);
+  font-size: var(--fs-xs);
+  color: var(--red, var(--red));
   margin-top: 2px;
 }
 .swarm-show-killed {
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
   padding: 6px 10px;
 }
 .swarm-member-drawer {
@@ -859,12 +859,12 @@
   left: 50%;
   width: 1px;
   transform: translateX(-50%);
-  background: var(--border, #2c2f34);
-  transition: background 0.12s;
+  background: var(--border, var(--border));
+  transition: background var(--dur) var(--ease);
 }
 .swarm-drawer-resizer:hover::after {
   width: 2px;
-  background: var(--accent, #4c8bf5);
+  background: var(--accent, var(--accent));
 }
 body.col-resizing {
   cursor: col-resize;
@@ -874,15 +874,15 @@ body.col-resizing {
   display: flex;
   justify-content: space-between;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--border, #2c2f34);
-  font-size: 13px;
+  border-bottom: 1px solid var(--border, var(--border));
+  font-size: var(--fs-md);
   font-weight: 600;
 }
 .swarm-drawer-meta {
   padding: 8px 14px;
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
-  border-bottom: 1px solid var(--border, #2c2f34);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
+  border-bottom: 1px solid var(--border, var(--border));
 }
 .swarm-drawer-body {
   flex: 1;
@@ -893,23 +893,23 @@ body.col-resizing {
   gap: 8px;
 }
 .swarm-drawer-user {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: pre-wrap;
-  color: var(--dim, #9aa0a6);
-  border-left: 2px solid var(--border, #2c2f34);
+  color: var(--dim, var(--dim));
+  border-left: 2px solid var(--border, var(--border));
   padding-left: 8px;
 }
 .swarm-drawer-assistant {
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .swarm-drawer-tool {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   display: flex;
   gap: 6px;
-  color: var(--dim, #9aa0a6);
+  color: var(--dim, var(--dim));
 }
 .swarm-drawer-toolname {
-  color: var(--accent, #4c8bf5);
+  color: var(--accent, var(--accent));
 }
 .swarm-drawer-tool code {
   overflow: hidden;
@@ -918,17 +918,17 @@ body.col-resizing {
 }
 .swarm-drawer-result {
   margin: 0;
-  font-size: 11px;
-  color: var(--dim, #9aa0a6);
+  font-size: var(--fs-xs);
+  color: var(--dim, var(--dim));
   white-space: pre-wrap;
-  background: var(--panel, #1e2126);
-  border-radius: 6px;
+  background: var(--panel, var(--surface));
+  border-radius: var(--r-md);
   padding: 6px 8px;
   max-height: 160px;
   overflow: auto;
 }
 .swarm-drawer-result.err {
-  color: var(--red, #e06c75);
+  color: var(--red, var(--red));
 }
 
 /* Graph */
@@ -943,7 +943,7 @@ body.col-resizing {
   gap: 10px;
   align-items: center;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--border, #2c2f34);
+  border-bottom: 1px solid var(--border, var(--border));
   flex-wrap: wrap;
 }
 .swarm-graph-controls input[type='range'] {
@@ -956,36 +956,36 @@ body.col-resizing {
   min-height: 0;
 }
 .swarm-graph-node-bg {
-  fill: var(--panel, #1e2126);
-  stroke: var(--border, #2c2f34);
+  fill: var(--panel, var(--surface));
+  stroke: var(--border, var(--border));
 }
 .swarm-graph-node.working .swarm-graph-node-bg {
-  stroke: var(--green, #4cc38a);
+  stroke: var(--green, var(--green));
 }
 .swarm-graph-node-label {
-  fill: var(--text, #e6e6e6);
-  font-size: 12px;
+  fill: var(--text, var(--text));
+  font-size: var(--fs-sm);
   text-anchor: middle;
 }
 .swarm-graph-role {
-  fill: var(--dim, #9aa0a6);
-  font-size: 10px;
+  fill: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
   text-anchor: middle;
 }
 .swarm-graph-dot.working {
-  fill: var(--green, #4cc38a);
+  fill: var(--green, var(--green));
 }
 .swarm-graph-dot.waiting {
   fill: none;
-  stroke: var(--green, #4cc38a);
+  stroke: var(--green, var(--green));
 }
 .swarm-graph-dot.stopped,
 .swarm-graph-dot.killed {
-  fill: var(--dim, #6b7078);
+  fill: var(--dim, var(--faint));
 }
 .swarm-graph-edge-label {
-  fill: var(--dim, #9aa0a6);
-  font-size: 10px;
+  fill: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
   text-anchor: middle;
 }
 .swarm-graph-legend {
@@ -1045,25 +1045,25 @@ body.col-resizing {
   transform-origin: center;
 }
 .hive-name {
-  fill: var(--text, #e6e6e6);
-  font-size: 12px;
+  fill: var(--text, var(--text));
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 .hive-sub {
-  fill: var(--dim, #9aa0a6);
-  font-size: 10px;
+  fill: var(--dim, var(--dim));
+  font-size: var(--fs-xs);
 }
 .hive-status.working {
-  fill: var(--green, #4cc38a);
+  fill: var(--green, var(--green));
 }
 .hive-status.waiting {
-  fill: var(--bg, #17181b);
-  stroke: var(--green, #4cc38a);
+  fill: var(--bg, var(--panel));
+  stroke: var(--green, var(--green));
   stroke-width: 1.5;
 }
 .hive-status.stopped,
 .hive-status.killed {
-  fill: var(--dim, #6b7078);
+  fill: var(--dim, var(--faint));
 }
 /* 基础边保持静态虚线；只有新消息时才出现一次飞行/闪光 */
 .hive-edge {
@@ -1123,31 +1123,31 @@ body.col-resizing {
   display: flex;
   gap: 8px;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--border, #2c2f34);
+  border-bottom: 1px solid var(--border, var(--border));
   align-items: center;
 }
 .swarm-raw-tab {
   background: none;
-  border: 1px solid var(--border, #2c2f34);
-  border-radius: 6px;
-  color: var(--dim, #9aa0a6);
+  border: 1px solid var(--border, var(--border));
+  border-radius: var(--r-md);
+  color: var(--dim, var(--dim));
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 .swarm-raw-tab.active {
-  color: var(--text, #e6e6e6);
-  border-color: var(--accent, #4c8bf5);
+  color: var(--text, var(--text));
+  border-color: var(--accent, var(--accent));
 }
 .swarm-raw-pre {
   flex: 1;
   overflow: auto;
   margin: 0;
   padding: 12px 16px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
-  color: var(--dim, #9aa0a6);
-  background: var(--bg, #17181b);
+  color: var(--dim, var(--dim));
+  background: var(--bg, var(--panel));
 }
 
 /* ── Antigravity 风格动画 ───────────────────────────────────────── */
@@ -1164,7 +1164,7 @@ body.col-resizing {
   }
 }
 .swarm-tab {
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  transition: color var(--dur) var(--ease), border-color 0.15s ease, background 0.15s ease;
 }
 .swarm-att-card,
 .swarm-thread,
@@ -1241,7 +1241,40 @@ body.col-resizing {
     width: 100%;
     position: absolute;
     inset: 0;
-    background: var(--bg, #17181b);
+    background: var(--bg, var(--panel));
     border-left: none;
   }
 }
+
+/* ── 视觉打磨：集群页 ── */
+.sw-card, .swarm-card, .swarm-panel { border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); }
+.sw-btn, .swarm-btn { border-radius: var(--r-md); transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease); }
+.sw-btn:hover, .swarm-btn:hover { background: var(--hover); }
+.sw-btn.primary, .swarm-btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.sw-btn.primary:hover, .swarm-btn.primary:hover { background: var(--accent-hover); }
+.sw-input, .swarm-input { border-radius: var(--r-md); border: 1px solid var(--border); }
+.sw-input:focus, .swarm-input:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--ring); }
+.sw-chip, .swarm-chip { border-radius: var(--r-full); }
+
+/* ── 视觉打磨：集群页 ── */
+.swarm-page { background: var(--bg); }
+.swarm-header { border-bottom: 1px solid var(--border); }
+.swarm-title { letter-spacing: -0.015em; }
+.swarm-tab { border-radius: var(--r-md); transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+.swarm-tab:hover { background: var(--hover); color: var(--text); }
+.swarm-tab.active { background: var(--surface); color: var(--text); }
+.swarm-btn { border-radius: var(--r-md); transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease); }
+.swarm-btn:hover { background: var(--hover); }
+.swarm-btn.primary { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.swarm-btn.primary:hover { background: var(--accent-hover); }
+.swarm-chip, .swarm-badge { border-radius: var(--r-full); }
+.swarm-post-card, .swarm-empty-card, .swarm-att-card, .swarm-member-drawer {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+.swarm-post-card:hover, .swarm-att-card:hover { border-color: var(--border-strong); }
+.swarm-search { border-radius: var(--r-md); border: 1px solid var(--border); }
+.swarm-search:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--ring); }
+.swarm-dot { box-shadow: 0 0 0 2px var(--panel); }
+.swarm-board-feed { border-radius: var(--r-lg); }

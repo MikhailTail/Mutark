@@ -37,12 +37,16 @@ export class SessionSocket {
     private baseUrl: string,
     private sessionId: string,
     private onMessage: EventHandler,
+    /** runtime 鉴权 token（Electron 启动时生成）；空字符串表示未鉴权的开发模式 */
+    private token = '',
   ) {}
 
   connect(): void {
     this.closedByUser = false
     const wsUrl =
-      this.baseUrl.replace(/^http/, 'ws') + `/ws/${this.sessionId}?lastSeq=${this.lastSeq}`
+      this.baseUrl.replace(/^http/, 'ws') +
+      `/ws/${this.sessionId}?lastSeq=${this.lastSeq}` +
+      (this.token ? `&token=${encodeURIComponent(this.token)}` : '')
     this.ws = new WebSocket(wsUrl)
 
     this.ws.onopen = () => {
@@ -63,8 +67,10 @@ export class SessionSocket {
       } catch {
         return
       }
-      if (msg.kind === 'event' && msg.event) {
-        this.lastSeq = Math.max(this.lastSeq, msg.event.seq)
+      if (this.closedByUser || ev.target !== this.ws) return
+      if (msg.kind === 'event' && msg.event && msg.event.seq > 0) {
+        if (msg.event.seq <= this.lastSeq) return
+        this.lastSeq = msg.event.seq
       }
       if (msg.kind === 'control' && msg.type === 'pong') {
         this.clearPongTimer()

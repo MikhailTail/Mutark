@@ -1,8 +1,9 @@
 /** 文件内容预览 —— 图片/PDF 用 dataUrl 直接展示，Markdown 渲染，其余代码/文本带行号 */
 import { useEffect, useState } from 'react'
-import { fetchFile, type FileContent } from '../../api/client'
+import { fetchFile, type FileContent, withToken } from '../../api/client'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { IconFolderOpen } from '../../components/icons'
+import { copyText } from '../../utils/clipboard'
 import hljs from 'highlight.js/lib/common'
 
 /** HTML 转义（纯文本行渲染用） */
@@ -55,8 +56,20 @@ function fullPathSegments(rootDir: string, relPath: string): string[] {
   return joined.split('/').filter(Boolean)
 }
 
-/** 预览头：完整路径面包屑 + 大小 + 打开所在文件夹 */
-function PreviewHead({ rootDir, path, size }: { rootDir?: string; path: string; size: number }) {
+/** 预览头：完整路径面包屑 + 可选预览/源码切换 + 大小 + 打开所在文件夹 */
+function PreviewHead({
+  rootDir,
+  path,
+  size,
+  viewMode,
+  onChangeViewMode,
+}: {
+  rootDir?: string
+  path: string
+  size: number
+  viewMode?: 'preview' | 'source'
+  onChangeViewMode?: (m: 'preview' | 'source') => void
+}) {
   const segs = fullPathSegments(rootDir ?? '', path)
   const dirPath = (() => {
     const norm = (rootDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
@@ -67,7 +80,7 @@ function PreviewHead({ rootDir, path, size }: { rootDir?: string; path: string; 
   const openFolder = () => {
     const host = (window as any).mutarkHost
     if (host?.openDir) void host.openDir(dirPath)
-    else void navigator.clipboard?.writeText(dirPath)
+    else void copyText(dirPath)
   }
   return (
     <div className="preview-code-head">
@@ -80,6 +93,28 @@ function PreviewHead({ rootDir, path, size }: { rootDir?: string; path: string; 
         ))}
       </div>
       <div className="preview-head-right">
+        {viewMode && onChangeViewMode && (
+          <div className="preview-mode-toggle" role="tablist" aria-label="视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'preview'}
+              className={`pmt-btn ${viewMode === 'preview' ? 'active' : ''}`}
+              onClick={() => onChangeViewMode('preview')}
+            >
+              预览
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'source'}
+              className={`pmt-btn ${viewMode === 'source' ? 'active' : ''}`}
+              onClick={() => onChangeViewMode('source')}
+            >
+              源码
+            </button>
+          </div>
+        )}
         <span className="preview-size">{formatBytes(size)}</span>
         <button className="preview-open-folder" onClick={openFolder} title="打开所在文件夹">
           <IconFolderOpen size={15} />
@@ -101,7 +136,7 @@ function rewriteHtmlSrcs(html: string, baseUrl: string, sessionId: string, htmlP
   const fileUrl = (rel: string) => {
     const joined = dir ? `${dir}/${rel}` : rel
     // 用 raw 端点返回真实字节（css/js/图片），而非 JSON 包装
-    return `${baseUrl}/api/fs/raw?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(joined)}`
+    return withToken(`${baseUrl}/api/fs/raw?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(joined)}`)
   }
   const rewriteAttr = (attr: string) => (m: string, q: string, val: string) => {
     const v = val.trim()
@@ -148,10 +183,12 @@ export function FilePreview({
 }) {
   const [file, setFile] = useState<FileContent | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview')
 
   useEffect(() => {
     setFile(null)
     setError(null)
+    setViewMode('preview')
     fetchFile(baseUrl, sessionId, path)
       .then(setFile)
       .catch(e => setError(e.message))
@@ -172,11 +209,16 @@ export function FilePreview({
   }
 
   if (file.text != null) {
-    // HTML 直接在沙箱 iframe 里渲染成网页（同目录相对资源走会话文件接口）
-    if (HTML_EXTS.has(file.ext.toLowerCase())) {
+    const extLower = file.ext.toLowerCase()
+    const isHtml = HTML_EXTS.has(extLower)
+    const isMd = MARKDOWN_EXTS.has(extLower)
+    const canToggle = isHtml || isMd
+
+    // HTML 预览模式：沙箱 iframe 渲染成网页
+    if (isHtml && viewMode === 'preview') {
       return (
         <div className="preview-html-wrap">
-          <PreviewHead rootDir={rootDir} path={path} size={file.size} />
+          <PreviewHead rootDir={rootDir} path={path} size={file.size} viewMode={viewMode} onChangeViewMode={setViewMode} />
           <iframe
             className="preview-html-frame"
             title={file.name}
@@ -186,11 +228,11 @@ export function FilePreview({
         </div>
       )
     }
-    // Markdown 直接渲染
-    if (MARKDOWN_EXTS.has(file.ext.toLowerCase())) {
+    // Markdown 预览模式：直接渲染
+    if (isMd && viewMode === 'preview') {
       return (
         <div className="preview-markdown-wrap">
-          <PreviewHead rootDir={rootDir} path={path} size={file.size} />
+          <PreviewHead rootDir={rootDir} path={path} size={file.size} viewMode={viewMode} onChangeViewMode={setViewMode} />
           <div className="preview-markdown">
             <MarkdownContent
               content={file.text}
@@ -221,7 +263,13 @@ export function FilePreview({
     const highlighted = Boolean(lang && hljs.getLanguage(lang))
     return (
       <div className="preview-code-wrap">
-        <PreviewHead rootDir={rootDir} path={path} size={file.size} />
+        <PreviewHead
+          rootDir={rootDir}
+          path={path}
+          size={file.size}
+          viewMode={canToggle ? viewMode : undefined}
+          onChangeViewMode={canToggle ? setViewMode : undefined}
+        />
         <div className="preview-code">
           {lines.map((line, i) => (
             <div key={i} className="preview-code-line">

@@ -17,19 +17,43 @@ const TOOL_VERB: Record<string, string> = {
   Write: '创建',
   Bash: '运行',
   PowerShell: '运行',
+  WebSearch: '搜索网页',
+  WebFetch: '读取网页',
+  TodoWrite: '管理任务',
   TaskCreate: '创建任务',
   TaskUpdate: '更新任务',
   TaskList: '查看任务',
   Agent: '派发代理',
   SendMessage: '发送消息',
+  ComputerUse: '操作电脑',
+  BrowserUse: '操控浏览器',
+  Memory: '记忆',
+  SessionReference: '会话引用',
 }
 
 export function toolVerb(toolName: string): string {
-  return TOOL_VERB[toolName] ?? toolName
+  return hasToolVerb(toolName) ? TOOL_VERB[toolName]! : toolName
 }
 
 export function hasToolVerb(toolName: string): boolean {
-  return toolName in TOOL_VERB
+  return Object.hasOwn(TOOL_VERB, toolName)
+}
+
+export function isCommand(name: string): boolean {
+  return name === 'Bash' || name === 'PowerShell'
+}
+
+export function commandDescription(input: Record<string, unknown>): string {
+  return typeof input.description === 'string' ? input.description.trim() : ''
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0ms'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes}m${String(seconds % 60).padStart(2, '0')}s`
 }
 
 /** 工具行的目标描述（文件路径 / 命令 / 参数摘要） */
@@ -44,14 +68,25 @@ export function toolTarget(toolName: string, input: Record<string, unknown>): st
     case 'Bash':
     case 'PowerShell':
       return str('command')
+    case 'WebFetch':
+      return str('url')
+    case 'WebSearch':
+      return str('query')
     case 'Grep':
-      return str('pattern')
     case 'Glob':
       return str('pattern')
     case 'Agent':
       return str('name') || str('description')
     case 'SendMessage':
       return str('to')
+    case 'ComputerUse':
+      return str('action')
+    case 'BrowserUse':
+      return str('url') || str('action')
+    case 'Memory':
+      return str('query') || str('content').slice(0, 40) || str('action')
+    case 'SessionReference':
+      return str('query') || str('sessionId') || str('action')
     default:
       // 回退：取第一个字符串字段
       for (const v of Object.values(input)) if (typeof v === 'string' && v) return v

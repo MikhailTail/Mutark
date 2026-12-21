@@ -116,18 +116,37 @@ export class OpenAiCompatModelClient implements ModelClient {
         : {}),
     }
 
-    const res = await fetch(resolveChatEndpoint(this.opts.baseURL, 'openai-compat'), {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${this.opts.apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: req.signal,
-    })
-    if (!res.ok || !res.body) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`OpenAI 兼容端点返回 HTTP ${res.status}: ${text.slice(0, 300)}`)
+    const endpoint = resolveChatEndpoint(this.opts.baseURL, 'openai-compat')
+    const headers = {
+      authorization: `Bearer ${this.opts.apiKey}`,
+      'content-type': 'application/json',
+    }
+    const payload = JSON.stringify(body)
+
+    const RETRY_STATUS = new Set([429, 502, 503, 504])
+    const MAX_RETRIES = 3
+
+    let res: Response | null = null
+    let lastStatus = 0
+    let lastText = ''
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: payload,
+        signal: req.signal,
+      })
+      if (res.ok && res.body) break
+      lastStatus = res.status
+      lastText = await res.text().catch(() => '')
+      if (!RETRY_STATUS.has(res.status) || attempt === MAX_RETRIES) {
+        throw new Error(formatHttpError(res.status, lastText))
+      }
+      const delayMs = parseRetryDelayMs(res.headers.get('retry-after'), lastText, attempt)
+      await sleepWithSignal(delayMs, req.signal)
+    }
+    if (!res || !res.ok || !res.body) {
+      throw new Error(formatHttpError(lastStatus, lastText))
     }
 
     // 逐块解析 SSE（按出现顺序动态分配 blockIndex，兼容 thinking / text / tool_calls）
@@ -181,9 +200,11 @@ export class OpenAiCompatModelClient implements ModelClient {
             const key = tc.index
             let acc = toolAcc.get(key)
             if (!acc) {
+              // 首个分片可能同时带 name 和已拼接的前缀，这里只初始化空名，
+              // 统一在下面按「重复只取一次」的规则累积，避免首个分片被加两遍。
               acc = {
                 id: tc.id ?? `call_${key}`,
-                name: tc.function?.name ?? '',
+                name: '',
                 args: '',
                 blockIndex: nextBlockIndex++,
                 started: false,
@@ -191,7 +212,12 @@ export class OpenAiCompatModelClient implements ModelClient {
               toolAcc.set(key, acc)
             }
             if (tc.id) acc.id = tc.id
-            if (tc.function?.name) acc.name += tc.function.name
+            // 工具名兼容两种流式发送方式：
+            //   1. 多个 chunk 把名字切成碎片依次下发（累加拼接）；
+            //   2. 部分端点/代理在同一个 index 的多个 chunk 里重复下发完整名字（如 "Read" → "Read"）。
+            // 仅当新分片不是已有名字的前缀时才拼接，否则说明是重复发送。
+            const nameDelta = tc.function?.name
+            if (nameDelta && !acc.name.startsWith(nameDelta)) acc.name += nameDelta
             if (!acc.started && acc.name) {
               acc.started = true
               events.push({ type: 'tool_use_start', blockIndex: acc.blockIndex, id: acc.id, name: acc.name })
@@ -262,4 +288,61 @@ function effortOf(model: string, reasoning: number | undefined): 'minimal' | 'lo
   if (!/^(o1|o3|o4)|gpt-5|gpt-6|reasoner|thinking/.test(m)) return undefined
   const lvl = Math.min(4, Math.max(0, Math.round(reasoning)))
   return (['minimal', 'low', 'medium', 'high', 'high'] as const)[lvl]
+}
+
+function parseRetryDelayMs(retryAfterHeader: string | null, bodyText: string, attempt: number): number {
+  const headerSec = retryAfterHeader ? Number(retryAfterHeader) : NaN
+  if (Number.isFinite(headerSec) && headerSec > 0) {
+    return Math.min(35_000, Math.max(1_000, Math.round(headerSec * 1000)))
+  }
+  try {
+    const parsed = JSON.parse(bodyText) as { retry_policy?: { retry_after?: number } }
+    const policySec = Number(parsed?.retry_policy?.retry_after)
+    if (Number.isFinite(policySec) && policySec > 0) {
+      return Math.min(35_000, Math.max(1_000, Math.round(policySec * 1000)))
+    }
+  } catch {
+    /* ignore */
+  }
+  return Math.min(15_000, 2_000 * Math.pow(2, attempt))
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('请求已取消'))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      cleanup()
+      reject(signal?.reason ?? new Error('请求已取消'))
+    }
+    const cleanup = () => signal?.removeEventListener('abort', onAbort)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function formatHttpError(status: number, bodyText: string): string {
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      displayMsg?: { zh?: string; en?: string }
+      error?: { message?: string }
+      msg?: string
+      message?: string
+    }
+    const friendly =
+      parsed?.displayMsg?.zh ||
+      parsed?.displayMsg?.en ||
+      parsed?.error?.message ||
+      parsed?.msg ||
+      parsed?.message
+    if (friendly) {
+      return `OpenAI 兼容端点返回 HTTP ${status}：${friendly}`
+    }
+  } catch {
+    /* 非 JSON 错误体，回退原文 */
+  }
+  return `OpenAI 兼容端点返回 HTTP ${status}: ${bodyText.slice(0, 300)}`
 }

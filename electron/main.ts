@@ -10,21 +10,27 @@
  * Electron host 只负责窗口与生命周期。
  */
 
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, clipboard } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { randomBytes } from 'node:crypto'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
 let runtimeProc: ChildProcess | null = null
 let runtimeBaseUrl = ''
+/** 本进程启动时生成的 runtime 鉴权 token，经 preload 暴露给 renderer */
+let runtimeToken = ''
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 /** 真正退出时置位，让窗口 close 放行 */
 let isQuitting = false
+/** runtime 异常退出后的自动重启次数（正常退出/主动杀死不计入） */
+let runtimeRestarts = 0
+const MAX_RUNTIME_RESTARTS = 3
 
 /** 显示并聚焦主窗口（若无窗口则新建）；托盘点击与二次启动共用 */
 function showMainWindow(): void {
@@ -69,6 +75,11 @@ function startRuntime(): Promise<string> {
       ...process.env,
       MUTARK_PORT: String(port),
       MUTARK_HOST: '127.0.0.1',
+      MUTARK_TOKEN: runtimeToken,
+      // dev 时渲染进程来自 Vite dev server；打包态是 file://（origin "null"）
+      MUTARK_ALLOWED_ORIGINS: process.env.MUTARK_DEV_URL
+        ? new URL(process.env.MUTARK_DEV_URL).origin
+        : 'null',
     }
 
     // 打包态：运行随包附带的独立 runtime exe（无需系统 bun、不含源码）
@@ -93,7 +104,8 @@ function startRuntime(): Promise<string> {
     runtimeProc.stdout?.on('data', (chunk: Buffer) => {
       const text = chunk.toString()
       console.log('[runtime]', text.trim())
-      const m = text.match(/listening on (http:\/\/[^\s]+)/)
+      // 只接受本机回环地址，避免被篡改的子进程输出把 UI 指向任意服务
+      const m = text.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)
       if (m && !resolved) {
         resolved = true
         resolve(m[1]!)
@@ -105,12 +117,52 @@ function startRuntime(): Promise<string> {
     runtimeProc.on('exit', code => {
       console.log('[runtime] exited', code)
       if (!resolved) reject(new Error(`runtime exited with ${code}`))
+      else if (!isQuitting) void restartRuntime()
     })
 
     setTimeout(() => {
       if (!resolved) reject(new Error('runtime 启动超时'))
     }, 15000)
   })
+}
+
+/**
+ * runtime 异常退出后自动重启（退避），并通知渲染进程重连。
+ * 主动退出（isQuitting）或超过重试上限时不再重启。
+ */
+async function restartRuntime(): Promise<void> {
+  runtimeRestarts++
+  if (runtimeRestarts > MAX_RUNTIME_RESTARTS) {
+    console.error(`[mutark] runtime 连续退出 ${runtimeRestarts} 次，停止重启`)
+    mainWindow?.webContents.send('mutark:runtime-down')
+    return
+  }
+  const delay = runtimeRestarts * 1000
+  console.log(`[mutark] runtime 异常退出，${delay}ms 后重启（第 ${runtimeRestarts} 次）`)
+  await new Promise(r => setTimeout(r, delay))
+  if (isQuitting) return
+  try {
+    runtimeBaseUrl = await startRuntime()
+    console.log('[mutark] runtime restarted at', runtimeBaseUrl)
+    mainWindow?.webContents.send('mutark:runtime-restarted', runtimeBaseUrl)
+  } catch (err) {
+    console.error('[mutark] runtime 重启失败:', err)
+  }
+}
+
+/** 连同子进程树一起结束 runtime（Windows 上 proc.kill() 留不住 powershell 子进程） */
+function killRuntimeTree(): void {
+  const pid = runtimeProc?.pid
+  if (!pid) return
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    } catch {
+      runtimeProc?.kill()
+    }
+  } else {
+    runtimeProc?.kill()
+  }
 }
 
 /** 窗口状态文件（记住上次退出时的位置/大小/最大化） */
@@ -253,8 +305,9 @@ app.whenReady().then(async () => {
   }
   // 移除顶部默认菜单栏（File/Edit/View/Window）
   Menu.setApplicationMenu(null)
-  // 暴露 runtime 基址给 renderer
+  // 暴露 runtime 基址与鉴权 token 给 renderer
   ipcMain.handle('mutark:runtime-url', () => runtimeBaseUrl)
+  ipcMain.handle('mutark:runtime-token', () => runtimeToken)
   // 主目录（默认工作目录）
   ipcMain.handle('mutark:home', () => homedir())
   // 弹出目录选择对话框，返回选中的绝对路径
@@ -272,6 +325,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('mutark:open-external', async (_e, url: string) => {
     if (!/^https?:\/\//i.test(url)) return false
     await shell.openExternal(url)
+    return true
+  })
+  // 写系统剪贴板。打包态 renderer 是 file://(origin "null")，navigator.clipboard
+  // 会被 Permissions API 拒绝，所以复制统一走主进程 Electron clipboard。
+  ipcMain.handle('mutark:copy-text', (_e, text: unknown) => {
+    if (typeof text !== 'string' || text.length === 0) return false
+    clipboard.writeText(text)
     return true
   })
   // 应用版本号（侧栏底部展示）
@@ -297,6 +357,7 @@ app.whenReady().then(async () => {
   })
 
   try {
+    runtimeToken = randomBytes(32).toString('hex')
     runtimeBaseUrl = await startRuntime()
     console.log('[mutark] runtime ready at', runtimeBaseUrl)
   } catch (err) {
@@ -339,12 +400,12 @@ app.on('window-all-closed', () => {
   // 有托盘常驻时不退出；仅当关闭行为=直接退出（无托盘需求）且非 macOS 时退出
   if (process.platform === 'darwin') return
   if (isQuitting || loadCloseAction() === 'quit') {
-    runtimeProc?.kill()
+    killRuntimeTree()
     app.quit()
   }
 })
 
 app.on('before-quit', () => {
   isQuitting = true
-  runtimeProc?.kill()
+  killRuntimeTree()
 })

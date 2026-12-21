@@ -96,7 +96,10 @@ describe('SessionManager E2E（mock 模型）', () => {
 
     // 流式增量（content_start/content_delta）只瞬态广播、不落盘；
     // 回放应与"已落盘的持久事件"数量一致。
-    const persistent = events.filter(e => e.type !== 'content_start' && e.type !== 'content_delta')
+    const persistent = events.filter(e => e.seq > 0)
+    expect(events.find(e => e.type === 'tool_started')?.payload.toolUseId).toBe('t1')
+    expect(toolResult?.payload.outcome).toBe('success')
+    expect(toolResult?.payload.durationMs).toBeGreaterThanOrEqual(0)
     const replayed = await manager.replaySince(sessionId, 0)
     expect(replayed.length).toBe(persistent.length)
     expect(replayed[0]!.seq).toBe(1)

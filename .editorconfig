@@ -1,0 +1,20 @@
+# 统一文本编码与换行，避免编辑器 / git / 工具按系统 ANSI(GBK) 误判或改写
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{ts,tsx,js,jsx,cjs,mjs,json,css,html}]
+indent_style = space
+indent_size = 2
+
+[*.{bat,cmd,ps1}]
+end_of_line = crlf

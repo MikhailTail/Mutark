@@ -6,55 +6,44 @@
  */
 
 import { useMemo, useState } from 'react'
-import { useTeamAgent, useTeamAgentMessages, type AgentChatItem } from '../../stores/teamStore'
-import type { ChatItem } from '../../stores/sessionStore'
+import { agentChatItems, useTeamAgent, useTeamAgentMessages, type AgentRun } from '../../stores/teamStore'
 import { ToolCallRow } from '../chat/ToolCallRow'
 import { MarkdownContent } from '../chat/MarkdownContent'
-import { IconSend } from '../../components/icons'
-
-let seq = 0
-const nextId = () => `agent-item-${++seq}`
-
-/** 把扁平的 agent 消息折叠成 ChatItem（tool_result 合并进对应 tool_call） */
-function toChatItems(items: AgentChatItem[]): ChatItem[] {
-  const out: ChatItem[] = []
-  for (const m of items) {
-    if (m.kind === 'tool_result') {
-      const call = out.find(it => it.kind === 'tool_call' && it.toolUseId === m.toolUseId)
-      if (call) call.result = { content: m.text ?? '', isError: !!m.isError }
-      // 没有对应 tool_call 的结果，作为独立 system 行展示
-      else out.push({ id: nextId(), kind: 'system', text: m.text })
-      continue
-    }
-    out.push({
-      id: nextId(),
-      kind: m.kind,
-      text: m.text,
-      toolName: m.toolName,
-      toolUseId: m.toolUseId,
-      input: m.input,
-    })
-  }
-  // 展开 input 供 diff 用：tool_call 的 input 已带完整字段
-  return out
-}
+import { IconArrowUp, IconFork } from '../../components/icons'
+import { useSessionStore } from '../../stores/sessionStore'
 
 export function AgentChatPanel({
   agentId,
+  run,
   onSend,
   onClose,
   onStop,
 }: {
   agentId: string
+  /** 从聊天卡片打开时，仅展示本次派发的消息，不提供成员控制。 */
+  run?: AgentRun
   onSend?: (text: string) => void
   onClose?: () => void
   onStop?: (agentId: string) => void
 }) {
-  const items = useTeamAgentMessages(agentId)
-  const agent = useTeamAgent(agentId)
-  const chatItems = useMemo(() => toChatItems(items), [items])
+  const history = useTeamAgentMessages(agentId)
+  const current = useTeamAgent(agentId)
+  const items = run?.messages ?? history
+  const agent = run?.agent ?? current
+  const chatItems = useMemo(() => agentChatItems(items), [items])
   const [draft, setDraft] = useState('')
   const running = agent?.status === 'running'
+  const activeSessionId = useSessionStore(s => s.activeId)
+
+  const handleForkAgent = () => {
+    if (!activeSessionId) return
+    window.dispatchEvent(
+      new CustomEvent('mutark:fork-session', {
+        detail: { sessionId: activeSessionId, agentId },
+      }),
+    )
+    onClose?.()
+  }
 
   const submit = () => {
     const t = draft.trim()
@@ -70,7 +59,7 @@ export function AgentChatPanel({
         <span className="agent-chat-name">{agent?.name ?? agentId}</span>
         <span className="agent-chat-status">{agent?.status ?? 'unknown'}</span>
         {agent?.worktree && <span className="agent-chat-wt" title={agent.worktree}>worktree</span>}
-        {onStop && agent?.status === 'running' && (
+        {!run && onStop && agent?.status === 'running' && (
           <button
             className="agent-chat-stop"
             title="停止此成员（标记完成，释放下游任务）"
@@ -79,8 +68,32 @@ export function AgentChatPanel({
             ■ 停止
           </button>
         )}
+        {activeSessionId && (
+          <button
+            type="button"
+            className="agent-chat-fork"
+            onClick={handleForkAgent}
+            title="从此子 Agent 对话派生独立新会话（Fork）"
+            aria-label="Fork 子 Agent 对话"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '2px 8px',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--r-sm)',
+              background: 'transparent',
+              color: 'var(--dim)',
+              fontSize: 'var(--fs-xs)',
+              cursor: 'pointer',
+            }}
+          >
+            <IconFork size={12} />
+            <span>Fork</span>
+          </button>
+        )}
         {onClose && (
-          <button className="agent-chat-close" onClick={onClose} title="关闭">
+          <button type="button" className="agent-chat-close" onClick={onClose} aria-label="关闭" title="关闭">
             ✕
           </button>
         )}
@@ -89,7 +102,7 @@ export function AgentChatPanel({
         {chatItems.length === 0 && <div className="empty">该 agent 尚无对话</div>}
         {chatItems.map(it =>
           it.kind === 'tool_call' ? (
-            <ToolCallRow key={it.id} item={it} />
+            <ToolCallRow key={it.id} item={it} live={running} />
           ) : it.kind === 'assistant_text' ? (
             <div key={it.id} className="msg msg-assistant_text">
               <MarkdownContent content={it.text ?? ''} />
@@ -101,29 +114,32 @@ export function AgentChatPanel({
           ),
         )}
       </div>
-      {onSend && (
+      {!run && onSend && (
         <div className="agent-chat-composer">
-          <textarea
-            value={draft}
-            onChange={e => setDraft(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                submit()
-              }
-            }}
-            placeholder={running ? '该 agent 运行中…' : `给 ${agent?.name ?? agentId} 发消息…（Enter 发送，Shift+Enter 换行）`}
-            disabled={running}
-            rows={2}
-          />
-          <button
-            className="composer-send send"
-            onClick={submit}
-            disabled={running || !draft.trim()}
-            title="发送"
-          >
-            <IconSend size={18} />
-          </button>
+          <div className="agent-chat-composer-box">
+            <textarea
+              value={draft}
+              onChange={e => setDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  submit()
+                }
+              }}
+              placeholder={running ? '该 agent 运行中…' : `给 ${agent?.name ?? agentId} 发消息…（Enter 发送，Shift+Enter 换行）`}
+              disabled={running}
+              rows={2}
+            />
+            <button
+              className="composer-send send"
+              onClick={submit}
+              disabled={running || !draft.trim()}
+              title="发送"
+              aria-label="发送"
+            >
+              <IconArrowUp size={16} />
+            </button>
+          </div>
         </div>
       )}
     </div>

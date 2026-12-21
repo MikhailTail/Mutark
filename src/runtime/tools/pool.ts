@@ -27,6 +27,8 @@ export const ALL_AGENT_DISALLOWED_TOOLS = new Set<string>([
   'ExitPlanMode',
   'EnterPlanMode',
   'TaskOutput',
+  'ComputerUse',
+  'BrowserUse',
 ])
 
 /** 异步（后台）agent 额外禁用：不能在后台直接问用户或管理任务 */

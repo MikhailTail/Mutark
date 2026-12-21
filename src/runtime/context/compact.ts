@@ -70,8 +70,8 @@ export function estimateTokens(messages: ChatMessage[]): number {
       else if (block.type === 'thinking') chars += block.thinking.length
       else if (block.type === 'tool_use') chars += JSON.stringify(block.input).length + block.name.length
       else if (block.type === 'tool_result') chars += block.content.length
-      // 图片按 base64 长度粗估（约 1 token / 3 字符）
-      else if (block.type === 'image') chars += block.source.data.length
+      // 视觉模型通常将单张图片计为约 1K tokens，而非按 base64 字符串长度计算
+      else if (block.type === 'image') chars += 3072
     }
   }
   return Math.ceil(chars / 3)

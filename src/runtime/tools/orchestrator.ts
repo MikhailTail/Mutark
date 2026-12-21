@@ -32,6 +32,9 @@ export interface OrchestrateOptions {
   maxConcurrency?: number
   /** 是否把 write 视为栅栏（串行）。默认 true */
   writeSerial?: boolean
+  onStart?: (call: ToolCall, startedAt: number) => void
+  onPreview?: (toolUseId: string, snapshot: string) => void
+  onFinish?: (outcome: ToolCallOutcome, timing?: { startedAt: number; finishedAt: number; durationMs: number }) => void
 }
 
 /** 把一批调用切成执行阶段：只读组 / 单个写 / 单个 shell */
@@ -122,42 +125,33 @@ export async function orchestrateTools(
   const outcomes = new Map<string, ToolCallOutcome>()
 
   const execOne = async (call: ToolCall): Promise<void> => {
-    const tool = toolMap.get(call.name)
-    if (!tool) {
-      outcomes.set(call.toolUseId, {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        result: { content: `未知工具: ${call.name}`, isError: true },
-      })
+    const { toolUseId, name } = call
+    const tool = toolMap.get(name)
+    const parsed = tool?.inputSchema.safeParse(call.input)
+    if (!tool || !parsed?.success || ctx.signal.aborted) {
+      const content = ctx.signal.aborted ? '已中止' : !parsed ? `未知工具: ${name}` : `工具输入校验失败: ${parsed.error?.message}`
+      const outcome = { toolUseId, name, result: { content, isError: true } }
+      outcomes.set(toolUseId, outcome)
+      opts.onFinish?.(outcome)
       return
     }
 
-    // schema 校验
-    const parsed = tool.inputSchema.safeParse(call.input)
-    if (!parsed.success) {
-      outcomes.set(call.toolUseId, {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        result: { content: `工具输入校验失败: ${parsed.error.message}`, isError: true },
-      })
-      return
-    }
-
+    const startedAt = Date.now()
+    opts.onStart?.(call, startedAt)
+    const start = performance.now()
+    let result: ToolResult
     try {
-      const raw = await tool.execute(parsed.data, ctx)
-      outcomes.set(call.toolUseId, {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        result: normalizeToolResult(raw),
-      })
+      result = normalizeToolResult(await tool.execute(parsed.data, {
+        ...ctx, toolUseId,
+        previewOutput: opts.onPreview ? snapshot => opts.onPreview!(toolUseId, snapshot) : ctx.previewOutput,
+      }))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      outcomes.set(call.toolUseId, {
-        toolUseId: call.toolUseId,
-        name: call.name,
-        result: { content: `工具执行异常: ${msg}`, isError: true },
-      })
+      result = { content: `工具执行异常: ${msg}`, isError: true }
     }
+    const outcome = { toolUseId, name, result }
+    outcomes.set(toolUseId, outcome)
+    opts.onFinish?.(outcome, { startedAt, finishedAt: Date.now(), durationMs: Math.round(performance.now() - start) })
   }
 
   const stages = planStages(calls, toolMap, writeSerial)

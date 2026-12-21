@@ -37,6 +37,8 @@ export function RichSelect({
   disabled,
   /** 触发按钮占满父容器宽度（设置页用） */
   fullWidth,
+  /** 触发按钮视觉样式：pill（带边框胶囊，默认）或 ghost（无边框，仅悬停底色） */
+  variant = 'pill',
   /** 菜单展开方向：up（默认，输入框工具栏）或 down（设置页） */
   direction = 'up',
   placeholder,
@@ -49,6 +51,7 @@ export function RichSelect({
   title?: string
   disabled?: boolean
   fullWidth?: boolean
+  variant?: 'pill' | 'ghost'
   direction?: 'up' | 'down'
   placeholder?: string
 }) {
@@ -100,14 +103,16 @@ export function RichSelect({
     <div className={`rich-select ${fullWidth ? 'full' : ''}`} ref={rootRef}>
       <button
         type="button"
-        className={`composer-pill rich-trigger ${open ? 'active' : ''} ${fullWidth ? 'full' : ''}`}
+        className={`composer-pill rich-trigger ${variant === 'ghost' ? 'ghost' : ''} ${open ? 'active' : ''} ${fullWidth ? 'full' : ''}`}
         title={title}
         disabled={disabled}
         onClick={() => setOpen(v => !v)}
       >
         {triggerIcon && <span className="rich-trigger-icon">{triggerIcon}</span>}
         <span className="rich-trigger-label">{triggerLabel ?? current?.label ?? placeholder ?? value}</span>
-        <span className="composer-pill-caret">▾</span>
+        <svg className="composer-pill-caret-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" />
+        </svg>
       </button>
       {open &&
         pos &&

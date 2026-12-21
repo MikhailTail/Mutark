@@ -7,8 +7,9 @@
  *   GET  /api/sessions      列出会话
  *   WS   /ws/:sessionId     桌面客户端连接（内容 + 编排事件）
  *
- * 鉴权：本地回环地址（127.0.0.1），桌面 Renderer 使用 loopback 控制地址。
- * 局域网/H5 暴露需额外 token（P3 再加，这里先只绑回环）。
+ * 鉴权：本地回环地址（127.0.0.1）+ 启动时下发的 token。
+ * 凭证来自 Authorization: Bearer、mutark_token cookie 或 ?token= 查询参数；
+ * 未设置 MUTARK_TOKEN 时不鉴权（仅供开发调试直接启动 runtime 使用）。
  */
 
 import { SessionManager } from './SessionManager.js'
@@ -23,15 +24,59 @@ import { handleSkillsHttp } from './skillApi.js'
 import { handlePluginsHttp } from './pluginApi.js'
 import { handleAgentsHttp } from './agentsApi.js'
 import { handleSwarmHttp } from './swarmApi.js'
+import { handleComputerUseHttp } from './computerApi.js'
+import { handleBrowserUseHttp } from './browserApi.js'
+import { handleMcpHttp } from './mcpApi.js'
+import { handleMemoryHttp } from './memoryApi.js'
 import { extname } from 'node:path'
+import { timingSafeEqual } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 
 const PORT = Number(process.env.MUTARK_PORT ?? 0)
 const HOST = process.env.MUTARK_HOST ?? '127.0.0.1'
 
+/**
+ * 本地鉴权 token（Electron 启动时生成，经 MUTARK_TOKEN 传入）。
+ * 未设置时不鉴权——仅用于开发调试直接 `bun run runtime` 的场景；
+ * 桌面应用始终设置，因此打包态必然受保护。
+ */
+const AUTH_TOKEN = process.env.MUTARK_TOKEN ?? ''
+
+/** CORS 允许的 origin 白名单（逗号分隔）；打包态渲染进程是 file://，origin 为 "null" */
+const ALLOWED_ORIGINS = new Set(
+  (process.env.MUTARK_ALLOWED_ORIGINS ?? 'null').split(',').map(s => s.trim()).filter(Boolean),
+)
+
 const manager = new SessionManager()
+
+/** 常量时间比较，避免按字节提前返回泄露 token 前缀 */
+function tokenMatches(presented: string, expected: string): boolean {
+  if (!expected) return true
+  const a = Buffer.from(presented)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) {
+    timingSafeEqual(b, b)
+    return false
+  }
+  return timingSafeEqual(a, b)
+}
+
+/** 从 cookie / Authorization 头 / ?token= 查询参数取凭证（后者仅给 <img>/<iframe> 这类无法带请求头的场景） */
+function presentedToken(req: Request, url: URL): string {
+  const header = req.headers.get('authorization') ?? ''
+  const bearer = header.match(/^Bearer (.+)$/i)?.[1]
+  if (bearer) return bearer
+  const cookie = (req.headers.get('cookie') ?? '')
+    .split(';')
+    .map(s => s.trim())
+    .find(s => s.startsWith('mutark_token='))
+  if (cookie) return decodeURIComponent(cookie.slice('mutark_token='.length))
+  return url.searchParams.get('token') ?? ''
+}
 
 interface WsData {
   sessionId: string
+  replayBuffer?: MutarkEvent[]
   lastSeq: Seq
 }
 
@@ -39,29 +84,41 @@ function isValidSessionId(id: string): boolean {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(id)
 }
 
-const server = Bun.serve<WsData>({
+function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: SessionManager) {
+  return {
   hostname: HOST,
   port: PORT,
-  async fetch(req, srv) {
+  async fetch(req: Request, srv: Bun.Server<WsData>) {
     const url = new URL(req.url)
 
-    // CORS：本地 runtime 允许来自任意 origin（浏览器开发模式的 localhost / file://）
-    // 这是本地回环服务，仅本机访问，放开 origin 可接受
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': req.headers.get('origin') ?? '*',
+    // CORS：只放行白名单 origin（dev 为 Vite 地址，打包态 file:// 的 origin 是 "null"）。
+    // 不再回显任意 Origin——本机其他网页不应能跨域读取 runtime 响应。
+    const origin = req.headers.get('origin')
+    const corsHeaders: Record<string, string> = {
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'content-type',
+      'Access-Control-Allow-Headers': 'content-type, authorization',
+      'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Max-Age': '86400',
+      Vary: 'Origin',
     }
+    if (origin && ALLOWED_ORIGINS.has(origin)) corsHeaders['Access-Control-Allow-Origin'] = origin
 
     // 预检请求
     if (req.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders })
     }
 
-    // --- health ---
+    // --- health（免鉴权，仅启动探针） ---
     if (url.pathname === '/health') {
       return new Response(JSON.stringify({ ok: true }), {
+        headers: { 'content-type': 'application/json', ...corsHeaders },
+      })
+    }
+
+    // 其余端点都要求凭证：Bearer 头、mutark_token cookie 或 ?token= 查询参数
+    if (authToken && !tokenMatches(presentedToken(req, url), authToken)) {
+      return new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: 401,
         headers: { 'content-type': 'application/json', ...corsHeaders },
       })
     }
@@ -84,33 +141,50 @@ const server = Bun.serve<WsData>({
 
     // --- 列出会话 ---
     if (url.pathname === '/api/sessions' && req.method === 'GET') {
-      return json(manager.listVisibleSessions(), 200, corsHeaders)
+      return json(mgr.listVisibleSessions(), 200, corsHeaders)
     }
 
     // --- 恢复历史会话 ---
     const restoreMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/restore$/)
     if (restoreMatch && req.method === 'POST') {
-      const ok = await manager.restoreSession(restoreMatch[1]!)
+      const ok = await mgr.restoreSession(restoreMatch[1]!)
       return json({ ok, sessionId: restoreMatch[1] }, ok ? 200 : 404, corsHeaders)
+    }
+
+    // --- Fork 会话（支持主会话按轮次、跨项目 cwd、子 Agent agentId 派生） ---
+    const forkMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
+    if (forkMatch && req.method === 'POST') {
+      try {
+        const body = (await req.json().catch(() => ({}))) as {
+          title?: string
+          cwd?: string
+          agentId?: string
+          upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+        }
+        const result = await mgr.forkSession(decodeURIComponent(forkMatch[1]!), body)
+        return json({ ok: true, ...result }, 200, corsHeaders)
+      } catch (err) {
+        return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
+      }
     }
 
     // --- 导出会话 Markdown ---
     const exportMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/export$/)
     if (exportMatch && req.method === 'GET') {
-      const md = await manager.exportSessionMarkdown(exportMatch[1]!)
+      const md = await mgr.exportSessionMarkdown(exportMatch[1]!)
       return json({ markdown: md }, 200, corsHeaders)
     }
 
     // --- 更新会话元信息（标题等） ---
     const metaMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
     if (metaMatch && req.method === 'DELETE') {
-      await manager.deleteSession(metaMatch[1]!)
+      await mgr.deleteSession(metaMatch[1]!)
       return json({ ok: true }, 200, corsHeaders)
     }
     if (metaMatch && (req.method === 'PATCH' || req.method === 'POST')) {
       try {
         const body = (await req.json()) as { title?: string; messageCount?: number }
-        manager.getIndexDb().updateSessionMeta(metaMatch[1]!, body)
+        mgr.getIndexDb().updateSessionMeta(metaMatch[1]!, body)
         return json({ ok: true }, 200, corsHeaders)
       } catch (err) {
         return json({ error: (err as Error).message }, 400, corsHeaders)
@@ -144,7 +218,7 @@ const server = Bun.serve<WsData>({
 
     // --- 原始文件字节（HTML 预览里加载 css/js/图片等相对资源用） ---
     if (url.pathname === '/api/fs/raw' && req.method === 'GET') {
-      return handleFsRaw(url)
+      return handleFsRaw(url, corsHeaders)
     }
 
     // --- 轨迹 ---
@@ -153,27 +227,43 @@ const server = Bun.serve<WsData>({
     }
 
     // --- 技能 REST（列表/详情/启停） ---
-    const skillRes = await handleSkillsHttp(req, url, manager, corsHeaders)
+    const skillRes = await handleSkillsHttp(req, url, mgr, corsHeaders)
     if (skillRes) return skillRes
 
     // --- 插件 / 连接器 REST（列表/安装/启停/卸载） ---
-    const pluginRes = await handlePluginsHttp(req, url, manager, corsHeaders)
+    const pluginRes = await handlePluginsHttp(req, url, mgr, corsHeaders)
     if (pluginRes) return pluginRes
 
     // --- 内置 Agent REST（列表 / 模型覆盖） ---
-    const agentRes = await handleAgentsHttp(req, url, manager, corsHeaders)
+    const agentRes = await handleAgentsHttp(req, url, mgr, corsHeaders)
     if (agentRes) return agentRes
+
+    // --- 操作电脑（Computer Use）REST（配置 / 测试截屏） ---
+    const computerRes = await handleComputerUseHttp(req, url, corsHeaders)
+    if (computerRes) return computerRes
+
+    // --- 浏览器操控（Browser Use）REST（配置 / 测试连接 / 关闭） ---
+    const browserRes = await handleBrowserUseHttp(req, url, corsHeaders)
+    if (browserRes) return browserRes
+
+    // --- MCP 服务器 REST（列表 / 增删改 / 连通性测试） ---
+    const mcpRes = await handleMcpHttp(req, url, corsHeaders)
+    if (mcpRes) return mcpRes
+
+    // --- 记忆 REST（列表 / 新增 / 修改 / 删除） ---
+    const memRes = await handleMemoryHttp(req, url, corsHeaders)
+    if (memRes) return memRes
 
     // --- Swarm REST（快照/分页/raw/view.html/frame） ---
     if (url.pathname.startsWith('/api/swarm/')) {
       const swarmMatch = url.pathname.match(/^\/api\/swarm\/([^/]+)/)
       const sid = swarmMatch ? decodeURIComponent(swarmMatch[1]!) : ''
       if (!sid || !isValidSessionId(sid)) return new Response('invalid sessionId', { status: 400 })
-      let swarm = manager.getSwarm(sid)
+      let swarm = mgr.getSwarm(sid)
       if (!swarm) {
         // 历史会话按需恢复（与 /api/sessions/:id/restore 同语义）
-        await manager.restoreSession(sid).catch(() => false)
-        swarm = manager.getSwarm(sid)
+        await mgr.restoreSession(sid).catch(() => false)
+        swarm = mgr.getSwarm(sid)
       }
       if (!swarm) {
         return new Response(JSON.stringify({ mode: 'none', sessionId: sid }), {
@@ -189,24 +279,25 @@ const server = Bun.serve<WsData>({
   },
 
   websocket: {
-    open(ws) {
+    open(ws: Bun.ServerWebSocket<WsData>) {
       const { sessionId } = ws.data
       // 订阅该会话的事件
-      const unsub = manager.subscribe(sessionId, event => {
+      const unsub = mgr.subscribe(sessionId, event => {
+        if (ws.data.replayBuffer) return void ws.data.replayBuffer.push(event)
         safeSend(ws, JSON.stringify({ kind: 'event', event }))
       })
       ;(ws as any).__unsub = unsub
       // 重连增量回放
-      void replayTo(ws, sessionId, ws.data.lastSeq)
+      void replayTo(ws, mgr, ws.data.lastSeq)
     },
-    async message(ws, raw) {
+    async message(ws: Bun.ServerWebSocket<WsData>, raw: string | Buffer) {
       let msg: ClientMessage
       try {
         msg = JSON.parse(String(raw)) as ClientMessage
       } catch {
         return
       }
-      const runner = manager.getRunner(ws.data.sessionId)
+      const runner = mgr.getRunner(ws.data.sessionId)
       if (!runner) {
         safeSend(ws, JSON.stringify({ kind: 'error', message: 'session not found' }))
         return
@@ -217,7 +308,7 @@ const server = Bun.serve<WsData>({
           safeSend(ws, JSON.stringify({ kind: 'control', type: 'pong' }))
           break
         case 'sync':
-          await replayTo(ws, ws.data.sessionId, msg.lastSeq)
+          await replayTo(ws, mgr, msg.lastSeq)
           break
         case 'user_message': {
           const sid = ws.data.sessionId
@@ -227,9 +318,9 @@ const server = Bun.serve<WsData>({
           let skillMeta = msg.skill
           const slash = parseSlash(text)
           if (slash) {
-            const res = manager.expandSkillCommand(sid, slash.name, slash.args)
+            const res = mgr.expandSkillCommand(sid, slash.name, slash.args)
             if ('error' in res) {
-              manager.emitNotice(sid, res.error, 'error')
+              mgr.emitNotice(sid, res.error, 'error')
               break
             }
             text = res.modelText
@@ -237,29 +328,51 @@ const server = Bun.serve<WsData>({
             skillMeta = res.skill
           }
           // 首条用户消息自动作为会话标题（后端权威，重启/侧栏可见）
-          const row = manager.getIndexDb().getSession(sid)
+          const row = mgr.getIndexDb().getSession(sid)
           if (row && !row.title) {
             const title = (slash ? `/${slash.name} ${slash.args}`.trim() : text.trim().split('\n')[0] ?? '').slice(0, 40)
-            if (title) manager.getIndexDb().updateSessionMeta(sid, { title })
+            if (title) mgr.getIndexDb().updateSessionMeta(sid, { title })
           }
           // 刷新活跃时间
-          manager.getIndexDb().updateSessionMeta(sid, {})
+          mgr.getIndexDb().updateSessionMeta(sid, {})
           try {
-            // swarm 模式下允许 busy 排队；legacy 保持运行中抛错
-            await manager.submitUserMessage(sid, text, msg.attachments, skillMeta, displayText)
+            await mgr.submitUserMessage(sid, text, msg.attachments, skillMeta, displayText, msg.id)
+          } catch (err) {
+            safeSend(ws, JSON.stringify({ kind: 'error', message: (err as Error).message }))
+          }
+          break
+        }
+        case 'queue_action': {
+          try {
+            let text = msg.text
+            let displayText: string | undefined
+            if (msg.action === 'edit' && typeof text === 'string') {
+              const skill = runner.queueSnapshot().items.find(item => item.id === msg.id)?.skill
+              if (skill) {
+                const slash = parseSlash(text)
+                if (slash && slash.name !== skill.name) throw new Error('编辑时请保留原技能名称')
+                const expanded = mgr.expandSkillCommand(ws.data.sessionId, skill.name, slash?.args ?? text)
+                if ('error' in expanded) throw new Error(expanded.error)
+                text = expanded.modelText
+                displayText = expanded.displayText
+              }
+            }
+            if (!runner.queueAction(msg.action, msg.id, text, displayText)) {
+              throw new Error('消息已发送、已删除或队列状态已改变')
+            }
           } catch (err) {
             safeSend(ws, JSON.stringify({ kind: 'error', message: (err as Error).message }))
           }
           break
         }
         case 'agent_reply': {
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           const okReply = await orch?.sendToAgent(msg.agentId, msg.text)
           if (!okReply) safeSend(ws, JSON.stringify({ kind: 'error', message: '子 agent 不存在或正在运行' }))
           break
         }
         case 'set_permission_mode':
-          manager.setPermissionMode(ws.data.sessionId, msg.mode as import('../permissions/mode.js').PermissionMode)
+          mgr.setPermissionMode(ws.data.sessionId, msg.mode as import('../permissions/mode.js').PermissionMode)
           break
         case 'set_model': {
           // 附带供应商时做跨供应商热切换；非法 payload 只切模型
@@ -268,14 +381,14 @@ const server = Bun.serve<WsData>({
             p && typeof p.apiKey === 'string' && (p.apiFormat === 'anthropic' || p.apiFormat === 'openai-compat') && typeof p.providerId === 'string'
               ? { providerId: p.providerId, apiFormat: p.apiFormat, baseURL: p.baseURL, apiKey: p.apiKey, defaultModel: msg.model }
               : undefined
-          manager.setModel(ws.data.sessionId, msg.model, provider)
+          mgr.setModel(ws.data.sessionId, msg.model, provider)
           break
         }
         case 'set_reasoning':
-          manager.setReasoning(ws.data.sessionId, msg.level)
+          mgr.setReasoning(ws.data.sessionId, msg.level)
           break
         case 'set_context_limit':
-          manager.setContextLimit(ws.data.sessionId, msg.contextWindow)
+          mgr.setContextLimit(ws.data.sessionId, msg.contextWindow)
           break
         case 'permission_response':
           runner.resolvePermission(msg.payload)
@@ -287,28 +400,28 @@ const server = Bun.serve<WsData>({
           runner.resolvePlanApproval(msg.payload)
           break
         case 'stop_agent': {
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           if (!orch?.stopAgent(msg.agentId)) safeSend(ws, JSON.stringify({ kind: 'error', message: 'agent 不存在' }))
           break
         }
         case 'stop_task': {
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           if (!orch?.stopTask(msg.taskId)) safeSend(ws, JSON.stringify({ kind: 'error', message: '任务不存在' }))
           break
         }
         case 'plan_approve': {
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           if (!orch?.approvePlan(msg.planId, msg.feedback)) safeSend(ws, JSON.stringify({ kind: 'error', message: '计划不存在或已处理' }))
           break
         }
         case 'plan_reject': {
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           if (!orch?.rejectPlan(msg.planId, msg.feedback)) safeSend(ws, JSON.stringify({ kind: 'error', message: '计划不存在或已处理' }))
           break
         }
         case 'interrupt': {
           runner.interrupt()
-          const orch = manager.getOrchestrator(ws.data.sessionId)
+          const orch = mgr.getOrchestrator(ws.data.sessionId)
           // 取消挂起的计划审批（否则被 await 的 SubmitTeamPlan 卡住会话），并乐观置在途 agent 为 killed
           orch?.cancelPendingPlans('用户中止')
           orch?.interruptAllAgents()
@@ -318,40 +431,79 @@ const server = Bun.serve<WsData>({
         case 'swarm_feedback': {
           // UI 反馈只对协调者说，由它按 " @narrator user feedback:" 转达
           try {
-            await manager.submitUserMessage(ws.data.sessionId, `[用户对 Overview 的反馈] ${msg.text}`)
+            await mgr.submitUserMessage(ws.data.sessionId, `[用户对 Overview 的反馈] ${msg.text}`)
           } catch (err) {
             safeSend(ws, JSON.stringify({ kind: 'error', message: (err as Error).message }))
           }
           break
         }
         case 'swarm_stop':
-          await manager.stopSwarm(ws.data.sessionId)
+          await mgr.stopSwarm(ws.data.sessionId)
           break
         case 'swarm_exit':
-          await manager.exitSwarm(ws.data.sessionId)
+          await mgr.exitSwarm(ws.data.sessionId)
           break
         case 'swarm_member_action': {
-          const res = await manager.swarmMemberAction(ws.data.sessionId, msg.action, msg.name, msg.model)
+          const res = await mgr.swarmMemberAction(ws.data.sessionId, msg.action, msg.name, msg.model)
           if (!res.ok) safeSend(ws, JSON.stringify({ kind: 'error', message: res.reason ?? '操作失败' }))
           break
         }
       }
     },
-    close(ws) {
+    close(ws: Bun.ServerWebSocket<WsData>) {
       ;(ws as any).__unsub?.()
     },
   },
-})
+  }
+}
 
-async function replayTo(ws: any, sessionId: string, lastSeq: Seq): Promise<void> {
-  const events: MutarkEvent[] = await manager.replaySince(sessionId, lastSeq)
-  for (const event of events) {
-    safeSend(ws, JSON.stringify({ kind: 'event', event }))
+const server = Bun.serve<WsData>(serverOptions(AUTH_TOKEN, ALLOWED_ORIGINS, manager))
+
+export interface RuntimeServerOptions {
+  token?: string
+  allowedOrigins?: string[]
+  port?: number
+}
+
+/**
+ * 以指定鉴权配置启动 runtime（测试用；生产入口直接读环境变量）。
+ * 返回 Bun server，调用方负责 stop()。
+ */
+export function startServer(opts: RuntimeServerOptions = {}): ReturnType<typeof Bun.serve<WsData>> {
+  return Bun.serve<WsData>({
+    ...serverOptions(opts.token ?? '', new Set(opts.allowedOrigins ?? []), new SessionManager()),
+    hostname: HOST,
+    port: opts.port ?? 0,
+  })
+}
+
+async function replayTo(ws: Bun.ServerWebSocket<WsData>, manager: SessionManager, lastSeq: Seq): Promise<void> {
+  const { sessionId } = ws.data
+  if (ws.data.replayBuffer) return
+  const buffered: MutarkEvent[] = []
+  ws.data.replayBuffer = buffered
+  try {
+    const history = await manager.replaySince(sessionId, lastSeq)
+    // 已落盘但仍在广播队列中的事件只展示一次。保留瞬态增量与定稿的相对位置。
+    const firstLive = buffered.find(e => e.seq > 0)?.seq ?? Infinity
+    for (const event of [...history.filter(e => e.seq < firstLive), ...buffered]) {
+      if (event.seq > 0 && event.seq <= lastSeq) continue
+      if (event.seq > 0) lastSeq = event.seq
+      safeSend(ws, JSON.stringify({ kind: 'event', event }))
+    }
+  } catch {
+    ws.close(1011, '回放失败')
+    return
+  } finally {
+    ws.data.replayBuffer = undefined
   }
   // 重连快照：未决的权限请求与用户提问只存在于运行中的 runner 内存里，
   // 不在事件流中，必须在回放后补发，否则卡片会在重连/切会话后消失（表现为"提问无法使用"）。
   const runner = manager.getRunner(sessionId)
   if (runner) {
+    safeSend(ws, JSON.stringify({ kind: 'event', event: {
+      v: 1, sessionId, seq: 0, ts: Date.now(), type: 'queue_snapshot', payload: runner.queueSnapshot(),
+    } }))
     const perms = runner.getPendingPermissionRequests()
     if (perms.length > 0) {
       safeSend(ws, JSON.stringify({ kind: 'control', type: 'permission_snapshot', requests: perms }))
@@ -361,7 +513,7 @@ async function replayTo(ws: any, sessionId: string, lastSeq: Seq): Promise<void>
       safeSend(ws, JSON.stringify({ kind: 'control', type: 'ask_user_snapshot', questions }))
     }
   }
-  safeSend(ws, JSON.stringify({ kind: 'control', type: 'replay_done', lastSeq: events.at(-1)?.seq ?? lastSeq }))
+  safeSend(ws, JSON.stringify({ kind: 'control', type: 'replay_done', lastSeq }))
 }
 
 function safeSend(ws: any, data: string): void {
@@ -495,25 +647,29 @@ const RAW_MIME: Record<string, string> = {
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
 }
 
-async function handleFsRaw(url: URL): Promise<Response> {
+async function handleFsRaw(url: URL, corsHeaders: Record<string, string>): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') ?? ''
   const cwd = manager.getSessionCwd(sessionId)
-  if (!cwd) return new Response('session not found', { status: 404 })
+  if (!cwd) return new Response('session not found', { status: 404, headers: corsHeaders })
   const rel = url.searchParams.get('path') ?? ''
-  if (!rel) return new Response('path required', { status: 400 })
+  if (!rel) return new Response('path required', { status: 400, headers: corsHeaders })
   try {
     const abs = await safeResolve(cwd, rel)
+    const st = await stat(abs)
+    if (!st.isFile()) return new Response('not a file', { status: 400, headers: corsHeaders })
+    // 与 readFileContent 一致的上限，防止把超大文件整体读进内存
+    if (st.size > 5 * 1024 * 1024) return new Response('file too large', { status: 413, headers: corsHeaders })
     const ext = extname(abs).toLowerCase()
     const buf = await Bun.file(abs).arrayBuffer()
     return new Response(buf, {
       headers: {
         'content-type': RAW_MIME[ext] ?? 'application/octet-stream',
         'cache-control': 'no-store',
-        'access-control-allow-origin': '*',
+        ...corsHeaders,
       },
     })
   } catch (err) {
-    return new Response(`error: ${(err as Error).message}`, { status: 400 })
+    return new Response(`error: ${(err as Error).message}`, { status: 400, headers: corsHeaders })
   }
 }
 

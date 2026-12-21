@@ -8,12 +8,27 @@
 
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionRow } from '../../api/client'
-import { IconFolder, IconChevron, IconNewChat } from '../../components/icons'
+import {
+  IconArchive,
+  IconChevron,
+  IconCopy,
+  IconDownload,
+  IconEditPencil,
+  IconEyeOff,
+  IconFolder,
+  IconFolderOpen,
+  IconFork,
+  IconNewChat,
+  IconPin,
+  IconTrash,
+  IconUndo,
+} from '../../components/icons'
 import {
   deleteSession,
   exportSessionMarkdown,
   updateSessionMeta,
 } from '../../api/client'
+import { copyText } from '../../utils/clipboard'
 
 interface Props {
   sessions: SessionRow[]
@@ -241,7 +256,7 @@ export function ProjectSidebar({
 
   const openDir = (cwd: string) => {
     if (window.mutarkHost?.openDir) void window.mutarkHost.openDir(cwd)
-    else void navigator.clipboard?.writeText(cwd) // 浏览器模式：复制路径到剪贴板
+    else void copyText(cwd) // 浏览器模式：复制路径到剪贴板
     setMenuFor(null)
   }
 
@@ -276,7 +291,7 @@ export function ProjectSidebar({
     setSessMenu(null)
     try {
       const md = await exportSessionMarkdown(baseUrl, sessionId)
-      await navigator.clipboard.writeText(md)
+      if (!(await copyText(md))) throw new Error('剪贴板不可用')
       flash('已复制 Markdown 到剪贴板')
     } catch (err) {
       alert('复制失败: ' + (err as Error).message)
@@ -493,7 +508,8 @@ export function ProjectSidebar({
                 {menuFor === g.cwd && (
                   <div className="proj-menu" ref={menuRef}>
                     <button className="proj-menu-item" onClick={() => startRename(g.cwd)}>
-                      ✎ 编辑项目
+                      <span className="menu-ico"><IconEditPencil size={14} /></span>
+                      <span>编辑项目</span>
                     </button>
                     <button
                       className="proj-menu-item"
@@ -502,7 +518,8 @@ export function ProjectSidebar({
                         setMenuFor(null)
                       }}
                     >
-                      🗄 已归档会话{archivedCount > 0 ? ` (${archivedCount})` : ''}
+                      <span className="menu-ico"><IconArchive size={14} /></span>
+                      <span>已归档会话{archivedCount > 0 ? ` (${archivedCount})` : ''}</span>
                     </button>
                     <button
                       className="proj-menu-item"
@@ -514,11 +531,14 @@ export function ProjectSidebar({
                         setMenuFor(null)
                       }}
                     >
-                      📌 {isPinned(g.cwd) ? '取消置顶' : '置顶项目'}
+                      <span className="menu-ico"><IconPin size={14} /></span>
+                      <span>{isPinned(g.cwd) ? '取消置顶' : '置顶项目'}</span>
                     </button>
                     <button className="proj-menu-item" onClick={() => openDir(g.cwd)}>
-                      📂 在文件资源管理器中打开
+                      <span className="menu-ico"><IconFolderOpen size={14} /></span>
+                      <span>在文件资源管理器中打开</span>
                     </button>
+                    <div className="sess-menu-sep" />
                     <button
                       className="proj-menu-item danger"
                       onClick={() => {
@@ -526,7 +546,8 @@ export function ProjectSidebar({
                         setMenuFor(null)
                       }}
                     >
-                      ✕ 从侧边栏隐藏
+                      <span className="menu-ico"><IconEyeOff size={14} /></span>
+                      <span>从侧边栏隐藏</span>
                     </button>
                   </div>
                 )}
@@ -572,8 +593,9 @@ export function ProjectSidebar({
                           e.stopPropagation()
                           patch(p => ({ ...p, archived: [...p.archived, s.id] }))
                         }}
+                        aria-label="归档此会话"
                       >
-                        🗄
+                        <IconArchive size={13} />
                       </button>
                     </div>
                   ),
@@ -612,9 +634,10 @@ export function ProjectSidebar({
                 <button
                   className="sess-archive"
                   title="取消归档"
+                  aria-label="取消归档"
                   onClick={() => patch(p => ({ ...p, archived: p.archived.filter(id => id !== s.id) }))}
                 >
-                  ↩
+                  <IconUndo size={13} />
                 </button>
               </div>
             ))}
@@ -650,13 +673,27 @@ export function ProjectSidebar({
               setSessMenu(null)
             }}
           >
-            ✎ 重命名
+            <span className="menu-ico"><IconEditPencil size={14} /></span>
+            <span>重命名</span>
+          </button>
+          <button
+            className="sess-menu-item"
+            onClick={() => {
+              const id = sessMenu.id
+              setSessMenu(null)
+              window.dispatchEvent(new CustomEvent('mutark:fork-session', { detail: { sessionId: id } }))
+            }}
+          >
+            <span className="menu-ico"><IconFork size={14} /></span>
+            <span>Fork 派生对话</span>
           </button>
           <button className="sess-menu-item" onClick={() => copyMarkdown(sessMenu.id)}>
-            ⧉ 复制 Markdown
+            <span className="menu-ico"><IconCopy size={14} /></span>
+            <span>复制 Markdown</span>
           </button>
           <button className="sess-menu-item" onClick={() => downloadMarkdown(sessMenu.id)}>
-            ⤓ 导出 Markdown
+            <span className="menu-ico"><IconDownload size={14} /></span>
+            <span>导出 Markdown</span>
           </button>
           <button
             className="sess-menu-item"
@@ -670,11 +707,13 @@ export function ProjectSidebar({
               setSessMenu(null)
             }}
           >
-            🗄 {prefs.archived.includes(sessMenu.id) ? '取消归档' : '归档'}
+            <span className="menu-ico"><IconArchive size={14} /></span>
+            <span>{prefs.archived.includes(sessMenu.id) ? '取消归档' : '归档'}</span>
           </button>
           <div className="sess-menu-sep" />
           <button className="sess-menu-item danger" onClick={() => removeSession(sessMenu.id)}>
-            ✕ 删除
+            <span className="menu-ico"><IconTrash size={14} /></span>
+            <span>删除</span>
           </button>
         </div>
       )}

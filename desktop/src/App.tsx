@@ -10,9 +10,11 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   createSession,
+  forkSessionApi,
   type ProviderInput,
   listSessions,
   restoreSession,
+  setRuntimeToken,
 } from './api/client'
 import { SessionSocket } from './api/websocket'
 import { createWsHandler } from './api/wsDispatcher'
@@ -28,14 +30,21 @@ import { AskUserCard } from './features/chat/AskUserCard'
 import { PlanApprovalDialog } from './features/chat/PlanApprovalDialog'
 import { RichSelect, type RichOption } from './features/chat/RichSelect'
 import { SlashMenu } from './features/chat/SlashMenu'
+import { ComposerPlusMenu } from './features/chat/ComposerPlusMenu'
 import { useSkillStore } from './stores/skillStore'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconSend } from './components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, FileIcon } from './components/icons'
+import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
+import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
 import { SplitPane } from './components/SplitPane'
-import { ToolCallRow } from './features/chat/ToolCallRow'
+import { groupChatItems } from './features/chat/activityGroupModel'
+import { ActivityGroup } from './features/chat/ActivityGroup'
+import { CompactionDivider } from './features/chat/CompactionDivider'
+import { SubagentGroup } from './features/chat/SubagentGroup'
+import { QueuedMessageList } from './features/chat/QueuedMessageList'
 import { TurnChangeSummary } from './features/chat/TurnChangeSummary'
 import { RunningIndicator } from './features/chat/RunningIndicator'
-import { ContextUsageBar } from './features/chat/ContextUsageBar'
+import { ContextUsagePopover } from './features/chat/ContextUsageBar'
 import { TodoBar } from './features/chat/TodoBar'
 import { WelcomeScreen } from './features/chat/WelcomeScreen'
 import { ProjectSidebar } from './features/sidebar/ProjectSidebar'
@@ -52,10 +61,12 @@ declare global {
   interface Window {
     mutarkHost?: {
       getRuntimeUrl: () => Promise<string>
+      getRuntimeToken?: () => Promise<string>
       getHome?: () => Promise<string>
       pickDir?: () => Promise<string | null>
       openDir?: (dir: string) => Promise<boolean>
       openExternal?: (url: string) => Promise<boolean>
+      copyText?: (text: string) => Promise<boolean>
       getVersion?: () => Promise<string>
       getCloseAction?: () => Promise<'tray' | 'quit'>
       setCloseAction?: (action: 'tray' | 'quit') => Promise<boolean>
@@ -68,13 +79,10 @@ declare global {
   }
 }
 
-function fmtChars(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k 字符`
-  return `${n} 字符`
-}
-
 export function App() {
   const [baseUrl, setBaseUrl] = useState('')
+  /** runtime 鉴权 token（Electron 下发；浏览器开发模式为空） */
+  const [runtimeToken, setRuntimeTokenState] = useState('')
   const [connected, setConnected] = useState(false)
   const [input, setInput] = useState('')
   /** "/" 斜杠命令面板：query 为 / 后的过滤词，null 表示关闭 */
@@ -84,8 +92,6 @@ export function App() {
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
   /** 待发送附件（图片 / PDF / 文本文件），读取为 data URL 暂存 */
   const [files, setFiles] = useState<Array<{ name: string; mimeType: string; dataUrl: string }>>([])
-  /** 上下文用量明细面板开关（点击工具栏上下文胶囊切换） */
-  const [ctxOpen, setCtxOpen] = useState(false)
   /** 右侧面板（文件/预览/请求）折叠状态 */
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
     try {
@@ -346,10 +352,11 @@ export function App() {
   /** 当前 tab 实际使用的模型（历史会话可能与全局默认不同） */
   const activeModel = tabs.find(t => t.sessionId === activeId)?.model || provider.defaultModel
 
-  // 获取 runtime 基址（Electron 下从 preload；浏览器开发下用默认，也可手动改）
+  // 获取 runtime 基址与鉴权 token（Electron 下从 preload；浏览器开发下用默认）
   useEffect(() => {
     if (window.mutarkHost) {
       void window.mutarkHost.getRuntimeUrl().then(setBaseUrl)
+      void window.mutarkHost.getRuntimeToken?.().then(t => { setRuntimeToken(t); setRuntimeTokenState(t) }).catch(() => {})
       // 首次无保存的工作目录时，用真实的家目录（而非相对路径 '.'）
       if (!saved.cwd && window.mutarkHost.getHome) {
         void window.mutarkHost.getHome().then(h => setCwd(h))
@@ -364,6 +371,17 @@ export function App() {
   // 加载历史会话列表（左侧栏）；baseUrl 就绪后拉一次，之后按需刷新
   const sessionsLoaded = useRef(false)
   const filePickerRef = useRef<HTMLInputElement | null>(null)
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null)
+  /** 自动调整输入框高度（随内容拉高至 220px 后出现滚动条） */
+  useEffect(() => {
+    const el = composerInputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const maxH = 220
+    const nextH = Math.min(maxH, Math.max(56, el.scrollHeight))
+    el.style.height = `${nextH}px`
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+  }, [input, activeId])
   const refreshSessions = useCallback(async () => {
     if (!baseUrl) return
     try {
@@ -399,7 +417,7 @@ export function App() {
       status: 'running',
       color: '#61afef',
     })
-    const sock = new SessionSocket(baseUrl, sessionId, createWsHandler(sessionId))
+    const sock = new SessionSocket(baseUrl, sessionId, createWsHandler(sessionId), runtimeToken)
     sock.connect()
     socketsRef.current.set(sessionId, sock)
     // 按该会话记忆的推理强度恢复（新会话则用全局默认）
@@ -729,6 +747,65 @@ export function App() {
     sock?.send({ type: 'set_permission_mode', mode })
   }
 
+  // 运行时自发的模式切换（计划批准后退出 plan）同步胶囊显示
+  useEffect(() => {
+    const onMode = (e: Event) => setPermissionMode((e as CustomEvent<string>).detail)
+    window.addEventListener('mutark:permission-mode', onMode)
+    return () => window.removeEventListener('mutark:permission-mode', onMode)
+  }, [setPermissionMode])
+
+  // 全局 Fork 事件（支持侧栏会话、按轮次消息、子 Agent 对话派生）
+  const forkSession = useCallback(
+    async (
+      sourceSessionId: string,
+      opts: {
+        title?: string
+        cwd?: string
+        agentId?: string
+        upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+      } = {},
+    ) => {
+      if (!baseUrl) return
+      try {
+        const res = await forkSessionApi(baseUrl, sourceSessionId, opts)
+        const ok = await restoreSession(baseUrl, res.sessionId)
+        if (ok) {
+          attachSocket(res.sessionId, res.title)
+          setSettingsActive(false)
+          setView('chat')
+        }
+        void refreshSessions()
+      } catch (err) {
+        alert('Fork 会话失败: ' + (err as Error).message)
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseUrl, refreshSessions],
+  )
+  useEffect(() => {
+    const onFork = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          sessionId: string
+          title?: string
+          cwd?: string
+          agentId?: string
+          upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+        }>
+      ).detail
+      if (detail?.sessionId) {
+        void forkSession(detail.sessionId, {
+          title: detail.title,
+          cwd: detail.cwd,
+          agentId: detail.agentId,
+          upToTurn: detail.upToTurn,
+        })
+      }
+    }
+    window.addEventListener('mutark:fork-session', onFork)
+    return () => window.removeEventListener('mutark:fork-session', onFork)
+  }, [forkSession])
+
   const disconnect = () => {
     for (const s of socketsRef.current.values()) s.close()
     socketsRef.current.clear()
@@ -745,25 +822,19 @@ export function App() {
   // 运行中状态
   const RUNNING_STATUSES = ['building_context', 'model_streaming', 'dispatching_tools', 'compacting', 'awaiting_permission']
   const isRunning = RUNNING_STATUSES.includes(session.runStatus)
+  const chatItems = useMemo(() => groupChatItems(session.items), [session.items])
+  const liveGroup = isRunning && !session.streamingText && !session.contextCompacting ? chatItems.at(-1) : undefined
   const activeSock = () => (activeId ? socketsRef.current.get(activeId) : undefined)
 
   /** 读取文件为 data URL 附件：图片/PDF 保留原 MIME，其余按文本处理（后端归并进文本） */
   const addFiles = useCallback((list: FileList | File[] | null) => {
     if (!list || list.length === 0) return
     const MAX_FILES = 8
-    const MAX_BYTES = 20 * 1024 * 1024
     const incoming = Array.from(list)
-    const st = useSessionStore.getState()
     setFiles(prev => {
       const room = MAX_FILES - prev.length
       if (room <= 0) return prev
-      const accepted = incoming.slice(0, room).filter(f => {
-        if (f.size > MAX_BYTES) {
-          if (activeId) st.addSystem(activeId, `附件「${f.name}」超过 20MB，已跳过`)
-          return false
-        }
-        return true
-      })
+      const accepted = incoming.slice(0, room)
       void Promise.all(
         accepted.map(
           f =>
@@ -798,8 +869,6 @@ export function App() {
     // 选中技能时前置 /技能名，后端据此展开正文；气泡仍显示 /名称 参数
     const text = skill ? (raw ? `/${skill} ${raw}` : `/${skill}`) : raw
 
-    // legacy 运行中禁止并发；swarm 模式允许排队（后端入队）
-    if (isRunning && swarmBucket.mode !== 'swarm') return
     // 用户消息由后端落盘为 user_message 事件后再回显（单一真相源，重开历史也不丢）
     // 首条消息用作 tab 标题
     const st = useSessionStore.getState()
@@ -810,6 +879,7 @@ export function App() {
     }
     sock.send({
       type: 'user_message',
+      id: crypto.randomUUID(),
       text,
       ...(atts.length > 0 ? { attachments: atts.map(a => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })) } : {}),
     })
@@ -1232,38 +1302,125 @@ export function App() {
           <div className="messages-shell">
           <div className="messages">
             <div className="messages-inner">
-              {session.items.map(item =>
-                item.kind === 'tool_call' ? (
-                  <ToolCallRow key={item.id} item={item} />
-                ) : item.kind === 'context_compacted' ? (
-                  <div key={item.id} className="ctx-divider">
-                    <span className="ctx-divider-icon">📋</span>
-                    <span>上下文已自动压缩</span>
-                    {item.savedChars ? <span className="ctx-divider-meta">· 释放 {fmtChars(item.savedChars)}</span> : null}
-                  </div>
-                ) : item.kind === 'assistant_text' ? (
-                  <div key={item.id} className="msg msg-assistant_text">
-                    <MarkdownContent content={item.text ?? ''} onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
-                  </div>
-                ) : (
-                  <div
-                    key={item.id}
-                    className={`msg msg-${item.kind}`}
-                    data-turn-id={item.kind === 'user' ? item.id : undefined}
-                  >
-                    {item.attachments && item.attachments.length > 0 && (
-                      <div className="msg-attachments">
-                        {item.attachments.map((n, i) => (
-                          <span key={`${n}-${i}`} className="msg-attachment-chip" title={n}>
-                            📎 {n}
-                          </span>
-                        ))}
+              {(() => {
+                let userIdx = -1
+                let turnStartTs: number | undefined
+                return chatItems.map(item => {
+                  if ('items' in item) {
+                    return item.kind === 'agents'
+                      ? <SubagentGroup key={item.id} items={item.items} live={item === liveGroup || item.items.some(i => !i.result)} />
+                      : <ActivityGroup key={item.id} items={item.items} live={item === liveGroup || item.items.some(i => !i.result)} />
+                  }
+                  if (item.kind === 'context_compacted') {
+                    return <CompactionDivider key={item.id} item={item} />
+                  }
+                  if (item.kind === 'assistant_text') {
+                    const currentUserIdx = userIdx
+                    const elapsedMs =
+                      turnStartTs != null && item.ts != null && item.ts >= turnStartTs
+                        ? item.ts - turnStartTs
+                        : undefined
+                    return (
+                      <div key={item.id} className="msg-turn-wrap assistant">
+                        <div className="msg msg-assistant_text">
+                          <MarkdownContent content={item.text ?? ''} onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
+                        </div>
+                        <MessageMetaBar
+                          text={item.text ?? ''}
+                          ts={item.ts}
+                          elapsedMs={elapsedMs}
+                          align="left"
+                          onFork={
+                            activeId && currentUserIdx >= 0
+                              ? () => void forkSession(activeId, { upToTurn: { kind: 'assistant', userIndex: currentUserIdx } })
+                              : undefined
+                          }
+                        />
                       </div>
-                    )}
-                    {item.text ? <div className="text">{item.text}</div> : null}
-                  </div>
-                ),
-              )}
+                    )
+                  }
+                  if (item.kind === 'user') {
+                    userIdx += 1
+                    turnStartTs = item.ts
+                    const currentUserIdx = userIdx
+                    const atts = item.attachments ?? []
+                    const imgAtts = atts.filter(a => (a.mimeType?.startsWith('image/') || a.dataUrl?.startsWith('data:image/')) && a.dataUrl)
+                    const fileAtts = atts.filter(a => !imgAtts.includes(a))
+                    return (
+                      <div key={item.id} className="msg-turn-wrap user">
+                        {imgAtts.length > 0 && (
+                          <div className="msg-img-strip">
+                            {imgAtts.map((a, i) => (
+                              <button
+                                key={`${a.name}-${i}`}
+                                type="button"
+                                className="msg-img-thumb"
+                                title={`点击放大查看：${a.name}`}
+                                onClick={() => a.dataUrl && openImageLightbox(a.dataUrl, a.name)}
+                              >
+                                <img src={a.dataUrl} alt={a.name} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {fileAtts.length > 0 && (
+                          <div className="msg-file-cards">
+                            {fileAtts.map((a, i) => {
+                              const dot = a.name.lastIndexOf('.')
+                              const ext = dot >= 0 ? a.name.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE'
+                              return (
+                                <div key={`${a.name}-${i}`} className="msg-file-card" title={a.name}>
+                                  <span className="msg-file-badge">{ext}</span>
+                                  <div className="msg-file-meta">
+                                    <span className="msg-file-name">{a.name}</span>
+                                    <span className="msg-file-ext">{ext}</span>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                        {item.text ? (
+                          <div
+                            className={`msg msg-${item.kind}`}
+                            data-turn-id={item.id}
+                          >
+                            <div className="text">{item.text}</div>
+                          </div>
+                        ) : null}
+                        <MessageMetaBar
+                          text={item.text ?? ''}
+                          ts={item.ts}
+                          align="right"
+                          onFork={
+                            activeId
+                              ? () => void forkSession(activeId, { upToTurn: { kind: 'user', userIndex: currentUserIdx } })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )
+                  }
+                  return (
+                    <div
+                      key={item.id}
+                      className={`msg msg-${item.kind}`}
+                    >
+                      {item.attachments && item.attachments.length > 0 && (
+                        <div className="msg-attachments">
+                          {item.attachments.map((a, i) => (
+                            <span key={`${a.name}-${i}`} className="msg-attachment-chip" title={a.name}>
+                              📎 {a.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {item.text ? <div className="text">{item.text}</div> : null}
+                    </div>
+                  )
+                })
+              })()}
+              {session.contextCompacting && <CompactionDivider key={activeId} startedAt={session.compactingStartedAt} />}
               {/* 思考占位：仅在有思考增量、尚无正文时显示，避免长思考时界面像卡住 */}
               {session.streamingThinking > 0 && !session.streamingText && (
                 <div className="msg msg-thinking-streaming">💭 思考中…（{session.streamingThinking} 字）</div>
@@ -1281,8 +1438,6 @@ export function App() {
           </div>
 
           <RunningIndicator bucket={session} />
-          {/* 上下文窗口固定用 API 最大值，不允许手动更改：明细面板仅展示 */}
-          {ctxOpen && <ContextUsageBar bucket={session} />}
           <TurnChangeSummary items={session.items} />
 
           {session.pendingPermission && (
@@ -1356,6 +1511,12 @@ export function App() {
               }
             }}
           >
+            <QueuedMessageList
+              key={activeId}
+              items={session.queue.items}
+              paused={session.queue.paused}
+              onAction={(action, id, text) => activeSock()?.send({ type: 'queue_action', action, id, text })}
+            />
             <div className="composer-box">
               {/* 技能 chip：选中的斜杠技能以 @技能 嵌入，便于与普通输入区分 */}
               {activeSkill && (
@@ -1369,27 +1530,51 @@ export function App() {
                   </span>
                 </div>
               )}
-              {/* 附件 chip：置于框内顶部 */}
+              {/* 附件预览：图片展示圆角缩略图，文件展示统一矢量图标卡片（对齐 cc-haha） */}
               {files.length > 0 && (
                 <div className="composer-files">
-                  {files.map((f, i) => (
-                    <span key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
-                      <span className="cfc-name">
-                        {f.mimeType.startsWith('image/') ? '🖼' : f.mimeType === 'application/pdf' ? '📄' : '📎'} {f.name}
-                      </span>
-                      <button
-                        type="button"
-                        className="cfc-del"
-                        title="移除"
-                        onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))}
+                  {files.map((f, i) => {
+                    const isImg = f.mimeType.startsWith('image/') || f.dataUrl.startsWith('data:image/')
+                    if (isImg) {
+                      return (
+                        <div key={`${f.name}-${i}`} className="composer-img-chip" title={f.name}>
+                          <img src={f.dataUrl} alt={f.name} />
+                          <button
+                            type="button"
+                            className="cic-del"
+                            title="移除图片"
+                            aria-label="移除图片"
+                            onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )
+                    }
+                    const dot = f.name.lastIndexOf('.')
+                    const ext = dot >= 0 ? f.name.slice(dot + 1).toLowerCase() : ''
+                    return (
+                      <div key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
+                        <span className="cfc-ico">
+                          <FileIcon ext={ext} size={14} />
+                        </span>
+                        <span className="cfc-name">{f.name}</span>
+                        <button
+                          type="button"
+                          className="cfc-del"
+                          title="移除"
+                          aria-label="移除"
+                          onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
               <textarea
+                ref={composerInputRef}
                 className="composer-input"
                 value={input}
                 onChange={e => onInputChange(e.target.value)}
@@ -1402,6 +1587,7 @@ export function App() {
                 }}
                 onBlur={() => setSlashQuery(null)}
                 onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
                   // 斜杠面板打开时优先处理键盘
                   if (slashQuery !== null && slashCandidates.length > 0) {
                     if (e.key === 'ArrowDown') {
@@ -1428,26 +1614,36 @@ export function App() {
                   // Enter 发送；Shift+Enter 换行
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
-                    if (!isRunning) send()
+                    if (!e.repeat) send()
                   }
                 }}
-                placeholder="描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）"
+                placeholder={isRunning || session.queue.paused ? 'Enter 加入队列，Shift+Enter 换行' : '描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）'}
                 disabled={!connected}
               />
               {slashQuery !== null && slashCandidates.length > 0 && (
                 <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
               )}
-              {/* 底部工具栏：左 + 附件，右侧状态胶囊 + 圆形发送 */}
+              {/* 底部工具栏（cc-haha 排版）：左 + 菜单，右侧权限胶囊 / 上下文圆环 / 模型 / 推理 / 方形发送 */}
               <div className="composer-toolbar">
-                <button
-                  type="button"
-                  className="composer-icon-btn"
-                  title="添加文件（图片 / PDF / 文本代码）"
+                <ComposerPlusMenu
                   disabled={!connected}
-                  onClick={() => filePickerRef.current?.click()}
-                >
-                  +
-                </button>
+                  baseUrl={baseUrl}
+                  cwd={cwd}
+                  onAddFiles={() => filePickerRef.current?.click()}
+                  onPickSkill={name => {
+                    pickSkill(name)
+                    requestAnimationFrame(() => composerInputRef.current?.focus())
+                  }}
+                  onTriggerSlash={() => {
+                    onInputChange('/')
+                    requestAnimationFrame(() => {
+                      const el = composerInputRef.current
+                      if (!el) return
+                      el.focus()
+                      el.setSelectionRange(1, 1)
+                    })
+                  }}
+                />
                 <input
                   ref={filePickerRef}
                   type="file"
@@ -1459,95 +1655,97 @@ export function App() {
                   }}
                 />
                 <div className="composer-spacer" />
-                {/* 状态胶囊区：窄栏时可收缩并横向滚动，保证发送按钮不被挤出 */}
+                {/* 右侧状态与操作区 */}
                 <div className="composer-chips">
-                {/* 权限模式胶囊（cc-haha 风格自定义下拉） */}
-                <RichSelect
-                  value={permissionMode}
-                  options={permissionOptions}
-                  onChange={changePermissionMode}
-                  triggerIcon={permissionOptions.find(o => o.value === permissionMode)?.icon}
-                  triggerLabel={permissionOptions.find(o => o.value === permissionMode)?.label ?? '权限'}
-                  title="执行权限策略"
-                />
-                {/* 上下文用量胶囊（点击展开/收起明细） */}
-                {session.contextWindow > 0 && (() => {
-                  const remPct = Math.round(
-                    (Math.max(0, session.contextWindow - session.contextUsed) / session.contextWindow) * 100,
-                  )
-                  const tone = remPct > 25 ? 'ok' : remPct > 10 ? 'warn' : 'danger'
-                  return (
-                    <button
-                      type="button"
-                      className={`composer-pill ${ctxOpen ? 'active' : ''}`}
-                      title="上下文用量（点击查看明细）"
-                      onClick={() => setCtxOpen(v => !v)}
-                    >
-                      <span className={`composer-ctx-ring ${tone}`}>{remPct}%</span>
-                    </button>
-                  )
-                })()}
-                {/* 推理强度挡位（低/中/高/极高/最大；按模型能力生效） */}
-                {connected && (activeModel || provider.defaultModel) && (
+                  {/* 权限模式胶囊（带语义色圆点） */}
                   <RichSelect
-                    value={reasoning == null ? 'off' : String(reasoning)}
-                    options={[
-                      { value: 'off', label: '默认' },
-                      { value: '0', label: '低' },
-                      { value: '1', label: '中' },
-                      { value: '2', label: '高' },
-                      { value: '3', label: '极高' },
-                      { value: '4', label: '最大' },
-                    ]}
-                    onChange={v => changeReasoning(v === 'off' ? null : Number(v))}
-                    triggerIcon={<IconBolt />}
-                    triggerLabel={
-                      reasoning == null ? '推理' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '推理'
+                    value={permissionMode}
+                    options={permissionOptions}
+                    onChange={changePermissionMode}
+                    triggerIcon={
+                      <span
+                        className={`composer-perm-dot ${
+                          permissionMode === 'bypassPermissions'
+                            ? 'danger'
+                            : permissionMode === 'plan'
+                              ? 'warn'
+                              : permissionMode === 'acceptEdits'
+                                ? 'accent'
+                                : permissionMode === 'dontAsk'
+                                  ? 'muted'
+                                  : 'ok'
+                        }`}
+                      />
                     }
-                    title="推理强度（仅对支持思考/推理的模型生效）"
+                    triggerLabel={permissionOptions.find(o => o.value === permissionMode)?.label ?? '权限'}
+                    title="执行权限策略"
                   />
-                )}
-                {/* 模型胶囊（cc-haha 风格：供应商分组 → 模型列表，可热切换） */}
-                {connected && (activeModel || provider.defaultModel) && (() => {
-                  // value 编码为「卡片id::模型」，避免不同供应商同名模型冲突；onChange 解出卡片与模型
-                  const enc = (pid: string, model: string) => `${pid}::${model}`
-                  const current = availableModels.find(x => x.model === activeModel)
-                  const opts = availableModels.map(x => ({
-                    value: enc(x.providerId, x.model),
-                    label: x.model,
-                    group: x.provider,
-                    icon: <ModelIcon model={x.model} providerName={x.provider} size={16} />,
-                  }))
-                  if (activeModel && !current) {
-                    opts.unshift({
-                      value: enc('', activeModel),
-                      label: activeModel,
-                      group: '当前模型',
-                      icon: <ModelIcon model={activeModel} size={16} />,
-                    })
-                  }
-                  return (
-                    <RichSelect
-                      value={current ? enc(current.providerId, current.model) : enc('', activeModel)}
-                      options={opts}
-                      onChange={v => {
-                        const idx = v.indexOf('::')
-                        const pid = idx >= 0 ? v.slice(0, idx) : ''
-                        const model = idx >= 0 ? v.slice(idx + 2) : v
-                        changeModel(model, pid || undefined)
-                      }}
-                      triggerIcon={
-                        <ModelIcon
-                          model={activeModel}
-                          providerName={current?.provider}
-                          size={16}
-                        />
-                      }
-                      triggerLabel={activeModel}
-                      title="切换模型（按供应商分组，可在同一对话中热切换）"
-                    />
-                  )
-                })()}
+                  {/* 上下文用量圆环 + 悬浮明细卡片（cc-haha 风格） */}
+                  <ContextUsagePopover bucket={session} model={activeModel || provider.defaultModel} />
+                  {/* 模型选择（无边框 ghost 风格，按供应商分组热切换） */}
+                  {connected && (activeModel || provider.defaultModel) && (() => {
+                    const enc = (pid: string, model: string) => `${pid}::${model}`
+                    const current = availableModels.find(x => x.model === activeModel)
+                    const opts = availableModels.map(x => ({
+                      value: enc(x.providerId, x.model),
+                      label: x.model,
+                      group: x.provider,
+                      icon: <ModelIcon model={x.model} providerName={x.provider} size={15} />,
+                    }))
+                    if (activeModel && !current) {
+                      opts.unshift({
+                        value: enc('', activeModel),
+                        label: activeModel,
+                        group: '当前模型',
+                        icon: <ModelIcon model={activeModel} size={15} />,
+                      })
+                    }
+                    return (
+                      <RichSelect
+                        variant="ghost"
+                        value={current ? enc(current.providerId, current.model) : enc('', activeModel)}
+                        options={opts}
+                        onChange={v => {
+                          const idx = v.indexOf('::')
+                          const pid = idx >= 0 ? v.slice(0, idx) : ''
+                          const model = idx >= 0 ? v.slice(idx + 2) : v
+                          changeModel(model, pid || undefined)
+                        }}
+                        triggerIcon={
+                          <ModelIcon
+                            model={activeModel}
+                            providerName={current?.provider}
+                            size={15}
+                          />
+                        }
+                        triggerLabel={activeModel}
+                        title="切换模型（按供应商分组，可在同一对话中热切换）"
+                      />
+                    )
+                  })()}
+                  {/* 推理强度（竖线分隔，ghost 紧凑显示） */}
+                  {connected && (activeModel || provider.defaultModel) && (
+                    <>
+                      <span className="composer-divider" aria-hidden="true" />
+                      <RichSelect
+                        variant="ghost"
+                        value={reasoning == null ? 'off' : String(reasoning)}
+                        options={[
+                          { value: 'off', label: '默认' },
+                          { value: '0', label: '低' },
+                          { value: '1', label: '中' },
+                          { value: '2', label: '高' },
+                          { value: '3', label: '极高' },
+                          { value: '4', label: '最大' },
+                        ]}
+                        onChange={v => changeReasoning(v === 'off' ? null : Number(v))}
+                        triggerLabel={
+                          reasoning == null ? '默认' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '默认'
+                        }
+                        title="推理强度（仅对支持思考/推理的模型生效）"
+                      />
+                    </>
+                  )}
                 </div>
                 <button
                   className={`composer-send ${isRunning ? 'stop' : 'send'}`}
@@ -1556,7 +1754,7 @@ export function App() {
                   title={isRunning ? '停止当前任务' : '发送'}
                   aria-label={isRunning ? '停止' : '发送'}
                 >
-                  {isRunning ? <span className="stop-square" /> : <IconSend size={20} />}
+                  {isRunning ? <span className="stop-square" /> : <IconArrowUp size={16} />}
                 </button>
               </div>
             </div>
@@ -1621,6 +1819,82 @@ export function App() {
         </div>
       </div>
       <ActivityDialog open={activityOpen} onClose={() => setActivityOpen(false)} />
+      <ImageLightbox />
+    </div>
+  )
+}
+
+function formatMsgTime(ts?: number): string {
+  if (!ts || !Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  const month = d.getMonth() + 1
+  const day = d.getDate()
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${month}月${day}日 ${hh}:${mm}`
+}
+
+function formatMsgElapsed(ms?: number): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return ''
+  const sec = Math.floor(ms / 1000)
+  if (sec < 60) return `耗时 ${sec} 秒`
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem > 0 ? `耗时 ${min} 分 ${rem} 秒` : `耗时 ${min} 分`
+}
+
+function MessageMetaBar({
+  text,
+  ts,
+  elapsedMs,
+  align,
+  onFork,
+}: {
+  text: string
+  ts?: number
+  elapsedMs?: number
+  align: 'left' | 'right'
+  onFork?: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  const timeLabel = formatMsgTime(ts)
+  const elapsedLabel = formatMsgElapsed(elapsedMs)
+  const metaParts = [timeLabel, elapsedLabel].filter(Boolean)
+
+  const handleCopy = () => {
+    if (!text) return
+    void copyText(text).then(ok => {
+      if (!ok) return
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1200)
+    })
+  }
+
+  return (
+    <div className={`msg-meta-bar ${align === 'right' ? 'align-right' : ''}`}>
+      <button
+        type="button"
+        className={`msg-meta-btn ${copied ? 'copied' : ''}`}
+        onClick={handleCopy}
+        title={copied ? '已复制' : '复制'}
+        aria-label="复制"
+      >
+        {copied ? '✓' : <IconCopy size={13} />}
+      </button>
+      {onFork && (
+        <button
+          type="button"
+          className="msg-meta-btn"
+          onClick={onFork}
+          title="从此轮次 Fork 派生新对话"
+          aria-label="Fork"
+        >
+          <IconFork size={13} />
+        </button>
+      )}
+      {metaParts.length > 0 && (
+        <span className="msg-meta-text">{metaParts.join(' · ')}</span>
+      )}
     </div>
   )
 }

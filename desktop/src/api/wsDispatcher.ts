@@ -80,7 +80,7 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
     switch (type) {
       case 'status':
         ss.setStatus(sessionId, p.status)
-        ss.setCompacting(sessionId, p.status === 'compacting')
+        ss.setCompacting(sessionId, p.status === 'compacting', msg.event.ts)
         if (p.status === 'interrupted' || p.status === 'failed') {
           ss.cancelRunningTools(sessionId)
         }
@@ -109,16 +109,22 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         })
         break
       case 'context_compacted':
-        ss.addCompactionDivider(sessionId, p.savedChars ?? 0)
+        ss.addCompactionDivider(sessionId, p.savedChars ?? 0, p.summaryChars, p.durationMs)
+        break
+      case 'queue_snapshot':
+        ss.setQueue(sessionId, p)
         break
       case 'user_message':
-        // swarm 板唤醒注入只用于驱动协调者模型，不在主对话里显示（留言只在留言板里看）
         if (p.injected === 'swarm') break
         if (typeof p.text === 'string') {
-          const names = Array.isArray(p.attachments)
-            ? p.attachments.map((a: any) => (typeof a?.name === 'string' && a.name ? a.name : '附件'))
+          const atts = Array.isArray(p.attachments)
+            ? p.attachments.map((a: any) => ({
+                name: typeof a?.name === 'string' && a.name ? a.name : '附件',
+                ...(typeof a?.mimeType === 'string' ? { mimeType: a.mimeType } : {}),
+                ...(typeof a?.dataUrl === 'string' ? { dataUrl: a.dataUrl } : {}),
+              }))
             : undefined
-          ss.addUser(sessionId, p.text, names)
+          ss.addUser(sessionId, p.text, atts, p.queueId, msg.event.ts)
         }
         break
       case 'content_start':
@@ -143,15 +149,31 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         ss.clearStreaming(sessionId)
         for (const block of p.message?.content ?? []) {
           if (block.type === 'text' && block.text) {
-            ss.addAssistantText(sessionId, block.text)
+            ss.addAssistantText(sessionId, block.text, msg.event.ts)
           } else if (block.type === 'tool_use') {
             ss.addToolCall(sessionId, block.id, block.name, block.input)
           }
         }
         break
       }
+      case 'tool_started':
+        ss.updateTool(sessionId, p.toolUseId, { startedAt: p.startedAt, ...(p.updatedInput && { input: p.updatedInput }) })
+        break
+      case 'tool_preview':
+        ss.updateTool(sessionId, p.toolUseId, { preview: p.snapshot })
+        break
       case 'tool_result':
-        ss.addToolResult(sessionId, p.toolUseId, p.content, p.isError)
+        ss.updateTool(sessionId, p.toolUseId, {
+          ...(p.startedAt != null && { startedAt: p.startedAt }),
+          finishedAt: p.finishedAt, durationMs: p.durationMs, preview: undefined,
+          result: {
+            content: p.content,
+            isError: p.isError,
+            outcome: p.outcome,
+            cancelled: p.outcome === 'cancelled',
+            ...(Array.isArray(p.images) && p.images.length > 0 ? { images: p.images } : {}),
+          },
+        })
         break
       case 'permission_request':
         ss.setPermission(sessionId, {
@@ -177,11 +199,18 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
       case 'plan_approval_resolved':
         ss.setPlan(sessionId, null)
         break
+      case 'permission_mode_changed':
+        // 运行时自发的模式切换（如计划批准后退出 plan）同步到 UI 胶囊。
+        // 仅当该会话是当前激活会话时更新全局设置，避免后台会话覆盖用户选择。
+        if (p.mode && useSessionStore.getState().activeId === sessionId) {
+          window.dispatchEvent(new CustomEvent('mutark:permission-mode', { detail: p.mode }))
+        }
+        break
       case 'agent_spawned':
         ts.upsertAgent(sessionId, { ...p })
         break
       case 'agent_status':
-        ts.setAgentStatus(sessionId, p.agentId, p.status)
+        ts.setAgentStatus(sessionId, p.agentId, p.status, p.detail)
         break
       case 'agent_message': {
         const item = {

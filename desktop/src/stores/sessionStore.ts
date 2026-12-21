@@ -7,6 +7,12 @@
 
 import { create } from 'zustand'
 
+export interface ChatAttachment {
+  name: string
+  mimeType?: string
+  dataUrl?: string
+}
+
 export interface ChatItem {
   id: string
   kind: 'user' | 'assistant_text' | 'tool_call' | 'system' | 'notice' | 'context_compacted'
@@ -14,11 +20,24 @@ export interface ChatItem {
   toolName?: string
   toolUseId?: string
   input?: Record<string, unknown>
-  result?: { content: string; isError: boolean; cancelled?: boolean }
+  startedAt?: number
+  finishedAt?: number
+  durationMs?: number
+  /** 消息时间戳（毫秒，来自事件 event.ts） */
+  ts?: number
+  summaryChars?: number
+  preview?: string
+  result?: {
+    content: string
+    isError: boolean
+    cancelled?: boolean
+    outcome?: string
+    images?: Array<{ name?: string; mediaType: string; data: string }>
+  }
   /** 压缩分隔条：被压缩掉的字符数 */
   savedChars?: number
-  /** 用户消息附带的文件名（仅用于气泡里展示"📎 附件"，模型内容另行注入） */
-  attachments?: string[]
+  /** 用户消息附带的附件（保留 name / mimeType / dataUrl，用于渲染图片缩略图与文件卡片） */
+  attachments?: ChatAttachment[]
 }
 
 export interface PermissionPrompt {
@@ -40,7 +59,13 @@ export interface PlanPrompt {
   plan: string
 }
 
+export interface QueueView {
+  items: Array<{ id: string; text: string; attachments?: Array<{ name?: string }>; steering?: boolean }>
+  paused: boolean
+}
+
 export interface SessionBucket {
+  queue: QueueView
   items: ChatItem[]
   runStatus: string
   pendingPermission: PermissionPrompt | null
@@ -60,6 +85,7 @@ export interface SessionBucket {
   contextThreshold: number
   /** 压缩进行中 */
   contextCompacting: boolean
+  compactingStartedAt?: number
   /** 正在流式输出的临时文本（content_delta 累积；收到 assistant_message 后清空定稿） */
   streamingText: string
   /** 正在流式输出的思考字数（thinking 增量；只用于占位提示，不展示原文） */
@@ -107,15 +133,15 @@ interface SessionState {
     sessionId: string,
     u: { usedTokens: number; windowTokens: number; thresholdTokens: number; source: string },
   ) => void
-  setCompacting: (sessionId: string, on: boolean) => void
-  /** 插入一条"上下文已自动压缩"分隔条 */
-  addCompactionDivider: (sessionId: string, savedChars: number) => void
+  setQueue: (sessionId: string, queue: QueueView) => void
+  setCompacting: (sessionId: string, on: boolean, ts?: number) => void
+  addCompactionDivider: (sessionId: string, savedChars: number, summaryChars?: number, durationMs?: number) => void
   /** 插入一条系统提示（如模型请求失败的详细原因） */
   addSystem: (sessionId: string, text: string) => void
   /** 插入一条中性提示（如达到最大轮数的安全停止） */
   addNotice: (sessionId: string, text: string) => void
-  addUser: (sessionId: string, text: string, attachments?: string[]) => void
-  addAssistantText: (sessionId: string, text: string) => void
+  addUser: (sessionId: string, text: string, attachments?: ChatAttachment[], queueId?: string, ts?: number) => void
+  addAssistantText: (sessionId: string, text: string, ts?: number) => void
   /** 批量追加流式增量（rAF 节流合并后的 text/thinking 增量） */
   appendStreamingBatch: (sessionId: string, textDelta: string, thinkingChars: number) => void
   /** 追加正文流式增量（content_delta, blockType=text）；收到 assistant_message 后清空 */
@@ -125,7 +151,7 @@ interface SessionState {
   /** 清空流式临时文本与思考占位（assistant_message 定稿 / 轮次结束时调用） */
   clearStreaming: (sessionId: string) => void
   addToolCall: (sessionId: string, toolUseId: string, name: string, input: unknown) => void
-  addToolResult: (sessionId: string, toolUseId: string, content: string, isError: boolean) => void
+  updateTool: (sessionId: string, toolUseId: string, patch: Partial<ChatItem>) => void
   setPermission: (sessionId: string, p: PermissionPrompt | null) => void
   setQuestion: (sessionId: string, q: AskPrompt | null) => void
   setTodos: (sessionId: string, todos: TodoItem[]) => void
@@ -138,6 +164,7 @@ let itemSeq = 0
 const nextId = () => `item-${++itemSeq}`
 
 const EMPTY_BUCKET: SessionBucket = Object.freeze({
+  queue: { items: [], paused: false },
   items: [],
   runStatus: 'idle',
   pendingPermission: null,
@@ -150,6 +177,7 @@ const EMPTY_BUCKET: SessionBucket = Object.freeze({
   contextSource: '',
   contextThreshold: 0,
   contextCompacting: false,
+  compactingStartedAt: undefined,
   streamingText: '',
   streamingThinking: 0,
   todos: [],
@@ -246,13 +274,21 @@ export const useSessionStore = create<SessionState>((set, get) => {
         contextSource: u.source,
       })),
 
-    setCompacting: (id, on) => updateBucket(id, b => ({ ...b, contextCompacting: on })),
+    setCompacting: (id, on, ts) => updateBucket(id, b => ({
+      ...b,
+      contextCompacting: on,
+      compactingStartedAt: on ? b.compactingStartedAt ?? ts ?? Date.now() : undefined,
+    })),
 
-    addCompactionDivider: (id, savedChars) =>
+    addCompactionDivider: (id, savedChars, summaryChars, durationMs) =>
       updateBucket(id, b => ({
         ...b,
-        items: [...b.items, { id: nextId(), kind: 'context_compacted', savedChars }],
+        contextCompacting: false,
+        compactingStartedAt: undefined,
+        items: [...b.items, { id: nextId(), kind: 'context_compacted', savedChars, summaryChars, durationMs }],
       })),
+
+    setQueue: (id, queue) => updateBucket(id, b => ({ ...b, queue })),
 
     addSystem: (id, text) =>
       updateBucket(id, b => ({
@@ -266,16 +302,19 @@ export const useSessionStore = create<SessionState>((set, get) => {
         items: [...b.items, { id: nextId(), kind: 'notice', text }],
       })),
 
-    addUser: (id, text, attachments) =>
+    addUser: (id, text, attachments, queueId, ts) =>
       updateBucket(id, b => ({
         ...b,
-        items: [...b.items, { id: nextId(), kind: 'user', text, ...(attachments && attachments.length ? { attachments } : {}) }],
+        queue: queueId && b.queue.items.length
+          ? { ...b.queue, items: b.queue.items.filter(item => item.id !== queueId) }
+          : b.queue,
+        items: [...b.items, { id: nextId(), kind: 'user', text, ts: ts ?? Date.now(), ...(attachments && attachments.length ? { attachments } : {}) }],
       })),
 
-    addAssistantText: (id, text) =>
+    addAssistantText: (id, text, ts) =>
       updateBucket(id, b => ({
         ...b,
-        items: [...b.items, { id: nextId(), kind: 'assistant_text', text }],
+        items: [...b.items, { id: nextId(), kind: 'assistant_text', text, ts: ts ?? Date.now() }],
       })),
 
     appendStreamingBatch: (id, textDelta, thinkingChars) =>
@@ -305,13 +344,18 @@ export const useSessionStore = create<SessionState>((set, get) => {
         ],
       })),
 
-    addToolResult: (id, toolUseId, content, isError) =>
-      updateBucket(id, b => ({
-        ...b,
-        items: b.items.map(it =>
-          it.kind === 'tool_call' && it.toolUseId === toolUseId ? { ...it, result: { content, isError } } : it,
-        ),
-      })),
+    updateTool: (id, toolUseId, patch) =>
+      updateBucket(id, b => {
+        for (let i = b.items.length - 1; i >= 0; i--) {
+          const item = b.items[i]!
+          if (item.kind !== 'tool_call' || item.toolUseId !== toolUseId) continue
+          if (item.result && !(item.result.cancelled && patch.result?.cancelled)) return b
+          const items = b.items.slice()
+          items[i] = { ...item, ...patch }
+          return { ...b, items }
+        }
+        return b
+      }),
 
     setPermission: (id, p) => updateBucket(id, b => ({ ...b, pendingPermission: p })),
     setQuestion: (id, q) => updateBucket(id, b => ({ ...b, pendingQuestion: q })),

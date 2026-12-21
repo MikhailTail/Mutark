@@ -16,6 +16,8 @@ export type ToolCategory = 'read' | 'write' | 'shell'
 
 /** 工具执行上下文：只暴露工具真正需要的东西 */
 export interface ToolContext {
+  toolUseId?: string
+  previewOutput?: (snapshot: string) => void
   /** 当前 agent 的工作目录（worktree 隔离时为 worktree 路径） */
   cwd: string
   /**
@@ -28,6 +30,7 @@ export interface ToolContext {
   /** 可选的权限请求回调（由 runtime 注入） */
   requestPermission?: (req: {
     toolName: string
+    toolUseId?: string
     displayName: string
     input: Record<string, unknown>
     /** 发起请求的 agent（子 agent 冒泡审批时用于标明是谁） */

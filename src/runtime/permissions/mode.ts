@@ -30,6 +30,11 @@ export interface ToolDescriptor {
   isReadOnly: boolean
   /** 类别 */
   category: 'read' | 'write' | 'shell'
+  /**
+   * 命令有越出工作目录的迹象（..、cwd 外绝对路径、git -C、Set-Location 等）。
+   * 置位时即使在 bypassPermissions 下也强制弹确认——Bash 不是沙箱。
+   */
+  risky?: boolean
 }
 
 export type PermissionDecision =
@@ -41,6 +46,12 @@ export type PermissionDecision =
 export function decidePermission(mode: PermissionMode, tool: ToolDescriptor): PermissionDecision {
   // 只读工具：任何模式都直接放行
   if (tool.isReadOnly || tool.category === 'read') return { kind: 'allow' }
+
+  // 有越界迹象的 shell 命令：任何模式都要用户确认（dontAsk 下直接拒绝）
+  if (tool.risky) {
+    if (mode === 'dontAsk') return { kind: 'deny', reason: '命令疑似越出工作目录，且当前模式（dontAsk）不允许确认执行' }
+    return { kind: 'ask' }
+  }
 
   switch (mode) {
     case 'bypassPermissions':

@@ -8,8 +8,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionRow } from '../../api/client'
 import { RichSelect, type RichOption } from './RichSelect'
 import { SlashMenu } from './SlashMenu'
+import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { useSkillStore } from '../../stores/skillStore'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSend } from '../../components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconArrowUp, FileIcon } from '../../components/icons'
 import { ModelIcon } from '../../components/BrandIcon'
 
 /** 权限模式选项（与主对话工具栏一致） */
@@ -84,6 +85,16 @@ export function WelcomeScreen({
   const [files, setFiles] = useState<Attachment[]>([])
   const fileRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // 自动调整欢迎页输入框高度（随内容拉高至 220px 后滚动）
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const maxH = 220
+    const nextH = Math.min(maxH, Math.max(66, el.scrollHeight))
+    el.style.height = `${nextH}px`
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+  }, [text])
   /** 斜杠命令面板状态（与主输入栏一致） */
   const [slashQuery, setSlashQuery] = useState<string | null>(null)
   const [slashIdx, setSlashIdx] = useState(0)
@@ -148,10 +159,7 @@ export function WelcomeScreen({
   const addFiles = (list: FileList | File[] | null) => {
     if (!list) return
     const MAX_FILES = 8
-    const MAX_BYTES = 20 * 1024 * 1024
-    const accepted = Array.from(list)
-      .slice(0, MAX_FILES - files.length)
-      .filter(f => f.size <= MAX_BYTES)
+    const accepted = Array.from(list).slice(0, MAX_FILES - files.length)
     void Promise.all(
       accepted.map(
         f =>
@@ -213,16 +221,44 @@ export function WelcomeScreen({
           )}
           {files.length > 0 && (
             <div className="composer-files">
-              {files.map((f, i) => (
-                <span key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
-                  <span className="cfc-name">
-                    {f.mimeType.startsWith('image/') ? '🖼' : f.mimeType === 'application/pdf' ? '📄' : '📎'} {f.name}
-                  </span>
-                  <button type="button" className="cfc-del" title="移除" onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}>
-                    ×
-                  </button>
-                </span>
-              ))}
+              {files.map((f, i) => {
+                const isImg = f.mimeType.startsWith('image/') || f.dataUrl.startsWith('data:image/')
+                if (isImg) {
+                  return (
+                    <div key={`${f.name}-${i}`} className="composer-img-chip" title={f.name}>
+                      <img src={f.dataUrl} alt={f.name} />
+                      <button
+                        type="button"
+                        className="cic-del"
+                        title="移除图片"
+                        aria-label="移除图片"
+                        onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                }
+                const dot = f.name.lastIndexOf('.')
+                const ext = dot >= 0 ? f.name.slice(dot + 1).toLowerCase() : ''
+                return (
+                  <div key={`${f.name}-${i}`} className="composer-file-chip" title={f.name}>
+                    <span className="cfc-ico">
+                      <FileIcon ext={ext} size={14} />
+                    </span>
+                    <span className="cfc-name">{f.name}</span>
+                    <button
+                      type="button"
+                      className="cfc-del"
+                      title="移除"
+                      aria-label="移除"
+                      onClick={() => setFiles(prev => prev.filter((_, idx) => idx !== i))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           )}
           <textarea
@@ -274,31 +310,59 @@ export function WelcomeScreen({
             <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
           )}
           <div className="welcome-composer-foot">
-            <div className="welcome-tools">
-              <button type="button" className="composer-icon-btn" title="添加文件" onClick={() => fileRef.current?.click()}>
-                +
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                multiple
-                className="composer-file-input"
-                onChange={e => {
-                  addFiles(e.target.files)
-                  e.target.value = ''
-                }}
-              />
+            <ComposerPlusMenu
+              baseUrl={baseUrl}
+              cwd={cwd}
+              onAddFiles={() => fileRef.current?.click()}
+              onPickSkill={name => pickSkill(name)}
+              onTriggerSlash={() => {
+                onTextChange('/')
+                requestAnimationFrame(() => {
+                  const el = textareaRef.current
+                  if (!el) return
+                  el.focus()
+                  el.setSelectionRange(1, 1)
+                })
+              }}
+            />
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              className="composer-file-input"
+              onChange={e => {
+                addFiles(e.target.files)
+                e.target.value = ''
+              }}
+            />
+            <div className="composer-spacer" />
+            <div className="composer-chips">
               <RichSelect
                 direction="down"
                 value={permissionMode}
                 options={PERMISSION_OPTIONS}
                 onChange={onChangePermissionMode}
-                triggerIcon={PERMISSION_OPTIONS.find(o => o.value === permissionMode)?.icon}
+                triggerIcon={
+                  <span
+                    className={`composer-perm-dot ${
+                      permissionMode === 'bypassPermissions'
+                        ? 'danger'
+                        : permissionMode === 'plan'
+                          ? 'warn'
+                          : permissionMode === 'acceptEdits'
+                            ? 'accent'
+                            : permissionMode === 'dontAsk'
+                              ? 'muted'
+                              : 'ok'
+                    }`}
+                  />
+                }
                 triggerLabel={PERMISSION_LABEL[permissionMode] ?? '权限'}
                 title="执行权限策略"
               />
               <RichSelect
                 direction="down"
+                variant="ghost"
                 value={activeModel}
                 options={modelOpts}
                 onChange={onChangeModel}
@@ -306,14 +370,16 @@ export function WelcomeScreen({
                   <ModelIcon
                     model={activeModel}
                     providerName={modelChoices.find(c => c.model === activeModel)?.provider}
-                    size={16}
+                    size={15}
                   />
                 }
                 triggerLabel={activeModel}
                 title="选择模型"
               />
+              <span className="composer-divider" aria-hidden="true" />
               <RichSelect
                 direction="down"
+                variant="ghost"
                 value={reasoning == null ? 'off' : String(reasoning)}
                 options={[
                   { value: 'off', label: '默认' },
@@ -324,18 +390,18 @@ export function WelcomeScreen({
                   { value: '4', label: '最大' },
                 ]}
                 onChange={v => onChangeReasoning(v === 'off' ? null : Number(v))}
-                triggerIcon={<IconBolt />}
-                triggerLabel={reasoning == null ? '推理' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '推理'}
+                triggerLabel={reasoning == null ? '默认' : ['低', '中', '高', '极高', '最大'][reasoning] ?? '默认'}
                 title="推理强度（仅对支持思考/推理的模型生效）"
               />
             </div>
             <button
-              className="welcome-send"
+              className="composer-send send"
               onClick={submit}
               disabled={!text.trim() && files.length === 0 && !activeSkill}
               title="开始新对话"
+              aria-label="发送"
             >
-              <IconSend size={20} />
+              <IconArrowUp size={16} />
             </button>
           </div>
         </div>

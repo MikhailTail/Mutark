@@ -14,7 +14,7 @@
  * 风格同 skillApi：返回 Response 或 null（不处理则继续由上层 404）。
  */
 
-import { loadInstalledPlugins, uninstallPlugin } from '../plugins/registry.js'
+import { loadInstalledPlugins, uninstallPlugin, assertSafeId } from '../plugins/registry.js'
 import { listConnectors, prepareConnector, authenticateConnector, removeConnector, connectorSkillPreview } from '../plugins/connectors.js'
 import type { SessionManager } from './SessionManager.js'
 
@@ -64,6 +64,11 @@ export async function handlePluginsHttp(
       }
       const body = await readJson<{ name?: string }>(req)
       if (!body?.name) return json({ error: '缺少 name' }, 400, corsHeaders)
+      try {
+        assertSafeId(body.name)
+      } catch (err) {
+        return json({ error: (err as Error).message }, 400, corsHeaders)
+      }
       if (kind === 'enable' || kind === 'disable') {
         const ok = manager.setPluginEnabled(body.name, kind === 'enable')
         if (!ok) return json({ error: '插件不存在' }, 404, corsHeaders)

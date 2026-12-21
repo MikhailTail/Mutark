@@ -57,7 +57,7 @@ export function createOrchestratorTools(orch: AgentOrchestrator, registry: Agent
       maxTurns: z.number().int().min(1).optional().describe('该成员本回合最大轮数（缺省不限制）'),
     }),
     displayName: i => `Spawn agent: ${i.name}`,
-    async execute(input) {
+    async execute(input, ctx) {
       // 计划待审期间禁止派发：以 isError 返回，避免模型误以为已派出
       if (orch.hasPendingPlan()) {
         return { content: '有团队计划待审批，请等用户批准后再派发成员。', isError: true }
@@ -84,6 +84,7 @@ export function createOrchestratorTools(orch: AgentOrchestrator, registry: Agent
         toolSpec,
         systemPrompt: def?.systemPrompt,
         permissionMode: def?.permissionMode,
+        parentToolUseId: ctx.toolUseId,
       })
       return { content: out || '（子 agent 完成，无文本输出）', isError: false }
     },
