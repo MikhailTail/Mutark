@@ -75,6 +75,7 @@ using System.Text;
 public static class MutarkDesktop {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
@@ -118,6 +119,15 @@ public static class MutarkDesktop {
       inputs[i * 2 + 1].U.ki.dwFlags = 0x0004 | 0x0002; // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
     }
     SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
+  public static void PressVkCombo(byte[] modifiers, byte key) {
+    const KEYUP = 0x0002;
+    foreach (byte m in modifiers) { keybd_event(m, 0, 0, UIntPtr.Zero); }
+    keybd_event(key, 0, 0, UIntPtr.Zero);
+    System.Threading.Thread.Sleep(35);
+    keybd_event(key, 0, KEYUP, UIntPtr.Zero);
+    for (int i = modifiers.Length - 1; i >= 0; i--) { keybd_event(modifiers[i], 0, KEYUP, UIntPtr.Zero); }
   }
 
   public static string ForegroundTitle() {
@@ -295,6 +305,31 @@ $txt = [System.Text.Encoding]::UTF8.GetString($bytes)
   await runPowerShell(ps)
 }
 
+const VK_MAP: Record<string, number> = {
+  win: 0x5B, lwin: 0x5B, rwin: 0x5C, meta: 0x5B, super: 0x5B, cmd: 0x5B,
+  ctrl: 0x11, control: 0x11,
+  alt: 0x12,
+  shift: 0x10,
+  enter: 0x0D, return: 0x0D,
+  tab: 0x09,
+  esc: 0x1B, escape: 0x1B,
+  backspace: 0x08, bs: 0x08,
+  delete: 0x2E, del: 0x2E,
+  space: 0x20,
+  up: 0x26, down: 0x28, left: 0x25, right: 0x27,
+  home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22,
+  f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75,
+  f7: 0x76, f8: 0x77, f9: 0x78, f10: 0x79, f11: 0x7A, f12: 0x7B,
+}
+
+function keyToVk(k: string): number | null {
+  const lower = k.trim().toLowerCase()
+  if (lower in VK_MAP) return VK_MAP[lower]!
+  if (/^[a-z]$/.test(lower)) return lower.toUpperCase().charCodeAt(0)
+  if (/^[0-9]$/.test(lower)) return lower.charCodeAt(0)
+  return null
+}
+
 function mapKeyToSendKeys(key: string): string {
   const k = key.trim().toLowerCase()
   const specials: Record<string, string> = {
@@ -337,6 +372,23 @@ function mapKeyToSendKeys(key: string): string {
 export async function pressKey(key: string, config: ComputerUseConfig): Promise<void> {
   ensureSupported()
   await assertForegroundAllowed(config)
+  const parts = key.trim().toLowerCase().split('+').map(s => s.trim()).filter(Boolean)
+  const hasWinMod = parts.some(p => p === 'win' || p === 'lwin' || p === 'rwin' || p === 'meta' || p === 'super' || p === 'cmd')
+  if (hasWinMod) {
+    const main = parts[parts.length - 1]!
+    const mainVk = keyToVk(main)
+    if (mainVk == null) throw new Error(`不支持的按键: ${main}`)
+    const modVks: number[] = []
+    for (const mod of parts.slice(0, -1)) {
+      const vk = keyToVk(mod)
+      if (vk == null) throw new Error(`不支持的修饰键: ${mod}`)
+      modVks.push(vk)
+    }
+    const modsLiteral = modVks.length ? `[byte[]]@(${modVks.join(',')})` : '[byte[]]@()'
+    const ps = `${WIN32_PREAMBLE}\n[MutarkDesktop]::PressVkCombo(${modsLiteral}, ${mainVk})`
+    await runPowerShell(ps)
+    return
+  }
   const sendKey = mapKeyToSendKeys(key).replace(/'/g, "''")
   const ps = `${WIN32_PREAMBLE}\n[System.Windows.Forms.SendKeys]::SendWait('${sendKey}')`
   await runPowerShell(ps)
