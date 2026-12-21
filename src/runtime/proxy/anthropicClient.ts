@@ -7,6 +7,7 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import type { ModelClient, ModelRequest, ModelStreamEvent, StreamUsage } from './types.js'
+import { getAiRequestTimeoutMs } from '../persist/runtimeSettings.js'
 
 export interface AnthropicClientOptions {
   apiKey: string
@@ -52,7 +53,11 @@ export class AnthropicModelClient implements ModelClient {
         ...(thinking ? { thinking } : {}),
         stream: true,
       },
-      { signal: req.signal },
+      {
+        signal: req.signal
+          ? AbortSignal.any([req.signal, AbortSignal.timeout(getAiRequestTimeoutMs())])
+          : AbortSignal.timeout(getAiRequestTimeoutMs()),
+      },
     )
 
     // 累积每个块的 tool_use 输入 JSON 片段

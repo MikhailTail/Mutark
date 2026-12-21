@@ -63,15 +63,22 @@ export function RichSelect({
 
   const current = options.find(o => o.value === value)
 
-  // 展开时计算位置（优先向上，空间不足则向下）
+  // 展开时计算位置（尊重 direction 偏好；空间不足时自动翻转）
   useEffect(() => {
     if (!open || !rootRef.current) return
     const r = rootRef.current.getBoundingClientRect()
     const estHeight = Math.min(300, options.length * 54 + 12)
-    const openUp = r.top - estHeight > 8
+    const spaceBelow = window.innerHeight - r.bottom - 8
+    const spaceAbove = r.top - 8
+    const openUp =
+      direction === 'down'
+        ? spaceBelow < Math.min(180, estHeight) && spaceAbove > spaceBelow
+        : spaceAbove >= Math.min(180, estHeight) || spaceAbove > spaceBelow
     setPos({
       left: Math.max(8, Math.min(r.left, window.innerWidth - 280 - 8)),
-      ...(openUp ? { bottom: window.innerHeight - r.top + 8 } : { top: r.bottom + 6 }),
+      ...(openUp
+        ? { bottom: window.innerHeight - r.top + 8, top: undefined }
+        : { top: r.bottom + 6, bottom: undefined }),
       minWidth: Math.max(260, r.width),
     })
   }, [open, options.length, direction])
@@ -124,8 +131,8 @@ export function RichSelect({
             style={{
               position: 'fixed',
               left: pos.left,
-              top: pos.top,
-              bottom: pos.bottom,
+              top: pos.top ?? 'auto',
+              bottom: pos.bottom ?? 'auto',
               right: 'auto',
               minWidth: pos.minWidth,
             }}

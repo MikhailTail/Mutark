@@ -333,7 +333,17 @@ export function App() {
     } catch {
       /* ignore */
     }
+    return () => {
+      /* noop */
+    }
   }, [tabs, bootSettled, settingsOpen])
+
+  // 当仅剩「设置」tab 且没有任何会话 tab 时，自动激活设置页（避免误落回欢迎页）
+  useEffect(() => {
+    if (settingsOpen && tabs.length === 0 && !settingsActive) {
+      setSettingsActive(true)
+    }
+  }, [settingsOpen, tabs.length, settingsActive])
 
   const teamAgents = useTeamAgents()
   const teamTasks = useTeamTasks()
@@ -648,6 +658,7 @@ export function App() {
       setConnected(false)
       setView('chat')
       setSelectedAgent(null)
+      if (settingsOpen) setSettingsActive(true)
     }
   }
 
@@ -1132,6 +1143,12 @@ export function App() {
             usePlanStore.getState().removeSession(sessionId)
             useSwarmStore.getState().removeSession(sessionId)
             setSessions(prev => prev.filter(s => s.id !== sessionId))
+            if (useSessionStore.getState().tabs.length === 0) {
+              setConnected(false)
+              setView('chat')
+              setSelectedAgent(null)
+              if (settingsOpen) setSettingsActive(true)
+            }
           }}
         />
         )}

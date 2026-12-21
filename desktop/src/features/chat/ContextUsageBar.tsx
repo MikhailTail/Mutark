@@ -119,7 +119,7 @@ export function ContextUsagePopover({
         ref={triggerRef}
         type="button"
         className={`composer-ctx-btn ${tone} ${open ? 'active' : ''}`}
-        title={hasCtx ? `上下文剩余 ${remPct}%（点击查看明细）` : '上下文用量（暂无数据）'}
+        title={hasCtx ? `上下文已用 ${usedPct}%（点击查看明细）` : '上下文用量（暂无数据）'}
         disabled={!hasCtx}
         aria-expanded={open}
         onClick={() => setOpen(v => !v)}
@@ -140,7 +140,7 @@ export function ContextUsagePopover({
             />
           )}
         </svg>
-        <span className="composer-ctx-text">{hasCtx ? `${remPct}%` : '--'}</span>
+        <span className="composer-ctx-text">{hasCtx ? `${usedPct}%` : '--'}</span>
       </button>
 
       {open &&
@@ -161,14 +161,14 @@ export function ContextUsagePopover({
 
             <div className="ctx-pop-remain">
               <div className="ctx-pop-remain-row">
-                <span className="ctx-pop-label">剩余</span>
-                <span className={`ctx-pop-big ${tone}`}>{remPct}%</span>
+                <span className="ctx-pop-label">已使用</span>
+                <span className={`ctx-pop-big ${tone}`}>{usedPct}%</span>
               </div>
               <div className="ctx-pop-bar" aria-hidden="true">
                 <div className={`ctx-pop-fill ${tone}`} style={{ width: `${usedPct}%` }} />
               </div>
               <div className="ctx-pop-sub">
-                已使用 {fmt(used)} ({usedPct}%) · 窗口 {fmt(win)}
+                已使用 {fmt(used)} · 剩余 {fmt(remaining)} ({remPct}%) · 窗口 {fmt(win)}
               </div>
             </div>
 

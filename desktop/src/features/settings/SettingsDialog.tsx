@@ -17,6 +17,8 @@ import { BrowserUseTab } from './BrowserUseTab'
 import { McpTab } from './McpTab'
 import { MemoryTab } from './MemoryTab'
 import { StorageTab } from './StorageTab'
+import { SessionSettingsExtras } from './SessionSettingsExtras'
+import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
 const SKILL_SOURCE_LABEL: Record<string, string> = {
@@ -587,6 +589,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               </label>
             )}
             {window.mutarkHost?.getCloseAction && <CloseActionField />}
+            <SessionSettingsExtras baseUrl={props.baseUrl} />
           </section>
           )}
         </div>
@@ -732,7 +735,11 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
             </button>
           </div>
         </div>
-        {isOpen && detail && <pre className="skill-body">{detail.body || '（空）'}</pre>}
+        {isOpen && detail && (
+          <div className="skill-body skill-body-md">
+            {detail.body ? <MarkdownContent content={detail.body} /> : '（空）'}
+          </div>
+        )}
       </div>
     )
   }

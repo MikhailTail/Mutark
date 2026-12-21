@@ -91,6 +91,7 @@ export class SessionManager {
   private eventLogs = new Map<string, EventLog>()
   private subscribers = new Map<string, Set<Subscriber>>()
   private sessionCwd = new Map<string, string>()
+  private sessionModelInfo = new Map<string, { model: string; providerId?: string }>()
   private baseDir: string
   private db: IndexDb
   private closed = false
@@ -275,7 +276,7 @@ export class SessionManager {
       allowedRoots: resolveAllowedRoots(params.provider),
       modelClient,
       tools: [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool],
-      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 8192,
       emitAgentSpawned: p => {
@@ -372,7 +373,7 @@ export class SessionManager {
       modelClient,
       tools,
       toolSpec: {},
-      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 8192,
       permissionMode: params.permissionMode,
@@ -405,6 +406,10 @@ export class SessionManager {
     this.sessions.set(sessionId, runner)
     this.orchestrators.set(sessionId, orchestrator)
     this.sessionCwd.set(sessionId, params.cwd)
+    this.sessionModelInfo.set(sessionId, {
+      model: params.model ?? params.provider.defaultModel,
+      providerId: params.provider.providerId,
+    })
 
     // Swarm（对齐 Antigravity native swarm）：会话级互斥的第二种多 Agent 模式。
     // 未启用 flag 时不创建，legacy 行为完全不变。
@@ -418,7 +423,7 @@ export class SessionManager {
           // 完整 legacy 工具集：退出 swarm 时原样恢复；进入 swarm 时由 SwarmManager 过滤掉编排工具
           coordinatorBaseTools: tools,
           memberBaseTools: [...getBuiltinTools(), SkillTool],
-          baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt),
+          baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model, providerId: params.provider.providerId }),
           model,
           maxTokens: 8192,
           contextWindow,
@@ -994,12 +999,10 @@ export class SessionManager {
     const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
     if (!rec) return false
     setSkillEnabledCfg(skillBaseDir(), name, enabled)
-    const base = defaultSystemPrompt()
-    // 对每个已打开会话，按各自 cwd 重算提示并热更新（不丢历史）
+    // 对每个已打开会话，按各自 cwd 与模型信息重算提示并热更新（不丢历史）
     for (const [sid, runner] of this.sessions) {
       const scwd = this.sessionCwd.get(sid) ?? cwd
-      const b = skillsBlock(scwd)
-      const p = b ? `${base}\n\n${b}` : base
+      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
       try {
         const tp = runner.getToolsAndPrompt()
         runner.setToolsAndPrompt(tp.tools, p)
@@ -1017,7 +1020,7 @@ export class SessionManager {
     const mcpTools = createMcpTools(this.mcpManager)
     for (const [sid, runner] of this.sessions) {
       const scwd = this.sessionCwd.get(sid) ?? process.cwd()
-      const p = composeSystemPrompt(scwd)
+      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
       try {
         const tp = runner.getToolsAndPrompt()
         const nonMcpTools = tp.tools.filter(t => !t.name.startsWith('mcp__'))
@@ -1431,15 +1434,31 @@ function makeMemoryExtractor(
   }
 }
 
+export interface SessionModelInfo {
+  model: string
+  providerId?: string
+}
+
 /** 基础系统提示（不含技能清单） */
-export function defaultSystemPrompt(): string {
+export function defaultSystemPrompt(modelInfo?: SessionModelInfo): string {
+  const isWin = process.platform === 'win32'
+  const envLine = isWin
+    ? '当前运行环境：Windows，Bash 工具直接执行 Windows PowerShell 5.1 命令（不是 git-bash / WSL / pwsh 7）。规则：(1) 不要再嵌套 `powershell -Command`；(2) 不要使用 `&&` 或 `||`，请用 `;` 并检查 `$LASTEXITCODE` / `$?`；(3) 不要使用 `head` / `tail` / `grep` / `rm -rf` / `date +"..."` 等 POSIX 命令，请用 `Select-Object -First/-Last`、`Select-String`、`Remove-Item -Recurse -Force`、`Get-Date -Format "yyyy-MM-dd HH:mm:ss"`；(4) `timeout` 参数单位为秒（默认 120，最大 600）。'
+    : `当前运行环境：${process.platform}，Bash 工具执行 bash -lc；\`timeout\` 参数单位为秒（默认 120，最大 600）。`
+
+  const modelLine = modelInfo?.model
+    ? `当前实际使用的模型：${modelInfo.model}${modelInfo.providerId ? `（供应商：${modelInfo.providerId}）` : ''}。当用户询问你是什么模型或身份时，请以该真实模型为准如实回答，不要自称 Claude 或其他未使用的模型。`
+    : '当用户询问你是什么模型或身份时，请如实回答你当前实际运行的模型，不要默认自称 Claude。'
+
   return [
     '你是 Mutark 的编程助手，运行在用户本机的桌面应用中。',
-    '你可以读写文件、执行命令来完成软件工程任务。',
+    modelLine,
+    envLine,
+    '你可以读写文件、执行命令来完成软件工程任务。读取、写入、修改和搜索文件时优先使用 Read / Write / Edit / Glob / Grep 专用工具，尽量一次构造正确参数避免无谓重试。',
     '修改文件前会由系统向用户请求批准。',
     '需要澄清需求时用 AskUserQuestion 向用户提问（选项+自定义）。',
     '当用户表达了长期有效的偏好、约定、项目规范或重要决策时，你也可以主动调用 Memory 工具（save）保存为全局或项目级记忆。',
-    '在 Windows 上通过 Bash 调用 `powershell -Command` 时，不要在双引号里直接写 `$var`（会被 bash 提前展开成空字符串），应改用单引号或 `\\$var`；窗口最大化/分屏等快捷键优先直接用 ComputerUse `key_press`（支持 `win+up` 等组合键）。',
+    '窗口最大化/分屏等快捷键优先直接用 ComputerUse `key_press`（支持 `win+up` 等组合键）。',
     '当你需要多条互不依赖的只读信息（读多个文件、查多个路径、跑多条只读命令）时，尽量在同一个回合里一次性并行发起所有调用，不要一条一条串行探测——每次串行往返都会额外消耗一次模型请求。',
     '在计划模式（permission mode = plan）下：你只能只读探索，先充分调研并写出完整的实施计划，然后调用 ExitPlanMode 把计划提交给用户审批；用户批准后才可开始实施，被拒绝则按用户反馈修订计划后再次提交。',
   ].join('\n')
@@ -1500,8 +1519,8 @@ function pluginRulesBlock(): string {
 }
 
 /** 拼接基础提示 + 插件规则 + 技能清单 + 持久化记忆 */
-function composeSystemPrompt(cwd: string, custom?: string): string {
-  const base = custom ?? defaultSystemPrompt()
+function composeSystemPrompt(cwd: string, custom?: string, modelInfo?: SessionModelInfo): string {
+  const base = custom ?? defaultSystemPrompt(modelInfo)
   const parts = [base]
   const rulesTxt = pluginRulesBlock()
   if (rulesTxt) parts.push(rulesTxt)

@@ -326,16 +326,53 @@ async function readBashStream(reader: ReadableStreamDefaultReader<Uint8Array>, o
   }
 }
 
+const IS_WIN = process.platform === 'win32'
+
+function normalizeBashTimeoutSec(raw?: number): number {
+  if (raw == null || !Number.isFinite(raw) || raw <= 0) return 120
+  // 兼容模型偶尔按毫秒传 timeout（如 300000 → 300s）
+  const asSec = raw > 600 ? Math.round(raw / 1000) : raw
+  return Math.min(600, Math.max(1, asSec))
+}
+
+function powerShellFailureHint(stderr: string, command: string): string {
+  if (!IS_WIN) return ''
+  const hints: string[] = []
+  if (/not a valid statement separator/i.test(stderr) || /\s(&&|\|\|)\s/.test(command)) {
+    hints.push('PowerShell 5.1 不支持 && / ||，请改用 `;` 并检查 `$LASTEXITCODE` / `$?`。')
+  }
+  if (/is not recognized as the name of a cmdlet/i.test(stderr)) {
+    if (/\b(head|tail)\b/.test(command)) {
+      hints.push('PowerShell 5.1 没有 head/tail，请改用 `Select-Object -First N` / `Select-Object -Last N`。')
+    }
+    if (/\bgrep\b/.test(command)) {
+      hints.push('PowerShell 5.1 没有 grep，请改用 `Select-String` 或优先使用 Grep 工具。')
+    }
+  }
+  if (/Get-Date\s*:\s*Cannot bind parameter 'Date'/i.test(stderr)) {
+    hints.push('PowerShell 中获取日期请用 `Get-Date -Format "yyyy-MM-dd HH:mm:ss"`，不要使用 `date +"..."`。')
+  }
+  if (/^\s*powershell(\.exe)?\b.*-Command\b/i.test(command)) {
+    hints.push('当前 Bash 工具在 Windows 上本身就是 PowerShell 5.1，无需再嵌套 `powershell -Command`，直接写命令即可。')
+  }
+  return hints.length > 0 ? `\n[提示] ${hints.join(' ')}` : ''
+}
+
 export const BashTool: Tool<{ command: string; description?: string; timeout?: number }> = {
   name: 'Bash',
-  description:
-    '在工作目录执行 shell 命令，返回 stdout+stderr 与退出码。timeout 单位为秒（可选，默认 120，最大 600）。注意：Bash 不是安全沙箱，只做静态检查（cd 越界直接拒绝；包含 ..、cwd 外绝对路径、git -C、Set-Location/pushd、cmd /c 的命令会强制要求用户确认）。读取/写入越界路径请使用 Read/Write 工具（它们有严格的工作目录校验）。',
+  description: IS_WIN
+    ? '在工作目录直接执行 Windows PowerShell 5.1 命令，返回 stdout+stderr 与退出码。' +
+      '重要规则：(1) 当前已是 PowerShell 5.1，不要再嵌套 `powershell -Command`；' +
+      '(2) 不支持 `&&` / `||`，请用 `;` 并检查 `$LASTEXITCODE`；' +
+      '(3) 不要用 POSIX 命令/参数（如 `head`、`tail`、`grep`、`rm -rf`、`date +"..."`），请用 `Select-Object -First/-Last`、`Select-String`、`Remove-Item -Recurse -Force`、`Get-Date -Format "yyyy-MM-dd HH:mm:ss"`；' +
+      '(4) 读写搜索文件优先使用 Read/Write/Edit/Glob/Grep 工具；' +
+      '(5) timeout 单位为秒（默认 120，最大 600）。'
+    : '在工作目录执行 shell 命令（bash -lc），返回 stdout+stderr 与退出码。timeout 单位为秒（可选，默认 120，最大 600）。读写搜索文件优先使用 Read/Write/Edit/Glob/Grep 工具。',
   category: 'shell',
   isReadOnly: false,
   inputSchema: z.object({
     command: z.string(),
     description: z.string().optional().describe('简短说明命令用途，仅供界面展示'),
-    /** 超时（秒）；默认 120，上限 600。此前按毫秒处理导致长命令被秒杀（exit 143）。 */
     timeout: z.number().int().positive().optional().describe('超时时间（秒），默认 120，最大 600'),
   }),
   displayName: i => `Bash: ${i.command.slice(0, 80)}`,
@@ -349,11 +386,12 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
         isError: true,
       }
     }
-    // 平台感知：Windows 用原生 PowerShell（避免误用 WSL/git-bash 导致路径变 /mnt/...、环境变 Linux）；
-    // 非 Windows 用 bash。这样 agent 看到的就是真实的 Windows 工作目录。
-    const isWin = process.platform === 'win32'
-    const argv = isWin
-      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', input.command]
+    // 平台感知：Windows 用原生 PowerShell 5.1（并强制 UTF-8 输出避免中文乱码）；非 Windows 用 bash。
+    const psScript = IS_WIN
+      ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${input.command}`
+      : input.command
+    const argv = IS_WIN
+      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', psScript]
       : ['bash', '-lc', input.command]
     if (ctx.signal.aborted) return { content: '已中止', isError: true }
     const proc = Bun.spawn(argv, {
@@ -361,9 +399,7 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    // input.timeout 单位是**秒**（默认 120s，夹在 1s..600s）；转毫秒。
-    // 历史上的 bug：直接当毫秒用，模型传 60/180 → 60/180ms 即被 kill，表现为 exit 143。
-    const timeoutSec = Math.min(600, Math.max(1, input.timeout ?? 120))
+    const timeoutSec = normalizeBashTimeoutSec(input.timeout)
     const stdout = new BashOutput()
     const stderr = new BashOutput()
     const outReader = proc.stdout.getReader()
@@ -416,8 +452,9 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
     emitPreview()
     const combined = bashSnapshot(stdout, stderr, BASH_OUTPUT_LIMIT)
     const timeoutNote = timedOut ? `\n[命令超过 ${timeoutSec}s 被终止；可传更大的 timeout（秒，最大 600）]` : ''
+    const hint = code !== 0 ? powerShellFailureHint(stderr.text, input.command) : ''
     return {
-      content: `exit ${code}${timeoutNote}\n${combined}`.trim(),
+      content: `exit ${code}${timeoutNote}${hint}\n${combined}`.trim(),
       isError: code !== 0,
     }
   },
@@ -675,10 +712,103 @@ function parseDdgHtml(html: string, maxResults: number): DdgResult[] {
 
 type WebSearchInput = { query: string; maxResults?: number }
 
+import { loadRuntimeSettings } from '../persist/runtimeSettings.js'
+
+interface SearchHit {
+  title: string
+  url: string
+  snippet: string
+}
+
+async function searchWithTavily(query: string, apiKey: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const resp = await fetch('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      query,
+      max_results: n,
+      search_depth: 'basic',
+      include_answer: false,
+    }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  })
+  if (!resp.ok) throw new Error(`Tavily 搜索失败: HTTP ${resp.status}`)
+  const body = (await resp.json()) as { results?: Array<{ title?: string; url?: string; content?: string }> }
+  return (body.results ?? [])
+    .filter(r => typeof r.title === 'string' && typeof r.url === 'string')
+    .slice(0, n)
+    .map(r => ({ title: r.title!, url: r.url!, snippet: typeof r.content === 'string' ? r.content : '' }))
+}
+
+async function searchWithBrave(query: string, apiKey: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const u = new URL('https://api.search.brave.com/res/v1/web/search')
+  u.searchParams.set('q', query)
+  u.searchParams.set('count', String(n))
+  const resp = await fetch(u, {
+    headers: { Accept: 'application/json', 'X-Subscription-Token': apiKey },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  })
+  if (!resp.ok) throw new Error(`Brave 搜索失败: HTTP ${resp.status}`)
+  const body = (await resp.json()) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } }
+  return (body.web?.results ?? [])
+    .filter(r => typeof r.title === 'string' && typeof r.url === 'string')
+    .slice(0, n)
+    .map(r => ({ title: r.title!, url: r.url!, snippet: typeof r.description === 'string' ? r.description : '' }))
+}
+
+async function searchWithDeepSeek(query: string, apiKey: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
+  if (!query.trim() || Array.from(query).length > 128) {
+    throw new Error('DeepSeek 搜索查询词长度需在 1–128 字符之间')
+  }
+  const resp = await fetch('https://api.deepseek.com/v1/tools/search', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, count: n, need_content: false }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  })
+  if (!resp.ok) {
+    const reason = resp.status === 401 ? 'API Key 无效' : resp.status === 402 ? '余额不足' : resp.status === 429 ? '请求过于频繁' : '请求失败'
+    throw new Error(`DeepSeek 搜索失败: HTTP ${resp.status} (${reason})`)
+  }
+  const body = (await resp.json()) as { results?: Array<{ title?: string; url?: string; summary?: string; snippet?: string }> }
+  return (body.results ?? [])
+    .filter(r => typeof r.title === 'string' && typeof r.url === 'string')
+    .slice(0, n)
+    .map(r => ({ title: r.title!, url: r.url!, snippet: (r.summary || r.snippet || '').slice(0, 600) }))
+}
+
+async function searchWithDuckDuckGo(query: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
+  const resp = await fetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Mutark/1.0)', Accept: 'text/html' },
+    redirect: 'follow',
+  })
+  if (!resp.ok) throw new Error(`DuckDuckGo 搜索失败: HTTP ${resp.status}`)
+  const html = await resp.text()
+  return parseDdgHtml(html, n)
+}
+
+function formatSearchHits(provider: string, query: string, results: SearchHit[]): ToolResult {
+  if (results.length === 0) {
+    return { content: `[${provider}] 未找到与「${query}」相关的结果。`, isError: false }
+  }
+  const lines = results.map(
+    (r, i) => `${i + 1}. **${r.title}**\n   ${r.url}\n   ${r.snippet || '（无摘要）'}`,
+  )
+  return {
+    content: `[${provider}] 搜索「${query}」共返回 ${results.length} 条结果：\n\n${lines.join('\n\n')}`,
+    isError: false,
+  }
+}
+
 export const WebSearchTool: Tool<WebSearchInput> = {
   name: 'WebSearch',
   description:
-    '使用 DuckDuckGo 搜索网络，返回前 N 条结果（标题、URL、摘要）。适合查询最新信息、版本号、错误解决方案等。',
+    '搜索网络并返回前 N 条结果（标题、URL、摘要）。默认按「已配置的独立搜索供应商（Tavily/Brave/DeepSeek）→ 自动降级 DuckDuckGo」策略执行，可在「设置 → 会话」中配置搜索引擎与 API Key。',
   category: 'read',
   isReadOnly: true,
   inputSchema: z.object({
@@ -687,36 +817,49 @@ export const WebSearchTool: Tool<WebSearchInput> = {
   }),
   displayName: i => `WebSearch: ${i.query}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const n = Math.min(input.maxResults ?? 5, 20)
-    // DuckDuckGo HTML 搜索端点（无需 API key）
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(input.query)}`
-    let resp: Response
+    const n = Math.min(input.maxResults ?? 8, 20)
+    const ws = loadRuntimeSettings().webSearch
+    const mode = ws.mode ?? 'auto'
+
+    if (mode === 'disabled') {
+      return { content: 'WebSearch 已在「设置 → 会话」中禁用。', isError: true }
+    }
+
     try {
-      resp = await fetch(url, {
-        signal: ctx.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; Mutark/1.0)',
-          Accept: 'text/html',
-        },
-        redirect: 'follow',
-      })
+      if (mode === 'tavily') {
+        if (!ws.tavilyApiKey) return { content: '未配置 Tavily API Key，请在「设置 → 会话」中填写。', isError: true }
+        return formatSearchHits('Tavily', input.query, await searchWithTavily(input.query, ws.tavilyApiKey, n, ctx.signal))
+      }
+      if (mode === 'brave') {
+        if (!ws.braveApiKey) return { content: '未配置 Brave Search API Key，请在「设置 → 会话」中填写。', isError: true }
+        return formatSearchHits('Brave', input.query, await searchWithBrave(input.query, ws.braveApiKey, n, ctx.signal))
+      }
+      if (mode === 'deepseek') {
+        if (!ws.deepseekApiKey) return { content: '未配置 DeepSeek Search API Key，请在「设置 → 会话」中填写。', isError: true }
+        return formatSearchHits('DeepSeek', input.query, await searchWithDeepSeek(input.query, ws.deepseekApiKey, n, ctx.signal))
+      }
+      if (mode === 'duckduckgo') {
+        return formatSearchHits('DuckDuckGo', input.query, await searchWithDuckDuckGo(input.query, n, ctx.signal))
+      }
+
+      // auto / anthropic：优先尝试已配置 API Key 的供应商，均未配置或失败时自动降级到 DuckDuckGo
+      const candidates: Array<{ name: string; run: () => Promise<SearchHit[]> }> = []
+      if (ws.tavilyApiKey) candidates.push({ name: 'Tavily', run: () => searchWithTavily(input.query, ws.tavilyApiKey!, n, ctx.signal) })
+      if (ws.braveApiKey) candidates.push({ name: 'Brave', run: () => searchWithBrave(input.query, ws.braveApiKey!, n, ctx.signal) })
+      if (ws.deepseekApiKey) candidates.push({ name: 'DeepSeek', run: () => searchWithDeepSeek(input.query, ws.deepseekApiKey!, n, ctx.signal) })
+      candidates.push({ name: 'DuckDuckGo', run: () => searchWithDuckDuckGo(input.query, n, ctx.signal) })
+
+      let lastErr: unknown
+      for (const c of candidates) {
+        try {
+          return formatSearchHits(c.name, input.query, await c.run())
+        } catch (err) {
+          lastErr = err
+        }
+      }
+      return { content: `搜索请求失败: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`, isError: true }
     } catch (err: any) {
       return { content: `搜索请求失败: ${err?.message ?? err}`, isError: true }
-    }
-    if (!resp.ok) {
-      return { content: `搜索失败: HTTP ${resp.status}`, isError: true }
-    }
-    const html = await resp.text()
-    const results = parseDdgHtml(html, n)
-    if (results.length === 0) {
-      return { content: `未找到与「${input.query}」相关的结果。`, isError: false }
-    }
-    const lines = results.map(
-      (r, i) => `${i + 1}. **${r.title}**\n   ${r.url}\n   ${r.snippet || '（无摘要）'}`,
-    )
-    return {
-      content: `搜索「${input.query}」共返回 ${results.length} 条结果：\n\n${lines.join('\n\n')}`,
-      isError: false,
     }
   },
 }

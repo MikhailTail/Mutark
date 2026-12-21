@@ -205,6 +205,64 @@ export async function saveStoragePathsApi(
 }
 
 // ---------------------------------------------------------------------------
+// 运行时全局设置 REST（代理 / AI 请求超时 / WebSearch）
+// ---------------------------------------------------------------------------
+
+export type RuntimeProxyMode = 'direct' | 'system' | 'manual'
+export type RuntimeWebSearchMode =
+  | 'auto'
+  | 'anthropic'
+  | 'tavily'
+  | 'brave'
+  | 'deepseek'
+  | 'duckduckgo'
+  | 'disabled'
+
+export interface RuntimeSettingsSnapshot {
+  proxyMode: RuntimeProxyMode
+  proxyUrl: string
+  requestTimeoutSec: number
+  webSearch: {
+    mode: RuntimeWebSearchMode
+    hasTavilyApiKey: boolean
+    hasBraveApiKey: boolean
+    hasDeepSeekApiKey: boolean
+  }
+}
+
+export async function fetchRuntimeSettings(baseUrl: string): Promise<RuntimeSettingsSnapshot> {
+  const res = await authFetch(`${baseUrl}/api/settings/runtime`)
+  if (!res.ok) throw new Error(`读取运行时设置失败 (${res.status})`)
+  return (await res.json()) as RuntimeSettingsSnapshot
+}
+
+export async function saveRuntimeSettingsApi(
+  baseUrl: string,
+  patch: {
+    proxyMode?: RuntimeProxyMode
+    proxyUrl?: string
+    requestTimeoutSec?: number
+    webSearch?: {
+      mode?: RuntimeWebSearchMode
+      tavilyApiKey?: string | null
+      braveApiKey?: string | null
+      deepseekApiKey?: string | null
+    }
+  },
+): Promise<RuntimeSettingsSnapshot> {
+  const res = await authFetch(`${baseUrl}/api/settings/runtime`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null) as { error?: string } | null
+    throw new Error(errBody?.error || `保存运行时设置失败 (${res.status})`)
+  }
+  return (await res.json()) as RuntimeSettingsSnapshot
+}
+
+// ---------------------------------------------------------------------------
 // Swarm REST（快照 + 增量）
 // ---------------------------------------------------------------------------
 

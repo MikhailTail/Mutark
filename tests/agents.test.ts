@@ -59,8 +59,8 @@ describe('内置 agents 定义', () => {
     expect(getBuiltinAgent('verification')!.background).toBe(true)
   })
 
-  test('提示词逐字来自 cc-haha（关键句）', () => {
-    expect(getBuiltinAgent('Explore')!.systemPrompt).toContain('You are a file search specialist for Claude Code')
+  test('提示词已对齐 Mutark 身份（关键句）', () => {
+    expect(getBuiltinAgent('Explore')!.systemPrompt).toContain('You are a file search specialist for Mutark')
     expect(getBuiltinAgent('Plan')!.systemPrompt).toContain('### Critical Files for Implementation')
     expect(getBuiltinAgent('verification')!.systemPrompt).toContain('VERDICT: PASS')
     expect(getBuiltinAgent('statusline-setup')!.systemPrompt).toContain('statusLine command')

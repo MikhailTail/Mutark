@@ -1399,6 +1399,8 @@ button:disabled {
 }
 /* portal 到 body 的菜单：位置由 inline style 决定 */
 .rich-menu.portal {
+  top: auto;
+  bottom: auto;
   z-index: 1000;
   max-height: 300px;
   overflow-y: auto;
@@ -5452,6 +5454,20 @@ body.resizing-sidebar {
   word-break: break-word;
   max-height: 420px;
   overflow: auto;
+}
+.skill-body-md {
+  font-family: inherit;
+  white-space: normal;
+}
+.skill-body-md .msg-markdown {
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.skill-body-md .msg-markdown > :first-child {
+  margin-top: 0;
+}
+.skill-body-md .msg-markdown > :last-child {
+  margin-bottom: 0;
 }
 .skill-toggle {
   display: inline-flex;

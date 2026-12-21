@@ -28,6 +28,8 @@ import { handleComputerUseHttp } from './computerApi.js'
 import { handleBrowserUseHttp } from './browserApi.js'
 import { handleMcpHttp } from './mcpApi.js'
 import { handleStorageHttp } from './storageApi.js'
+import { handleRuntimeSettingsHttp } from './runtimeSettingsApi.js'
+import { applyProxyEnv } from '../persist/runtimeSettings.js'
 import { handleMemoryHttp } from './memoryApi.js'
 import { extname } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
@@ -252,6 +254,8 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     if (mcpRes) return mcpRes
     const storageRes = await handleStorageHttp(req, url, mgr, corsHeaders)
     if (storageRes) return storageRes
+    const runtimeSettingsRes = await handleRuntimeSettingsHttp(req, url, corsHeaders)
+    if (runtimeSettingsRes) return runtimeSettingsRes
 
     // --- 记忆 REST（列表 / 新增 / 修改 / 删除） ---
     const memRes = await handleMemoryHttp(req, url, corsHeaders)
@@ -473,6 +477,7 @@ export interface RuntimeServerOptions {
  * 返回 Bun server，调用方负责 stop()。
  */
 export function startServer(opts: RuntimeServerOptions = {}): ReturnType<typeof Bun.serve<WsData>> {
+  applyProxyEnv()
   return Bun.serve<WsData>({
     ...serverOptions(opts.token ?? '', new Set(opts.allowedOrigins ?? []), new SessionManager()),
     hostname: HOST,

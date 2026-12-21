@@ -12,6 +12,7 @@
 
 import type { ChatMessage, ContentBlock, ModelClient, ModelRequest, ModelStreamEvent } from './types.js'
 import { resolveChatEndpoint } from './urlUtils.js'
+import { getAiRequestTimeoutMs } from '../persist/runtimeSettings.js'
 
 export interface OpenAiCompatClientOptions {
   apiKey: string
@@ -134,7 +135,9 @@ export class OpenAiCompatModelClient implements ModelClient {
         method: 'POST',
         headers,
         body: payload,
-        signal: req.signal,
+        signal: req.signal
+          ? AbortSignal.any([req.signal, AbortSignal.timeout(getAiRequestTimeoutMs())])
+          : AbortSignal.timeout(getAiRequestTimeoutMs()),
       })
       if (res.ok && res.body) break
       lastStatus = res.status

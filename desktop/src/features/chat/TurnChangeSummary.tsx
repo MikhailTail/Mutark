@@ -12,16 +12,22 @@ import { DiffViewer } from './DiffViewer'
 import { extractOldNew } from './toolPresentation'
 import { IconFileDiff } from '../../components/icons'
 
+interface FileChangeHunk {
+  oldString: string
+  newString: string
+  additions: number
+  deletions: number
+  isWrite: boolean
+}
+
 interface ChangedFile {
   path: string
   additions: number
   deletions: number
-  oldString: string
-  newString: string
-  isWrite: boolean
+  hunks: FileChangeHunk[]
 }
 
-/** 从本轮工具调用汇总被改动的文件 */
+/** 从本轮工具调用汇总被改动的文件（保留同一文件的全部编辑 hunk，避免汇总与展开 diff 不一致） */
 export function collectChanges(items: ChatItem[]): { files: ChangedFile[]; additions: number; deletions: number } {
   const byPath = new Map<string, ChangedFile>()
   let additions = 0
@@ -38,20 +44,25 @@ export function collectChanges(items: ChatItem[]): { files: ChangedFile[]; addit
     if (!counts) continue
     const { oldString, newString } = extractOldNew(input)
     const writeContent = typeof input.content === 'string' ? input.content : ''
+    const isWrite = name === 'Write'
+    const hunk: FileChangeHunk = {
+      oldString,
+      newString: isWrite ? writeContent : newString,
+      additions: counts.additions,
+      deletions: counts.deletions,
+      isWrite,
+    }
     const existing = byPath.get(path)
     if (existing) {
       existing.additions += counts.additions
       existing.deletions += counts.deletions
-      existing.oldString = oldString
-      existing.newString = name === 'Write' ? writeContent : newString
+      existing.hunks.push(hunk)
     } else {
       byPath.set(path, {
         path,
         additions: counts.additions,
         deletions: counts.deletions,
-        oldString,
-        newString: name === 'Write' ? writeContent : newString,
-        isWrite: name === 'Write',
+        hunks: [hunk],
       })
     }
     additions += counts.additions
@@ -118,8 +129,21 @@ export function TurnChangeSummary({ items, onUndo }: { items: ChatItem[]; onUndo
                   <span className={`tool-chevron ${isOpen ? 'open' : ''}`}>›</span>
                 </button>
                 {isOpen && (
-                  <div className="tcc-file-diff">
-                    <DiffViewer filePath={f.path} oldString={f.oldString} newString={f.newString} />
+                  <div className="tcc-file-diff" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {f.hunks.map((hunk, idx) => (
+                      <div key={`${f.path}-${idx}`}>
+                        {f.hunks.length > 1 && (
+                          <div className="activity-caption" style={{ marginBottom: 4 }}>
+                            第 {idx + 1} / {f.hunks.length} 处改动
+                          </div>
+                        )}
+                        <DiffViewer
+                          filePath={f.path}
+                          oldString={hunk.oldString}
+                          newString={hunk.newString}
+                        />
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
