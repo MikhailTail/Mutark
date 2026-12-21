@@ -337,19 +337,29 @@ export function ProjectSidebar({
     setTimeout(() => el.remove(), 1600)
   }
 
-  // 拖拽调宽
+  // 拖拽调宽（向左拖过最小阈值时自动折叠侧边栏，对齐 cc-haha）
   const startResize = (e: ReactMouseEvent) => {
     e.preventDefault()
     const startX = e.clientX
     const startW = width
-    const onMove = (ev: MouseEvent) => {
-      const next = Math.min(560, Math.max(200, startW + (ev.clientX - startX)))
-      onResizeWidth(next)
-    }
-    const onUp = () => {
+    const COLLAPSE_THRESHOLD = 150
+    const cleanup = () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       document.body.classList.remove('resizing-sidebar')
+    }
+    const onMove = (ev: MouseEvent) => {
+      const raw = startW + (ev.clientX - startX)
+      if (raw < COLLAPSE_THRESHOLD) {
+        cleanup()
+        onCollapse()
+        return
+      }
+      const next = Math.min(560, Math.max(200, raw))
+      onResizeWidth(next)
+    }
+    const onUp = () => {
+      cleanup()
     }
     document.body.classList.add('resizing-sidebar')
     window.addEventListener('mousemove', onMove)

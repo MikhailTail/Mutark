@@ -372,6 +372,23 @@ export function App() {
   const sessionsLoaded = useRef(false)
   const filePickerRef = useRef<HTMLInputElement | null>(null)
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const messagesRef = useRef<HTMLDivElement | null>(null)
+  const [showScrollLatest, setShowScrollLatest] = useState(false)
+  const updateScrollLatest = useCallback(() => {
+    const el = messagesRef.current
+    if (!el) return setShowScrollLatest(false)
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollLatest(distFromBottom > 48)
+  }, [])
+  const scrollToLatest = useCallback(() => {
+    const el = messagesRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [])
+  useEffect(() => {
+    const raf = requestAnimationFrame(updateScrollLatest)
+    return () => cancelAnimationFrame(raf)
+  }, [activeId, session.items.length, session.streamingText, updateScrollLatest])
   /** 自动调整输入框高度（随内容拉高至 220px 后出现滚动条） */
   useEffect(() => {
     const el = composerInputRef.current
@@ -1300,7 +1317,7 @@ export function App() {
           </div>
           <div className="chat-body" style={{ display: mainMode === 'chat' ? undefined : 'none' }}>
           <div className="messages-shell">
-          <div className="messages">
+          <div className="messages" ref={messagesRef} onScroll={updateScrollLatest}>
             <div className="messages-inner">
               {(() => {
                 let userIdx = -1
@@ -1435,6 +1452,20 @@ export function App() {
             </div>
           </div>
             <TurnMinimap items={session.items} />
+            {showScrollLatest && (
+              <button
+                type="button"
+                className="scroll-latest-btn"
+                onClick={scrollToLatest}
+                title="回到最新消息"
+                aria-label="回到最新"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M6 13l6 6 6-6" />
+                </svg>
+                <span>回到最新</span>
+              </button>
+            )}
           </div>
 
           <RunningIndicator bucket={session} />

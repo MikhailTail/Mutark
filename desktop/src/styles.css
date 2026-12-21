@@ -180,7 +180,7 @@ body {
   height: 100%;
 }
 
-/* topbar —— 自定义标题栏（不可拖拽：拖动会把窗口移出屏幕并遮住窗口按钮） */
+/* topbar —— 自定义标题栏（空白区域可拖拽移动窗口，所有按钮设为 no-drag） */
 .topbar {
   display: flex;
   align-items: center;
@@ -190,6 +190,14 @@ body {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   user-select: none;
+  -webkit-app-region: drag;
+}
+.topbar button,
+.topbar a,
+.topbar input,
+.topbar select,
+.topbar .team-entry-btn {
+  -webkit-app-region: no-drag;
 }
 .brand-logo {
   width: 18px;
@@ -6604,4 +6612,83 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ─── 对话区固定悬浮「↓ 回到最新」按钮（cc-haha 风格） ─── */
+.scroll-latest-btn {
+  position: absolute;
+  right: 24px;
+  bottom: 14px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.scroll-latest-btn:hover {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.scroll-latest-btn:active {
+  transform: translateY(0);
+}
+
+/* ─── 左侧栏窄宽对齐修复：项目计数不溢出、展开文案不裁切 ─── */
+.sidebar {
+  overflow: hidden;
+}
+.proj-group {
+  min-width: 0;
+}
+.proj-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.proj-head-row .proj-head {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+.proj-head-row .proj-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proj-head-row .proj-tail {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding-right: 4px;
+}
+.proj-head-row .proj-more {
+  flex: 0 0 auto;
+}
+.sess-more {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 4px 8px 4px 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
