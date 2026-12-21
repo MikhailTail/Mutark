@@ -40,9 +40,62 @@ type DisplayEntry =
 const CONTEXT_LINES = 3
 /** 至少隐藏多少行才渲染折叠条（避免只折叠 1-2 行显得零碎） */
 const MIN_FOLD_LINES = 3
-/** 纯新增文件（无旧内容）默认展开的行数上限 */
-const NEW_FILE_FOLD_THRESHOLD = 40
-const NEW_FILE_PREVIEW_LINES = 24
+/** 纯新增文件（无旧内容）默认展开的总行数阈值，超过时保留首尾并折叠中间 */
+const NEW_FILE_FOLD_THRESHOLD = 18
+const NEW_FILE_HEAD_LINES = 8
+const NEW_FILE_TAIL_LINES = 5
+/** 连续纯新增/纯删除块超过该行数时，保留首尾并折叠中间 */
+const LARGE_RUN_FOLD_THRESHOLD = 16
+const LARGE_RUN_HEAD_LINES = 6
+const LARGE_RUN_TAIL_LINES = 4
+
+function foldLongChangeRuns(entries: DisplayEntry[]): DisplayEntry[] {
+  const out: DisplayEntry[] = []
+  let i = 0
+  while (i < entries.length) {
+    const cur = entries[i]!
+    if (cur.type !== 'row' || cur.row.kind === 'context') {
+      out.push(cur)
+      i++
+      continue
+    }
+    const kind = cur.row.kind
+    let j = i + 1
+    while (j < entries.length) {
+      const e = entries[j]!
+      if (e.type !== 'row' || e.row.kind !== kind) break
+      j++
+    }
+    const runLen = j - i
+    if (runLen > LARGE_RUN_FOLD_THRESHOLD) {
+      const runRows = entries.slice(i, j).map(e => (e as Extract<DisplayEntry, { type: 'row' }>).row)
+      const head = runRows.slice(0, LARGE_RUN_HEAD_LINES)
+      const mid = runRows.slice(LARGE_RUN_HEAD_LINES, runRows.length - LARGE_RUN_TAIL_LINES)
+      const tail = runRows.slice(runRows.length - LARGE_RUN_TAIL_LINES)
+      head.forEach((row, idx) => out.push({ type: 'row', row, key: `r-${i + idx}` }))
+      if (mid.length >= MIN_FOLD_LINES) {
+        const firstMid = mid[0]!
+        const label = firstMid.kind === 'add'
+          ? `@@ +${firstMid.newNo},${mid.length} @@`
+          : `@@ -${(firstMid as Extract<DiffRow, { kind: 'del' }>).oldNo},${mid.length} @@`
+        out.push({
+          type: 'fold',
+          key: `fold-run-${kind}-${i}`,
+          label,
+          hiddenCount: mid.length,
+          rows: mid,
+        })
+      } else {
+        mid.forEach((row, idx) => out.push({ type: 'row', row, key: `r-${i + LARGE_RUN_HEAD_LINES + idx}` }))
+      }
+      tail.forEach((row, idx) => out.push({ type: 'row', row, key: `r-${j - LARGE_RUN_TAIL_LINES + idx}` }))
+    } else {
+      for (let k = i; k < j; k++) out.push(entries[k]!)
+    }
+    i = j
+  }
+  return out
+}
 
 /** 行级 LCS diff */
 function computeDiff(oldStr: string, newStr: string): DiffRow[] {
@@ -81,20 +134,22 @@ function computeDiff(oldStr: string, newStr: string): DiffRow[] {
 function buildEntries(rows: DiffRow[], hasOld: boolean): DisplayEntry[] {
   if (rows.length === 0) return []
 
-  // 新建长文件（全为新增行）：默认展示前 24 行，其余折叠
+  // 新建长文件（全为新增行）：保留首尾，折叠中间
   if (!hasOld && rows.length > NEW_FILE_FOLD_THRESHOLD) {
-    const head = rows.slice(0, NEW_FILE_PREVIEW_LINES)
-    const tail = rows.slice(NEW_FILE_PREVIEW_LINES)
-    const startNo = tail[0]?.kind === 'add' ? tail[0].newNo : NEW_FILE_PREVIEW_LINES + 1
+    const head = rows.slice(0, NEW_FILE_HEAD_LINES)
+    const mid = rows.slice(NEW_FILE_HEAD_LINES, rows.length - NEW_FILE_TAIL_LINES)
+    const tail = rows.slice(rows.length - NEW_FILE_TAIL_LINES)
+    const startNo = mid[0]?.kind === 'add' ? mid[0].newNo : NEW_FILE_HEAD_LINES + 1
     return [
       ...head.map((row, idx): DisplayEntry => ({ type: 'row', row, key: `r-${idx}` })),
       {
         type: 'fold',
-        key: `fold-tail`,
-        label: `@@ +${startNo},${tail.length} @@`,
-        hiddenCount: tail.length,
-        rows: tail,
+        key: 'fold-mid',
+        label: `@@ +${startNo},${mid.length} @@`,
+        hiddenCount: mid.length,
+        rows: mid,
       },
+      ...tail.map((row, idx): DisplayEntry => ({ type: 'row', row, key: `r-tail-${idx}` })),
     ]
   }
 
@@ -156,7 +211,7 @@ function buildEntries(rows: DiffRow[], hasOld: boolean): DisplayEntry[] {
       })
     }
   }
-  return out
+  return foldLongChangeRuns(out)
 }
 
 function FoldIcon() {

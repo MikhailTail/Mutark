@@ -74,7 +74,17 @@ export function collectChanges(items: ChatItem[]): { files: ChangedFile[]; addit
 export function TurnChangeSummary({ items, onUndo }: { items: ChatItem[]; onUndo?: () => void }) {
   const [expanded, setExpanded] = useState(false)
   const [openPath, setOpenPath] = useState<string | null>(null)
+  const [openHunks, setOpenHunks] = useState<Set<string>>(() => new Set())
   const { files, additions, deletions } = useMemo(() => collectChanges(items), [items])
+
+  const toggleHunk = (key: string) => {
+    setOpenHunks(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   if (files.length === 0) return null
 
@@ -129,21 +139,45 @@ export function TurnChangeSummary({ items, onUndo }: { items: ChatItem[]; onUndo
                   <span className={`tool-chevron ${isOpen ? 'open' : ''}`}>›</span>
                 </button>
                 {isOpen && (
-                  <div className="tcc-file-diff" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {f.hunks.map((hunk, idx) => (
-                      <div key={`${f.path}-${idx}`}>
-                        {f.hunks.length > 1 && (
-                          <div className="activity-caption" style={{ marginBottom: 4 }}>
-                            第 {idx + 1} / {f.hunks.length} 处改动
+                  <div className="tcc-file-diff" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {f.hunks.length === 1 ? (
+                      <DiffViewer
+                        filePath={f.path}
+                        oldString={f.hunks[0]!.oldString}
+                        newString={f.hunks[0]!.newString}
+                      />
+                    ) : (
+                      f.hunks.map((hunk, idx) => {
+                        const hunkKey = `${f.path}::${idx}`
+                        const hunkOpen = openHunks.has(hunkKey)
+                        return (
+                          <div key={hunkKey} className="tcc-hunk">
+                            <button
+                              type="button"
+                              className="tcc-hunk-row"
+                              aria-expanded={hunkOpen}
+                              onClick={() => toggleHunk(hunkKey)}
+                            >
+                              <span className="tcc-hunk-label">
+                                第 {idx + 1} / {f.hunks.length} 处改动
+                              </span>
+                              <span className="tcc-stat">
+                                <span className="diff-add">+{hunk.additions}</span>
+                                <span className="diff-del">−{hunk.deletions}</span>
+                              </span>
+                              <span className={`tool-chevron ${hunkOpen ? 'open' : ''}`}>›</span>
+                            </button>
+                            {hunkOpen && (
+                              <DiffViewer
+                                filePath={f.path}
+                                oldString={hunk.oldString}
+                                newString={hunk.newString}
+                              />
+                            )}
                           </div>
-                        )}
-                        <DiffViewer
-                          filePath={f.path}
-                          oldString={hunk.oldString}
-                          newString={hunk.newString}
-                        />
-                      </div>
-                    ))}
+                        )
+                      })
+                    )}
                   </div>
                 )}
               </div>
