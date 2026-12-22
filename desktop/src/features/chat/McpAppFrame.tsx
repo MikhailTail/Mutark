@@ -112,6 +112,7 @@ export function McpAppFrame({
   const [reloadToken, setReloadToken] = useState(0)
   const [iframeHeight, setIframeHeight] = useState(MCP_APP_DEFAULT_HEIGHT)
   const [fullscreen, setFullscreen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
   const [attachToast, setAttachToast] = useState<string | null>(null)
   const attachTimerRef = useRef<number | null>(null)
 
@@ -301,6 +302,15 @@ export function McpAppFrame({
     })
   }, [fullscreen])
 
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [fullscreen])
+
   if (!resolved) return null
 
   const header = (
@@ -316,6 +326,18 @@ export function McpAppFrame({
         </button>
         <button type="button" className="mcp-app-btn" onClick={() => setFullscreen(v => !v)}>
           {fullscreen ? '退出全屏' : '全屏'}
+        </button>
+        <button
+          type="button"
+          className="mcp-app-btn mcp-app-close-btn"
+          title={fullscreen ? '退出全屏（Esc）' : '收起视图'}
+          aria-label={fullscreen ? '退出全屏' : '关闭视图'}
+          onClick={() => {
+            if (fullscreen) setFullscreen(false)
+            else setCollapsed(true)
+          }}
+        >
+          ×
         </button>
       </div>
     </div>
@@ -355,7 +377,19 @@ export function McpAppFrame({
 
   return (
     <>
-      {!fullscreen && (
+      {!fullscreen && collapsed && (
+        <button
+          type="button"
+          className="mcp-app-reopen"
+          onClick={() => setCollapsed(false)}
+          title={`展开 ${resolved.title}`}
+        >
+          <span>{resolved.title}</span>
+          <span className="mcp-app-badge">{resolved.serverName}</span>
+          <span className="mcp-app-reopen-hint">展开视图</span>
+        </button>
+      )}
+      {!fullscreen && !collapsed && (
         <div className="mcp-app-frame" data-testid="mcp-app-frame">
           {header}
           {renderBody(iframeHeight)}

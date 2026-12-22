@@ -69,8 +69,8 @@ export function StorageTab({ baseUrl }: { baseUrl: string }) {
   }
 
   return (
-    <section className="settings-section">
-      <div className="provider-header">
+    <section className="settings-section cu-section">
+      <div className="skill-header">
         <div>
           <h3>存储位置</h3>
           <p className="provider-desc">
@@ -79,63 +79,70 @@ export function StorageTab({ baseUrl }: { baseUrl: string }) {
         </div>
       </div>
 
-      <div className="settings-field">
-        <span>技能目录（Skills）</span>
-        <input
-          className="settings-input"
-          value={skillsDir}
-          onChange={e => setSkillsDir(e.target.value)}
-          placeholder={snapshot?.defaults.skillsDir ?? '~/.mutark/skills'}
-        />
-        <small className="provider-desc">默认：{snapshot?.defaults.skillsDir ?? '~/.mutark/skills'}</small>
-      </div>
-
-      <div className="settings-field">
-        <span>插件目录（Plugins）</span>
-        <input
-          className="settings-input"
-          value={pluginsDir}
-          onChange={e => setPluginsDir(e.target.value)}
-          placeholder={snapshot?.defaults.pluginsDir ?? '~/.mutark/plugins'}
-        />
-        <small className="provider-desc">默认：{snapshot?.defaults.pluginsDir ?? '~/.mutark/plugins'}</small>
-      </div>
-
-      <div className="settings-field">
-        <span>MCP 配置文件（mcp.json）</span>
-        <input
-          className="settings-input"
-          value={mcpConfigPath}
-          onChange={e => setMcpConfigPath(e.target.value)}
-          placeholder={snapshot?.defaults.mcpConfigPath ?? '~/.mutark/mcp.json'}
-        />
-        <small className="provider-desc">默认：{snapshot?.defaults.mcpConfigPath ?? '~/.mutark/mcp.json'}</small>
-      </div>
-
-      <div className="settings-field">
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+      <div className="cu-card cu-card-pad">
+        <div className="cu-field">
+          <div className="cu-row-title">技能目录（Skills）</div>
           <input
-            type="checkbox"
-            checked={includeExternalSkills}
-            onChange={e => setIncludeExternalSkills(e.target.checked)}
+            className="settings-input"
+            value={skillsDir}
+            onChange={e => setSkillsDir(e.target.value)}
+            placeholder={snapshot?.defaults.skillsDir ?? '~/.mutark/skills'}
           />
-          <span>额外扫描外部 ~/.claude/skills 与 ~/.agents/skills（默认关闭）</span>
-        </label>
-        <small className="provider-desc">
-          关闭时 Mutark 仅读取自有技能目录、项目级 <code>.mutark/skills</code> 与插件自带技能。
-        </small>
+          <div className="cu-row-desc">默认：{snapshot?.defaults.skillsDir ?? '~/.mutark/skills'}</div>
+        </div>
+
+        <div className="cu-field">
+          <div className="cu-row-title">插件目录（Plugins）</div>
+          <input
+            className="settings-input"
+            value={pluginsDir}
+            onChange={e => setPluginsDir(e.target.value)}
+            placeholder={snapshot?.defaults.pluginsDir ?? '~/.mutark/plugins'}
+          />
+          <div className="cu-row-desc">默认：{snapshot?.defaults.pluginsDir ?? '~/.mutark/plugins'}</div>
+        </div>
+
+        <div className="cu-field">
+          <div className="cu-row-title">MCP 配置文件（mcp.json）</div>
+          <input
+            className="settings-input"
+            value={mcpConfigPath}
+            onChange={e => setMcpConfigPath(e.target.value)}
+            placeholder={snapshot?.defaults.mcpConfigPath ?? '~/.mutark/mcp.json'}
+          />
+          <div className="cu-row-desc">默认：{snapshot?.defaults.mcpConfigPath ?? '~/.mutark/mcp.json'}</div>
+        </div>
+      </div>
+
+      <div className="cu-card">
+        <div className="cu-row">
+          <div className="cu-row-main">
+            <div className="cu-row-title">额外扫描外部技能目录</div>
+            <div className="cu-row-desc">
+              开启后同时扫描 <code>~/.claude/skills</code> 与 <code>~/.agents/skills</code>；关闭时仅读取 Mutark 自有技能目录、项目级 <code>.mutark/skills</code> 与插件自带技能（默认关闭）。
+            </div>
+          </div>
+          <label className="skill-toggle">
+            <input
+              type="checkbox"
+              checked={includeExternalSkills}
+              onChange={e => setIncludeExternalSkills(e.target.checked)}
+            />
+            <span className="skill-toggle-track">
+              <span className="skill-toggle-thumb" />
+            </span>
+          </label>
+        </div>
       </div>
 
       {status && (
-        <div
-          className="settings-note"
-          style={{ color: status.ok ? 'var(--success, #16a34a)' : 'var(--danger, #dc2626)', marginTop: 8 }}
-        >
+        <div className={`settings-probe ${status.ok ? 'ok' : 'err'}`}>
+          {status.ok ? '✓ ' : '✗ '}
           {status.text}
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+      <div style={{ display: 'flex', gap: 8 }}>
         <button className="settings-btn primary" onClick={() => void handleSave()} disabled={saving || !baseUrl}>
           {saving ? '保存中…' : '保存并生效'}
         </button>

@@ -750,7 +750,7 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
         <div>
           <h3>技能</h3>
           <p className="provider-desc">
-            技能扩展模型能力。可放置于 ~/.mutark/skills、~/.claude/skills、~/.agents/skills 及项目同名目录（Mutark 优先）。
+            技能扩展模型能力。默认扫描 Mutark 独立技能目录（默认 ~/.mutark/skills，可在设置中自定义）、项目 .mutark/skills 与插件自带技能；如需加载 ~/.claude/skills、~/.agents/skills，需在设置中显式开启外部技能扫描。
           </p>
         </div>
         <button className="settings-btn" onClick={() => void reload()} disabled={loading}>

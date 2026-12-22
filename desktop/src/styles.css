@@ -6737,3 +6737,32 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ─── 设置页全局按钮与头部防挤压修复（解决「↻ 刷 / 新」换行与长描述挤扁按钮） ─── */
+.settings-btn,
+.settings-btn-top,
+.skill-act,
+.cu-res-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.skill-header > div:first-child,
+.provider-header > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.skill-header > div:last-child,
+.provider-header > div:last-child {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cu-test-bar > div {
+  flex: 0 0 auto;
+}

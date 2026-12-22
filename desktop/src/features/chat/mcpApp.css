@@ -11,10 +11,46 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex: 0 0 auto;
   min-height: 34px;
   padding: 4px 10px;
   border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.2));
   background: var(--bg-subtle, rgba(127, 127, 127, 0.06));
+}
+
+.mcp-app-close-btn {
+  width: 24px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mcp-app-close-btn:hover {
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
+}
+
+.mcp-app-reopen {
+  margin: 6px 0 8px 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.24));
+  border-radius: 8px;
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.06));
+  color: var(--text-primary, inherit);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mcp-app-reopen:hover {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+}
+
+.mcp-app-reopen-hint {
+  color: var(--text-secondary, inherit);
+  font-size: 11px;
 }
 
 .mcp-app-title-group {
