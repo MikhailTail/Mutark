@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "wps-office": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_mcp.mjs",
+        "--data_dir=${PLUGIN_DATA}"
+      ],
+      "cwd": "${PLUGIN_DATA}",
+      "timeoutSeconds": 180
+    }
+  }
+}

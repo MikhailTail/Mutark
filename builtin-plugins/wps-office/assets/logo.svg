@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="wpsBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#wpsBg)"/>
+  <rect x="11" y="13" width="18" height="22" rx="3" fill="#FFFFFF" fill-opacity="0.95"/>
+  <path d="M15 20h10M15 24h10M15 28h7" stroke="#2563EB" stroke-width="2" stroke-linecap="round"/>
+  <rect x="35" y="13" width="18" height="22" rx="3" fill="#10B981"/>
+  <path d="M39 20h10M39 25h10M44 17v13" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+  <rect x="18" y="39" width="28" height="14" rx="3" fill="#F97316"/>
+  <path d="M24 46h9M36 43l5 3-5 3v-6z" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="#FFFFFF"/>
+</svg>

@@ -1,0 +1,38 @@
+{
+  "name": "wps-office",
+  "displayName": "WPS 办公套件 (Word / Excel / PPT)",
+  "version": "0.1.0",
+  "description": "面向 WPS Office（兼容 Microsoft Office）的本地桌面办公插件：支持 Word 文字排版与批注审阅、Excel 表格读写/公式真实重算与图表美化、PowerPoint 演示文稿生成与编辑、PDF/逐页 PNG 转换及多模态视觉排版自检。默认采用非破坏性副本保存策略。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Mutark"
+  },
+  "keywords": [
+    "wps",
+    "office",
+    "word",
+    "docx",
+    "doc",
+    "excel",
+    "xlsx",
+    "xls",
+    "et",
+    "powerpoint",
+    "ppt",
+    "pptx",
+    "dps",
+    "pdf",
+    "spreadsheet",
+    "presentation",
+    "document",
+    "办公",
+    "文档",
+    "表格",
+    "幻灯片"
+  ],
+  "suggestedPrompts": [
+    "检测本机 WPS Office 状态以及当前正在打开的文档。",
+    "帮我读取这个 Excel 表格的结构，检查公式错误，并美化表头与自动列宽后另存一份副本。",
+    "根据以下大纲生成一份 6 页商务蓝配色的 PPT，并导出前 3 页预览图检查排版效果。"
+  ]
+}
