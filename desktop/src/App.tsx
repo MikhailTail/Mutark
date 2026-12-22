@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   createSession,
   forkSessionApi,
+  uploadAttachmentFile,
   type ProviderInput,
   listSessions,
   restoreSession,
@@ -92,8 +93,8 @@ export function App() {
   const [slashIdx, setSlashIdx] = useState(0)
   /** 当前引用的技能（选中后以 @技能 chip 嵌入输入框，发送时前置 /技能名） */
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
-  /** 待发送附件（图片 / PDF / 文本文件），读取为 data URL 暂存 */
-  const [files, setFiles] = useState<Array<{ name: string; mimeType: string; dataUrl: string }>>([])
+  /** 待发送附件：图片读取 dataUrl 供缩略图/视觉模型，其余文件保留原始 File 流式上传（防大文件黑屏崩溃） */
+  const [files, setFiles] = useState<Array<{ name: string; mimeType: string; dataUrl?: string; file?: File; size?: number }>>([])
   /** 右侧面板（文件/预览/请求）折叠状态 */
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
     try {
@@ -870,7 +871,7 @@ export function App() {
   const liveGroup = isRunning && !session.streamingText && !session.contextCompacting ? chatItems.at(-1) : undefined
   const activeSock = () => (activeId ? socketsRef.current.get(activeId) : undefined)
 
-  /** 读取文件为 data URL 附件：图片/PDF 保留原 MIME，其余按文本处理（后端归并进文本） */
+  /** 添加待发送附件：图片读 dataUrl 用于缩略图和视觉模型；非图片文件直接保留 File 对象走流式上传 */
   const addFiles = useCallback((list: FileList | File[] | null) => {
     if (!list || list.length === 0) return
     const MAX_FILES = 8
@@ -879,29 +880,43 @@ export function App() {
       const room = MAX_FILES - prev.length
       if (room <= 0) return prev
       const accepted = incoming.slice(0, room)
-      void Promise.all(
-        accepted.map(
-          f =>
-            new Promise<{ name: string; mimeType: string; dataUrl: string } | null>(resolve => {
+      const direct: Array<{ name: string; mimeType: string; dataUrl?: string; file?: File; size?: number }> = []
+      const imgJobs: Array<Promise<{ name: string; mimeType: string; dataUrl: string; size: number } | null>> = []
+      for (const f of accepted) {
+        const isImg = f.type.startsWith('image/') && f.size <= 15 * 1024 * 1024
+        if (isImg) {
+          imgJobs.push(
+            new Promise(resolve => {
               const reader = new FileReader()
-              // 文本文件用 utf-8 读成 data:text/...;base64，后端解码；二进制保持原样
               reader.onload = () =>
                 resolve({
                   name: f.name,
-                  mimeType: f.type || 'application/octet-stream',
+                  mimeType: f.type || 'image/png',
                   dataUrl: String(reader.result ?? ''),
+                  size: f.size,
                 })
               reader.onerror = () => resolve(null)
               reader.readAsDataURL(f)
             }),
-        ),
-      ).then(loaded => {
-        const ok = loaded.filter((x): x is { name: string; mimeType: string; dataUrl: string } => !!x && x.dataUrl.startsWith('data:'))
-        if (ok.length > 0) setFiles(prev2 => [...prev2, ...ok].slice(0, MAX_FILES))
-      })
-      return prev
+          )
+        } else {
+          direct.push({
+            name: f.name,
+            mimeType: f.type || 'application/octet-stream',
+            file: f,
+            size: f.size,
+          })
+        }
+      }
+      if (imgJobs.length > 0) {
+        void Promise.all(imgJobs).then(loaded => {
+          const ok = loaded.filter((x): x is { name: string; mimeType: string; dataUrl: string; size: number } => !!x && x.dataUrl.startsWith('data:'))
+          if (ok.length > 0) setFiles(prev2 => [...prev2, ...ok].slice(0, MAX_FILES))
+        })
+      }
+      return direct.length > 0 ? [...prev, ...direct].slice(0, MAX_FILES) : prev
     })
-  }, [activeId])
+  }, [])
 
   const send = () => {
     const sock = activeSock()
@@ -910,27 +925,44 @@ export function App() {
     const atts = files
     if (!activeId || !sock) return
     if (!raw && atts.length === 0 && !skill) return
-    // 选中技能时前置 /技能名，后端据此展开正文；气泡仍显示 /名称 参数
     const text = skill ? (raw ? `/${skill} ${raw}` : `/${skill}`) : raw
 
-    // 用户消息由后端落盘为 user_message 事件后再回显（单一真相源，重开历史也不丢）
-    // 首条消息用作 tab 标题
     const st = useSessionStore.getState()
     const tab = st.tabs.find(t => t.sessionId === activeId)
     if (tab && /^对话 \d+$/.test(tab.title)) {
       const title = (text || atts[0]?.name || '附件').split('\n')[0].slice(0, 30)
       st.renameTab(activeId, title)
     }
-    sock.send({
-      type: 'user_message',
-      id: crypto.randomUUID(),
-      text,
-      ...(atts.length > 0 ? { attachments: atts.map(a => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })) } : {}),
-    })
+
     setInput('')
     setFiles([])
     setSlashQuery(null)
     setActiveSkill(null)
+
+    const sid = activeId
+    const dispatch = async () => {
+      const uploaded: Array<{ name: string; mimeType: string; dataUrl?: string; path?: string; size?: number }> = []
+      for (const a of atts) {
+        if (a.dataUrl) {
+          uploaded.push({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl, ...(a.size != null ? { size: a.size } : {}) })
+        } else if (a.file) {
+          try {
+            const res = await uploadAttachmentFile(baseUrl, sid, a.file)
+            uploaded.push({ name: res.name, mimeType: res.mimeType, path: res.path, size: res.size })
+          } catch (err) {
+            st.addSystem(sid, `附件「${a.name}」上传失败：${(err as Error).message}`)
+          }
+        }
+      }
+      if (!text && uploaded.length === 0) return
+      sock.send({
+        type: 'user_message',
+        id: crypto.randomUUID(),
+        text,
+        ...(uploaded.length > 0 ? { attachments: uploaded } : {}),
+      })
+    }
+    void dispatch()
   }
 
   /** 输入变化：检测以 / 开头且无空格 → 打开斜杠命令面板 */
@@ -1416,13 +1448,14 @@ export function App() {
                         {fileAtts.length > 0 && (
                           <div className="msg-file-cards">
                             {fileAtts.map((a, i) => {
-                              const dot = a.name.lastIndexOf('.')
-                              const ext = dot >= 0 ? a.name.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE'
+                              const fileName = typeof a === 'string' ? a : (a?.name || '附件')
+                              const dot = fileName.lastIndexOf('.')
+                              const ext = dot >= 0 ? fileName.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE'
                               return (
-                                <div key={`${a.name}-${i}`} className="msg-file-card" title={a.name}>
+                                <div key={`${fileName}-${i}`} className="msg-file-card" title={fileName}>
                                   <span className="msg-file-badge">{ext}</span>
                                   <div className="msg-file-meta">
-                                    <span className="msg-file-name">{a.name}</span>
+                                    <span className="msg-file-name">{fileName}</span>
                                     <span className="msg-file-ext">{ext}</span>
                                   </div>
                                 </div>
@@ -1598,7 +1631,7 @@ export function App() {
               {files.length > 0 && (
                 <div className="composer-files">
                   {files.map((f, i) => {
-                    const isImg = f.mimeType.startsWith('image/') || f.dataUrl.startsWith('data:image/')
+                    const isImg = (f.mimeType.startsWith('image/') || !!f.dataUrl?.startsWith('data:image/')) && !!f.dataUrl
                     if (isImg) {
                       return (
                         <div key={`${f.name}-${i}`} className="composer-img-chip" title={f.name}>

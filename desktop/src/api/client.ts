@@ -914,3 +914,29 @@ export async function forkSessionApi(
   if (!data.ok) throw new Error(data.error || 'Fork 会话失败')
   return { sessionId: data.sessionId as string, title: data.title as string, cwd: data.cwd as string }
 }
+
+/** 流式上传附件到 runtime（~/.mutark/uploads/<sessionId>/），避免大文件 base64 撑爆内存与 WebSocket */
+export async function uploadAttachmentFile(
+  baseUrl: string,
+  sessionId: string,
+  file: File,
+): Promise<{ path: string; name: string; size: number; mimeType: string }> {
+  const q = new URLSearchParams({
+    sessionId,
+    name: file.name,
+    mimeType: file.type || 'application/octet-stream',
+  })
+  const res = await authFetch(`${baseUrl}/api/uploads?${q.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': file.type || 'application/octet-stream' },
+    body: file,
+  })
+  const data = await res.json()
+  if (!data.ok || !data.path) throw new Error(data.error || '附件上传失败')
+  return {
+    path: data.path as string,
+    name: (data.name as string) || file.name,
+    size: Number(data.size ?? file.size),
+    mimeType: (data.mimeType as string) || file.type || 'application/octet-stream',
+  }
+}

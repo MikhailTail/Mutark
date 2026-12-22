@@ -13,7 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { UserInputQueue, type QueuedUserInput } from './UserInputQueue.js'
@@ -104,12 +104,46 @@ export function buildUserContentBlocks(
   const mediaBlocks: ContentBlock[] = []
   if (attachments) {
     for (const att of attachments.slice(0, 8)) {
-      if (!att || typeof att.dataUrl !== 'string') continue
+      if (!att) continue
+      const name = att.name ?? '未命名'
+      const ext = extname(name).replace(/^\./, '').toUpperCase() || 'FILE'
+
+      // 已通过 /api/uploads 流式落盘的大文件/非图片附件（避免 base64 撑爆内存与 events.jsonl）
+      if (typeof att.path === 'string' && att.path.length > 0) {
+        const mt = (att.mimeType || '').toLowerCase()
+        const fileSize = typeof att.size === 'number'
+          ? att.size
+          : (() => { try { return statSync(att.path!).size } catch { return 0 } })()
+        const extLooksText = TEXT_EXT_RE.test(name)
+        const mimeLooksText = mt.startsWith('text/') || /json|xml|javascript|typescript|yaml|csv|markdown|x-sh|svg/.test(mt)
+        if ((extLooksText || mimeLooksText) && fileSize > 0 && fileSize <= 2 * 1024 * 1024 && existsSync(att.path)) {
+          try {
+            const buf = readFileSync(att.path)
+            if (!isLikelyBinary(buf)) {
+              const raw = buf.toString('utf-8')
+              const body =
+                raw.length > MAX_INLINE_TEXT_CHARS
+                  ? `${raw.slice(0, MAX_INLINE_TEXT_CHARS)}\n…（内容过长，已截断前 ${MAX_INLINE_TEXT_CHARS.toLocaleString()} 字符）`
+                  : raw
+              textParts.push(`【文件：${name}】\n${body}`)
+              continue
+            }
+          } catch {
+            /* 读取失败回退为路径引用 */
+          }
+        }
+        textParts.push([
+          `【已附加文件：${name}（${ext}${fileSize > 0 ? ` · ${fmtByteSize(fileSize)}` : ''}）】`,
+          `已保存到：${att.path}`,
+          '此文件为二进制或大文件，未直接展开原始内容以避免乱码或内存溢出；如需查看或处理请使用相应工具读取。',
+        ].join('\n'))
+        continue
+      }
+
+      if (typeof att.dataUrl !== 'string') continue
       const parsed = parseDataUrl(att.dataUrl)
       if (!parsed) continue
       const mt = (att.mimeType || parsed.mimeType || '').toLowerCase()
-      const name = att.name ?? '未命名'
-      const ext = extname(name).replace(/^\./, '').toUpperCase() || 'FILE'
 
       if (mt.startsWith('image/')) {
         mediaBlocks.push({ type: 'image', source: { type: 'base64', media_type: mt, data: parsed.data } })

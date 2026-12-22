@@ -27,7 +27,7 @@ function validInput(item: QueuedUserInput): boolean {
     && (item.displayText === undefined || typeof item.displayText === 'string')
     && (item.skill === undefined || validId(item.skill?.name))
     && (item.attachments === undefined || (Array.isArray(item.attachments)
-      && item.attachments.every(a => typeof a?.dataUrl === 'string' && a.dataUrl.length > 0)))
+      && item.attachments.every(a => (typeof a?.dataUrl === 'string' && a.dataUrl.length > 0) || (typeof a?.path === 'string' && a.path.length > 0))))
     && (item.text.trim().length > 0 || !!item.attachments?.length)
 }
 

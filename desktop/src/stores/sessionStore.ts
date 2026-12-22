@@ -11,6 +11,8 @@ export interface ChatAttachment {
   name: string
   mimeType?: string
   dataUrl?: string
+  path?: string
+  size?: number
 }
 
 export interface ChatItem {

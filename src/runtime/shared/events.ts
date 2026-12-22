@@ -75,11 +75,15 @@ export interface ToolResultPayload {
   }
 }
 
-/** 随用户消息上传的附件（data URL，形如 data:image/png;base64,... / data:application/pdf;base64,...） */
+/** 随用户消息上传的附件（图片用 dataUrl，大文件/二进制文件走 /api/uploads 落盘后用 path） */
 export interface UserAttachment {
   name?: string
   mimeType?: string
-  dataUrl: string
+  dataUrl?: string
+  /** 已通过 /api/uploads 流式落盘的本地绝对路径 */
+  path?: string
+  /** 文件字节大小 */
+  size?: number
 }
 
 /** 用户消息（作为事件落盘，供历史会话完整回放） */

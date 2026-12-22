@@ -118,11 +118,22 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         if (p.injected === 'swarm') break
         if (typeof p.text === 'string') {
           const atts = Array.isArray(p.attachments)
-            ? p.attachments.map((a: any) => ({
-                name: typeof a?.name === 'string' && a.name ? a.name : '附件',
-                ...(typeof a?.mimeType === 'string' ? { mimeType: a.mimeType } : {}),
-                ...(typeof a?.dataUrl === 'string' ? { dataUrl: a.dataUrl } : {}),
-              }))
+            ? p.attachments.map((a: any) => {
+                if (typeof a === 'string') return { name: a }
+                const name = typeof a?.name === 'string' && a.name ? a.name : '附件'
+                const mimeType = typeof a?.mimeType === 'string' ? a.mimeType : undefined
+                const isImg =
+                  mimeType?.startsWith('image/') ||
+                  (typeof a?.dataUrl === 'string' && a.dataUrl.startsWith('data:image/'))
+                // 仅图片保留 dataUrl 用于缩略图预览；非图片文件绝不把超大 base64 塞进前端状态
+                return {
+                  name,
+                  ...(mimeType ? { mimeType } : {}),
+                  ...(isImg && typeof a?.dataUrl === 'string' ? { dataUrl: a.dataUrl } : {}),
+                  ...(typeof a?.path === 'string' ? { path: a.path } : {}),
+                  ...(typeof a?.size === 'number' ? { size: a.size } : {}),
+                }
+              })
             : undefined
           ss.addUser(sessionId, p.text, atts, p.queueId, msg.event.ts)
         }

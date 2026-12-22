@@ -31,7 +31,9 @@ import { handleStorageHttp } from './storageApi.js'
 import { handleRuntimeSettingsHttp } from './runtimeSettingsApi.js'
 import { applyProxyEnv } from '../persist/runtimeSettings.js'
 import { handleMemoryHttp } from './memoryApi.js'
-import { extname } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { extname, join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 
@@ -135,6 +137,24 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
       const ok = srv.upgrade(req, { data: { sessionId, lastSeq } })
       if (ok) return undefined
       return new Response('upgrade failed', { status: 400 })
+    }
+
+    // --- 流式文件上传（供大文件/二进制附件，避免 base64 撑爆 WebSocket 与内存） ---
+    if (url.pathname === '/api/uploads' && req.method === 'POST') {
+      try {
+        const sid = url.searchParams.get('sessionId') || 'common'
+        const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
+        const rawName = url.searchParams.get('name') || 'attachment'
+        const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
+        const mimeType = url.searchParams.get('mimeType') || req.headers.get('content-type') || 'application/octet-stream'
+        const dir = join(homedir(), '.mutark', 'uploads', safeSid)
+        mkdirSync(dir, { recursive: true })
+        const filePath = join(dir, `${Date.now()}-${safeName}`)
+        const written = await Bun.write(filePath, req)
+        return json({ ok: true, path: filePath, name: rawName, size: written, mimeType }, 200, corsHeaders)
+      } catch (err) {
+        return json({ ok: false, error: (err as Error).message }, 500, corsHeaders)
+      }
     }
 
     // --- 创建会话 ---
@@ -286,6 +306,7 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
   },
 
   websocket: {
+    maxPayloadLength: 100 * 1024 * 1024,
     open(ws: Bun.ServerWebSocket<WsData>) {
       const { sessionId } = ws.data
       // 订阅该会话的事件
