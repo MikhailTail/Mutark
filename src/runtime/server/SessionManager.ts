@@ -21,15 +21,17 @@ import { encryptSecret, decryptSecret } from '../persist/secret.js'
 import { SessionRunner, type SessionRunnerOptions } from '../loop/SessionRunner.js'
 import { createModelClient, type ProviderConfig } from '../proxy/provider.js'
 import {
+  DEFAULT_CONTEXT_WINDOW,
   resolveContextWindow,
   modelKey,
   presetContextWindow,
   rememberMeasuredWindow,
   loadMeasuredWindows,
   snapshotMeasuredWindows,
+  type WindowSource,
 } from '../proxy/contextWindow.js'
 import { getPreset } from '../proxy/presets.js'
-import { fetchModels, discoverContextWindow } from '../proxy/probe.js'
+import { fetchModels, discoverContextWindow, findContextWindowForModel } from '../proxy/probe.js'
 import type { ChatMessage } from '../proxy/types.js'
 import { getBuiltinTools } from '../tools/builtin.js'
 import { AgentOrchestrator } from '../orchestrator/AgentOrchestrator.js'
@@ -188,15 +190,17 @@ export class SessionManager {
         params.provider.contextWindow > 0)
         ? params.provider.contextWindow
         : undefined
-    // 旧数据没有 contextWindowExplicit 标记：恢复时把 contextWindow 当“上次探测值”使用，
-    // 避免曾经显示 1M 的会话重开后立刻退回默认 200k；随后仍会重新探测校正。
+    // 旧数据没有 contextWindowExplicit 标记：仅当有真正的 contextWindowHint，
+    // 或旧 contextWindow 不是默认 200k 时才作为“上次探测值”沿用；
+    // 否则绝不能把默认 200k 误升格成 measured（"运行时探测"）并永久写死。
     const legacyHint = explicitWindow
       ? undefined
       : typeof params.provider.contextWindowHint === 'number' && params.provider.contextWindowHint > 0
         ? params.provider.contextWindowHint
         : params.restoring &&
             typeof params.provider.contextWindow === 'number' &&
-            params.provider.contextWindow > 0
+            params.provider.contextWindow > 0 &&
+            params.provider.contextWindow !== DEFAULT_CONTEXT_WINDOW
           ? params.provider.contextWindow
           : undefined
     const resolved = resolveContextWindow(
@@ -522,17 +526,22 @@ export class SessionManager {
     const key = modelKey(provider.apiFormat, provider.baseURL, model)
     let found: number | undefined
     try {
-      // 1) /models 元数据
+      // 1) /models 元数据（支持忽略大小写与去前缀匹配）
       const r = await fetchModels(cfg)
-      if (r.ok && r.contextWindows && r.contextWindows[model] && r.contextWindows[model]! > 0) {
-        found = r.contextWindows[model]
+      const fromCatalog = r.ok ? findContextWindowForModel(r.contextWindows, model) : undefined
+      if (fromCatalog && fromCatalog > 0) {
+        found = fromCatalog
       }
       // 2) 降级：探测请求
       if (!found) {
         const d = await discoverContextWindow(cfg)
         if (d && d > 0) found = d
       }
-    } catch {
+      if (!found) {
+        console.warn(`[context-probe] 未获取到模型 ${model} 的上下文窗口 (endpoint=${r.endpointTried ?? cfg.baseURL ?? 'default'}, ok=${r.ok}, err=${r.error ?? 'none'}, catalogCount=${r.contextWindows ? Object.keys(r.contextWindows).length : 0})`)
+      }
+    } catch (err) {
+      console.warn(`[context-probe] 探测异常 (${model}):`, err instanceof Error ? err.message : String(err))
       return // 探测失败保持当前值
     }
     if (!found || !Number.isFinite(found) || found <= 0) return
@@ -542,7 +551,7 @@ export class SessionManager {
     this.persistContextHint(sessionId, found)
     if (found !== current) {
       // 热更新（runner.setContextLimit 会顺带 emit context_usage 让 UI 刷新）
-      this.applyContextLimit(sessionId, found)
+      this.applyContextLimit(sessionId, found, 'measured')
     }
   }
 
@@ -700,11 +709,11 @@ export class SessionManager {
   }
 
   /** 只热更新 runner/orch 的窗口（不落盘） */
-  private applyContextLimit(sessionId: string, contextWindow: number): boolean {
+  private applyContextLimit(sessionId: string, contextWindow: number, source?: WindowSource): boolean {
     const runner = this.sessions.get(sessionId)
     const orch = this.orchestrators.get(sessionId)
     if (!runner && !orch) return false
-    runner?.setContextLimit(contextWindow)
+    runner?.setContextLimit(contextWindow, source)
     orch?.setContextLimit(contextWindow)
     this.swarms.get(sessionId)?.setContextLimit(contextWindow)
     return true
@@ -725,6 +734,7 @@ export class SessionManager {
     const model = row?.model || provider?.defaultModel || ''
 
     let nextWindow = contextWindow
+    let nextSource: WindowSource = 'api'
     if (!(contextWindow > 0)) {
       if (!provider || !model) return false
       const resolved = resolveContextWindow(
@@ -734,14 +744,18 @@ export class SessionManager {
         presetContextWindow(getPreset(provider.providerId), model),
       )
       nextWindow = resolved.value
+      nextSource = resolved.source
     }
-    if (!this.applyContextLimit(sessionId, nextWindow)) return false
+    if (!this.applyContextLimit(sessionId, nextWindow, nextSource)) return false
 
     if (provider) {
       try {
         provider.contextWindow = nextWindow
         if (contextWindow > 0) provider.contextWindowExplicit = true
-        else delete provider.contextWindowExplicit
+        else {
+          delete provider.contextWindowExplicit
+          delete provider.contextWindowHint
+        }
         this.db.updateSessionMeta(sessionId, { providerJson: JSON.stringify(provider) })
       } catch {
         /* 忽略损坏的 providerJson */
@@ -933,6 +947,8 @@ export class SessionManager {
           apiKey: encryptSecret(provider.apiKey, this.baseDir),
           defaultModel: model,
         }
+        delete merged.contextWindowHint
+        delete merged.contextWindowExplicit
         persistedProviderJson = JSON.stringify(merged)
       } catch {
         /* 读取会话行失败时忽略 */
@@ -947,6 +963,28 @@ export class SessionManager {
       })
     } catch {
       /* 会话记录可能尚未写入 */
+    }
+
+    // 切换模型后重新解析并异步探测新模型的真实上下文窗口
+    try {
+      const row = this.db.getSession(sessionId)
+      const stored = row?.providerJson ? (JSON.parse(row.providerJson) as ProviderConfig) : undefined
+      const effectiveProvider: ProviderConfig | undefined = provider ?? (stored ? {
+        ...stored,
+        apiKey: stored.apiKey ? decryptSecret(stored.apiKey, this.baseDir) : '',
+      } : undefined)
+      if (effectiveProvider) {
+        const resolved = resolveContextWindow(
+          model,
+          undefined,
+          modelKey(effectiveProvider.apiFormat, effectiveProvider.baseURL, model),
+          presetContextWindow(getPreset(effectiveProvider.providerId), model),
+        )
+        this.applyContextLimit(sessionId, resolved.value, resolved.source)
+        void this.probeContextWindow(sessionId, effectiveProvider, model, resolved.value)
+      }
+    } catch {
+      /* 忽略探测触发异常 */
     }
     return true
   }

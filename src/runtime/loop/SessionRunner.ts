@@ -324,10 +324,11 @@ export class SessionRunner {
   }
 
   /** 运行时调整上下文窗口上限（下一轮压缩阈值与用量显示即更新） */
-  setContextLimit(contextWindow: number): void {
+  setContextLimit(contextWindow: number, source?: 'api' | 'known' | 'default' | 'measured'): void {
     if (contextWindow > 0) {
       this.contextWindow = contextWindow
       this.opts.contextWindow = contextWindow
+      if (source) this.opts.contextSource = source
       this.emitContextUsage()
     }
   }

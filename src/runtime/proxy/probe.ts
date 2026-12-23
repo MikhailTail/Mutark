@@ -39,29 +39,106 @@ export interface TestResult {
   sample?: string
 }
 
-/** /models 返回的单个模型条目（不同网关字段名不同） */
+/** /models 返回的单个模型条目（兼容各网关顶层与嵌套字段名） */
 interface ModelEntry {
   id?: string
-  context_length?: number
-  context_window?: number
-  max_model_len?: number
-  max_context_length?: number
-  input_token_limit?: number
+  slug?: string
+  [key: string]: unknown
 }
 
-/** 从模型条目里提取上下文窗口（任一同义字段有值即取） */
+function modelEntryId(e: ModelEntry | null | undefined): string | undefined {
+  if (!e || typeof e !== 'object') return undefined
+  if (typeof e.id === 'string' && e.id) return e.id
+  if (typeof e.slug === 'string' && e.slug) return e.slug
+  return undefined
+}
+
+function toPositiveInt(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.round(v)
+  if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+    const n = Number(v.trim())
+    if (Number.isFinite(n) && n > 0) return n
+  }
+  return undefined
+}
+
+const CONTEXT_WINDOW_KEYS = [
+  'context_length',
+  'context_window',
+  'max_context_length',
+  'max_context_tokens',
+  'max_context_window_tokens',
+  'max_model_len',
+  'max_input_tokens',
+  'input_token_limit',
+  'contextLength',
+  'contextWindow',
+  'maxContextLength',
+  'maxContextTokens',
+  'maxContextWindowTokens',
+  'maxModelLen',
+  'maxInputTokens',
+  'inputTokenLimit',
+]
+
+function extractWindowFromObject(obj: unknown): number | undefined {
+  if (!obj || typeof obj !== 'object') return undefined
+  const rec = obj as Record<string, unknown>
+  for (const k of CONTEXT_WINDOW_KEYS) {
+    const v = toPositiveInt(rec[k])
+    if (v && v >= 4096) return v
+  }
+  return undefined
+}
+
+/** 从模型条目里提取上下文窗口（兼容顶层、camelCase 及嵌套元数据对象） */
 function collectContextWindows(entries: ModelEntry[]): Record<string, number> | undefined {
   const out: Record<string, number> = {}
   let any = false
   for (const e of entries) {
-    if (!e.id) continue
-    const w = e.context_length ?? e.context_window ?? e.max_model_len ?? e.max_context_length ?? e.input_token_limit
-    if (typeof w === 'number' && w > 0) {
-      out[e.id] = w
+    const id = modelEntryId(e)
+    if (!id) continue
+    const nestedLimits = (e.limits as Record<string, unknown> | undefined)
+    const capLimits = ((e.capabilities as Record<string, unknown> | undefined)?.limits as Record<string, unknown> | undefined)
+    const w =
+      extractWindowFromObject(e) ??
+      extractWindowFromObject(nestedLimits) ??
+      toPositiveInt(nestedLimits?.context) ??
+      toPositiveInt(nestedLimits?.input) ??
+      extractWindowFromObject(capLimits) ??
+      extractWindowFromObject(e.top_provider) ??
+      extractWindowFromObject(e.architecture) ??
+      extractWindowFromObject(e.meta) ??
+      extractWindowFromObject(e.metadata) ??
+      extractWindowFromObject(e.parameters) ??
+      extractWindowFromObject(e.config) ??
+      extractWindowFromObject(e.model_info)
+    if (w && w >= 4096) {
+      out[id] = w
       any = true
     }
   }
   return any ? out : undefined
+}
+
+/** 在 /models 返回的窗口表中按精确 / 忽略大小写 / 去前缀匹配模型名 */
+export function findContextWindowForModel(
+  map: Record<string, number> | undefined,
+  model: string,
+): number | undefined {
+  if (!map || !model) return undefined
+  const direct = map[model]
+  if (direct && direct > 0) return direct
+  const lower = model.toLowerCase()
+  const tail = lower.includes('/') ? lower.split('/').pop()! : lower
+  for (const [k, v] of Object.entries(map)) {
+    if (!v || v <= 0) continue
+    const kl = k.toLowerCase()
+    if (kl === lower) return v
+    const kTail = kl.includes('/') ? kl.split('/').pop()! : kl
+    if (kTail === tail) return v
+  }
+  return undefined
 }
 
 function authHeaders(cfg: ProbeConfig): Record<string, string> {
@@ -99,18 +176,25 @@ export async function fetchModels(cfg: ProbeConfig, signal?: AbortSignal): Promi
         lastError = '该端点返回网页而非 API（多为网关/代理不支持 /models）'
         continue
       }
-      let data: { data?: ModelEntry[] }
+      let data: { data?: ModelEntry[]; models?: ModelEntry[] } | ModelEntry[]
       try {
         data = JSON.parse(text)
       } catch {
         lastError = '返回内容不是 JSON'
         continue
       }
-      const models = (data.data ?? [])
-        .map(m => m.id)
+      const entries = Array.isArray(data)
+        ? data
+        : Array.isArray(data.data)
+          ? data.data
+          : Array.isArray(data.models)
+            ? data.models
+            : []
+      const models = entries
+        .map(m => modelEntryId(m))
         .filter((id): id is string => Boolean(id))
       if (models.length > 0) {
-        return { ok: true, models, endpointTried: endpoint, contextWindows: collectContextWindows(data.data ?? []) }
+        return { ok: true, models, endpointTried: endpoint, contextWindows: collectContextWindows(entries) }
       }
       lastError = '返回为空'
     } catch (err) {
@@ -199,19 +283,24 @@ export async function discoverContextWindow(
   }
 }
 
-/** 从错误文本解析上下文窗口数字 */
+/**
+ * 从错误文本解析上下文窗口数字。
+ * 严格限定为“上下文长度/输入窗口”语义，避免把 max_tokens（单次输出上限）误当成整个上下文窗口！
+ */
 export function parseContextWindowFromError(text: string): number | undefined {
   const patterns = [
-    /(?:maximum\s+)?context\s+length(?:\s+is|\s*[:=]?)\s*(\d[\d,_]*)/i,
-    /max(?:imum)?[_ ]?(?:context|model)[_ ]?len(?:gth)?(?:\s+is|\s*[:=]?)\s*(\d[\d,_]*)/i,
-    /(?:up to|at most)\s+(\d[\d,_]*)\s+tokens/i,
-    /max_tokens[^0-9]{0,30}(\d{4,})/i,
+    /(?:maximum\s+)?context\s+(?:length|window)(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
+    /max(?:imum)?[_ ]?(?:context|model|prompt)[_ ]?(?:len(?:gth)?|window|tokens?)(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
+    /input[_ ]?token[_ ]?limit(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
+    /context\s+limit(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
+    /(?:up to|at most|exceeds(?:\s+the)?\s+maximum\s+of)\s+(\d[\d,_]*)\s+tokens/i,
   ]
   for (const re of patterns) {
     const m = text.match(re)
     if (m) {
       const n = Number(m[1]!.replace(/[,_]/g, ''))
-      if (Number.isFinite(n) && n >= 1000) return n
+      // 过滤过小数值及探测请求自身携带的 2,000,000 回显
+      if (Number.isFinite(n) && n >= 4096 && n !== 2_000_000) return n
     }
   }
   return undefined
