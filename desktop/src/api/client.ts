@@ -446,6 +446,7 @@ export interface SkillItem {
   enabled: boolean
   estTokens: number
   shadowedBy?: string
+  dir?: string
 }
 
 export async function fetchSkills(baseUrl: string, cwd: string): Promise<SkillItem[]> {
@@ -474,6 +475,16 @@ export async function setSkillEnabled(baseUrl: string, cwd: string, name: string
   })
   const data = await res.json()
   if (data.error) throw new Error(data.error)
+}
+
+export async function deleteSkill(baseUrl: string, cwd: string, name: string): Promise<{ deletedDir: string }> {
+  const res = await authFetch(
+    `${baseUrl}/api/skills?cwd=${encodeURIComponent(cwd)}&name=${encodeURIComponent(name)}`,
+    { method: 'DELETE' },
+  )
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return { deletedDir: String(data.deletedDir ?? '') }
 }
 
 
@@ -938,5 +949,127 @@ export async function uploadAttachmentFile(
     name: (data.name as string) || file.name,
     size: Number(data.size ?? file.size),
     mimeType: (data.mimeType as string) || file.type || 'application/octet-stream',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 定时任务（Scheduled Tasks）
+// ---------------------------------------------------------------------------
+
+export interface ScheduledTaskItem {
+  id: string
+  name: string
+  prompt: string
+  cron: string
+  cwd: string
+  permissionMode: string
+  model?: string
+  hasProvider: boolean
+  providerId?: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+  lastRunAt?: number
+  lastStatus?: 'running' | 'success' | 'failed'
+  lastError?: string
+  lastSessionId?: string
+  nextRunAt?: number | null
+}
+
+export interface ScheduledTaskLogItem {
+  id: string
+  taskId: string
+  taskName: string
+  trigger: 'schedule' | 'manual'
+  startedAt: number
+  finishedAt?: number
+  durationMs?: number
+  status: 'running' | 'success' | 'failed'
+  sessionId?: string
+  error?: string
+}
+
+export async function fetchScheduledTasks(
+  baseUrl: string,
+): Promise<{ tasks: ScheduledTaskItem[]; logs: ScheduledTaskLogItem[] }> {
+  const res = await authFetch(`${baseUrl}/api/scheduled-tasks`)
+  const data = await res.json()
+  if (data.error) throw new Error(data.error)
+  return {
+    tasks: (data.tasks ?? []) as ScheduledTaskItem[],
+    logs: (data.logs ?? []) as ScheduledTaskLogItem[],
+  }
+}
+
+export async function createScheduledTask(
+  baseUrl: string,
+  payload: {
+    name: string
+    prompt: string
+    cron: string
+    cwd: string
+    permissionMode?: string
+    model?: string
+    provider?: ProviderInput
+    enabled?: boolean
+  },
+): Promise<ScheduledTaskItem> {
+  const res = await authFetch(`${baseUrl}/api/scheduled-tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json()
+  if (!data.ok || data.error) throw new Error(data.error || '创建定时任务失败')
+  return data.task as ScheduledTaskItem
+}
+
+export async function updateScheduledTask(
+  baseUrl: string,
+  id: string,
+  patch: Partial<{
+    name: string
+    prompt: string
+    cron: string
+    cwd: string
+    permissionMode: string
+    model: string
+    provider: ProviderInput
+    enabled: boolean
+  }>,
+): Promise<ScheduledTaskItem> {
+  const res = await authFetch(`${baseUrl}/api/scheduled-tasks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const data = await res.json()
+  if (!data.ok || data.error) throw new Error(data.error || '更新定时任务失败')
+  return data.task as ScheduledTaskItem
+}
+
+export async function deleteScheduledTask(baseUrl: string, id: string): Promise<void> {
+  const res = await authFetch(`${baseUrl}/api/scheduled-tasks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  const data = await res.json()
+  if (!data.ok || data.error) throw new Error(data.error || '删除定时任务失败')
+}
+
+export async function runScheduledTaskNow(
+  baseUrl: string,
+  id: string,
+  provider?: ProviderInput,
+): Promise<{ ok: boolean; log?: ScheduledTaskLogItem; error?: string }> {
+  const res = await authFetch(`${baseUrl}/api/scheduled-tasks/${encodeURIComponent(id)}/run`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(provider ? { provider } : {}),
+  })
+  const data = await res.json()
+  return {
+    ok: !!data.ok,
+    log: data.log as ScheduledTaskLogItem | undefined,
+    error: data.error as string | undefined,
   }
 }

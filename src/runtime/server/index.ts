@@ -31,6 +31,10 @@ import { handleStorageHttp } from './storageApi.js'
 import { handleRuntimeSettingsHttp } from './runtimeSettingsApi.js'
 import { applyProxyEnv } from '../persist/runtimeSettings.js'
 import { handleMemoryHttp } from './memoryApi.js'
+import { handleScheduledTasksHttp } from './scheduledApi.js'
+import { ScheduledTaskService } from '../scheduled/store.js'
+import { handleVoiceHttp } from './voiceApi.js'
+import { VoiceService } from '../voice/service.js'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -53,6 +57,9 @@ const ALLOWED_ORIGINS = new Set(
 )
 
 const manager = new SessionManager()
+const scheduledService = new ScheduledTaskService(manager)
+scheduledService.start()
+const voiceService = new VoiceService()
 
 /** 常量时间比较，避免按字节提前返回泄露 token 前缀 */
 function tokenMatches(presented: string, expected: string): boolean {
@@ -280,6 +287,14 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     // --- 记忆 REST（列表 / 新增 / 修改 / 删除） ---
     const memRes = await handleMemoryHttp(req, url, corsHeaders)
     if (memRes) return memRes
+
+    // --- 定时任务 REST（列表 / 创建 / 编辑 / 删除 / 立即运行） ---
+    const schedRes = await handleScheduledTasksHttp(req, url, scheduledService, corsHeaders)
+    if (schedRes) return schedRes
+
+    // --- 语音输入 REST（catalog / preferences / prepare / cancel / assets / transcribe） ---
+    const voiceRes = await handleVoiceHttp(req, url, voiceService, corsHeaders)
+    if (voiceRes) return voiceRes
 
     // --- Swarm REST（快照/分页/raw/view.html/frame） ---
     if (url.pathname.startsWith('/api/swarm/')) {

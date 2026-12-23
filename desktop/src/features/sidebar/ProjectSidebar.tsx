@@ -11,6 +11,7 @@ import type { SessionRow } from '../../api/client'
 import {
   IconArchive,
   IconChevron,
+  IconClock,
   IconCopy,
   IconDownload,
   IconEditPencil,
@@ -42,6 +43,12 @@ interface Props {
   onCollapse: () => void
   /** 打开设置 */
   onOpenSettings: () => void
+  /** 定时任务页是否处于激活态 */
+  scheduledActive?: boolean
+  /** 打开定时任务页 */
+  onOpenScheduled?: () => void
+  /** 已启用的定时任务数量（用于徽章提示） */
+  enabledScheduledCount?: number
   /** 应用版本号 */
   version?: string
   /** 侧栏宽度（可拖拽） */
@@ -102,6 +109,9 @@ export function ProjectSidebar({
   onSessionDeleted,
   onCollapse,
   onOpenSettings,
+  scheduledActive,
+  onOpenScheduled,
+  enabledScheduledCount,
   version,
   width,
   onResizeWidth,
@@ -396,6 +406,26 @@ export function ProjectSidebar({
           </button>
         </div>
       </div>
+
+      {/* 左侧栏上部固定入口：定时任务（参考 cc-haha 布局） */}
+      {onOpenScheduled && (
+        <div className="sidebar-nav-section">
+          <button
+            type="button"
+            className={`sidebar-nav-item ${scheduledActive ? 'active' : ''}`}
+            onClick={onOpenScheduled}
+            title="定时任务"
+          >
+            <span className="sidebar-nav-icon">
+              <IconClock size={15} />
+            </span>
+            <span className="sidebar-nav-label">定时任务</span>
+            {enabledScheduledCount != null && enabledScheduledCount > 0 && (
+              <span className="sidebar-nav-badge">{enabledScheduledCount}</span>
+            )}
+          </button>
+        </div>
+      )}
 
       {viewMode === 'time' ? (
         <div className="sidebar-body">

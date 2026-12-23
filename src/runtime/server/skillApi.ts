@@ -61,6 +61,7 @@ export async function handleSkillsHttp(
       enabled: s.enabled,
       estTokens: s.estTokens,
       shadowedBy: s.shadowedBy,
+      dir: s.dir,
     }))
     return json({ skills }, 200, corsHeaders)
   }
@@ -78,6 +79,22 @@ export async function handleSkillsHttp(
     const ok = manager.setSkillEnabled(cwd, body.name, body.enabled)
     if (!ok) return json({ error: '技能不存在' }, 404, corsHeaders)
     return json({ ok: true }, 200, corsHeaders)
+  }
+
+  if (url.pathname === '/api/skills' && req.method === 'DELETE') {
+    let name = url.searchParams.get('name') || ''
+    if (!name) {
+      try {
+        const body = (await req.json()) as { name?: string }
+        name = body.name || ''
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!name) return json({ error: '缺少 name' }, 400, corsHeaders)
+    const res = manager.deleteSkill(cwd, name)
+    if (!res.ok) return json({ error: res.error }, res.status, corsHeaders)
+    return json({ ok: true, deletedDir: res.deletedDir }, 200, corsHeaders)
   }
 
   return json({ error: 'not found' }, 404, corsHeaders)

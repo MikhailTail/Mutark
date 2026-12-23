@@ -10,10 +10,10 @@
  * （P1 阶段如需隔离可把每个 SessionRunner 迁到 worker_threads，接口不变。）
  */
 
-import { join, delimiter as pathDelimiter } from 'node:path'
+import { join, resolve, relative, isAbsolute, delimiter as pathDelimiter } from 'node:path'
 import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { MutarkEvent, Seq } from '../shared/events.js'
 import { EventLog } from '../persist/jsonl.js'
 import { IndexDb } from '../persist/sqlite.js'
@@ -43,7 +43,7 @@ import { MemoryTool } from '../tools/memory.js'
 import { SessionReferenceTool, registerSessionRefHooks } from '../tools/sessionRef.js'
 import { addMemory, formatMemoriesForPrompt, loadMemories, loadMemorySettings } from '../memory/store.js'
 import { loadAll as loadAllSkills, setEnabled as setSkillEnabledCfg, getByName as getSkillByName } from '../skills/registry.js'
-import { loadPluginRules, setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
+import { builtinPluginsRoot, loadPluginRules, setPluginEnabled as setPluginEnabledCfg } from '../plugins/registry.js'
 import { McpManager } from '../mcp/manager.js'
 import { createMcpTools } from '../mcp/tools.js'
 import { AgentRegistry } from '../agents/registry.js'
@@ -1013,6 +1013,61 @@ export class SessionManager {
     // 广播让各会话的 / 面板与设置页刷新
     this.broadcastSkillsUpdated('settings')
     return true
+  }
+
+  /**
+   * 删除技能：真实删除对应技能文件夹及其中的所有文件，并清理禁用记录、热更新已打开会话。
+   * 内置插件自带的技能不允许直接删除（应通过「插件」页禁用）。
+   */
+  deleteSkill(cwd: string, name: string): { ok: true; deletedDir: string } | { ok: false; error: string; status: number } {
+    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    if (!rec) return { ok: false, error: '技能不存在', status: 404 }
+
+    const targetDir = resolve(rec.dir)
+    const skillFile = join(targetDir, 'SKILL.md')
+    if (!existsSync(targetDir) || !existsSync(skillFile)) {
+      return { ok: false, error: `技能目录无效或缺少 SKILL.md：${targetDir}`, status: 400 }
+    }
+
+    // 防止误删随安装包分发的内置插件技能
+    const bRoot = builtinPluginsRoot()
+    if (bRoot) {
+      const rel = relative(resolve(bRoot), targetDir)
+      if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+        return {
+          ok: false,
+          error: '内置插件自带技能不支持直接删除，请前往「设置 → 插件」禁用对应插件。',
+          status: 400,
+        }
+      }
+    }
+
+    try {
+      rmSync(targetDir, { recursive: true, force: true })
+    } catch (err) {
+      return { ok: false, error: `删除技能目录失败：${(err as Error).message}`, status: 500 }
+    }
+
+    // 顺带清除 skill-settings.json 中可能残留的禁用项
+    try {
+      setSkillEnabledCfg(skillBaseDir(), name, true)
+    } catch {
+      /* ignore */
+    }
+
+    // 对每个已打开会话热更新系统提示
+    for (const [sid, runner] of this.sessions) {
+      const scwd = this.sessionCwd.get(sid) ?? cwd
+      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
+      try {
+        const tp = runner.getToolsAndPrompt()
+        runner.setToolsAndPrompt(tp.tools, p)
+      } catch {
+        /* ignore */
+      }
+    }
+    this.broadcastSkillsUpdated('settings')
+    return { ok: true, deletedDir: targetDir }
   }
 
   /** 向所有已打开会话热更新工具池与系统提示（保留非 MCP 工具，替换 MCP 工具集合） */

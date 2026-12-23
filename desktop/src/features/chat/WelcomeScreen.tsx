@@ -9,8 +9,27 @@ import type { SessionRow } from '../../api/client'
 import { RichSelect, type RichOption } from './RichSelect'
 import { SlashMenu } from './SlashMenu'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
+import { useComposerDictation } from '../voiceInput/useComposerDictation'
+import { VoiceInputButton } from '../voiceInput/VoiceInputButton'
+import { VoiceRecordingBar } from '../voiceInput/VoiceRecordingBar'
+import { WelcomeSeasonalAccent } from './WelcomeSeasonalAccent'
 import { useSkillStore } from '../../stores/skillStore'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconArrowUp, FileIcon } from '../../components/icons'
+import {
+  IconShield,
+  IconBolt,
+  IconPlay,
+  IconBan,
+  IconPick,
+  IconArrowUp,
+  IconSearch,
+  IconTerminal,
+  IconFileDiff,
+  IconEditPencil,
+  IconChat,
+  IconFolder,
+  IconChevron,
+  FileIcon,
+} from '../../components/icons'
 import { ModelIcon } from '../../components/BrandIcon'
 
 /** 权限模式选项（与主对话工具栏一致） */
@@ -36,11 +55,17 @@ interface Attachment {
 }
 
 const SUGGESTIONS = [
-  { icon: '🔍', text: '解释这个仓库的结构' },
-  { icon: '✕', text: '修复失败的测试' },
-  { icon: '◉', text: '审查未提交的改动' },
-  { icon: '✎', text: '写一个新功能' },
+  { id: 'repo', icon: <IconSearch size={14} />, title: '解释仓库结构', text: '解释这个仓库的结构' },
+  { id: 'test', icon: <IconTerminal size={14} />, title: '修复失败测试', text: '修复失败的测试' },
+  { id: 'diff', icon: <IconFileDiff size={14} />, title: '审查未提交改动', text: '审查未提交的改动' },
+  { id: 'feat', icon: <IconEditPencil size={14} />, title: '编写新功能', text: '写一个新功能' },
 ]
+
+function folderLabel(cwd?: string): string {
+  if (!cwd) return ''
+  const parts = cwd.replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean)
+  return parts[parts.length - 1] || cwd
+}
 
 function relTime(ts?: number): string {
   if (!ts) return ''
@@ -66,6 +91,7 @@ export function WelcomeScreen({
   onChangeReasoning,
   baseUrl,
   cwd,
+  onOpenVoiceSettings,
 }: {
   recentSessions: SessionRow[]
   onOpenSession: (id: string) => void
@@ -80,6 +106,7 @@ export function WelcomeScreen({
   /** runtime 基址与工作目录：欢迎页 "/" 面板加载技能用 */
   baseUrl?: string
   cwd?: string
+  onOpenVoiceSettings?: () => void
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<Attachment[]>([])
@@ -101,17 +128,22 @@ export function WelcomeScreen({
   /** 已选技能：以 @技能 chip 嵌入输入框（与主输入栏一致） */
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
   const slashSkills = useSkillStore(s => s.skills)
+  const skillLoading = useSkillStore(s => s.loading)
+  const skillError = useSkillStore(s => s.error)
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return []
     const q = slashQuery.toLowerCase()
-    return slashSkills
-      .filter(
-        s =>
-          s.enabled &&
-          s.userInvocable &&
-          (s.name.toLowerCase().startsWith(q) || (s.name.includes(':') && s.name.toLowerCase().split(':')[1]!.startsWith(q))),
-      )
-      .slice(0, 8)
+    const invocable = slashSkills.filter(s => s.enabled && s.userInvocable)
+    if (!q) return invocable
+    const prefixHits: typeof invocable = []
+    const subHits: typeof invocable = []
+    for (const s of invocable) {
+      const lower = s.name.toLowerCase()
+      const short = lower.includes(':') ? lower.split(':')[1] ?? '' : ''
+      if (lower.startsWith(q) || (short && short.startsWith(q))) prefixHits.push(s)
+      else if (lower.includes(q) || (s.description && s.description.toLowerCase().includes(q))) subHits.push(s)
+    }
+    return [...prefixHits, ...subHits]
   }, [slashQuery, slashSkills])
 
   // 挂载即预加载技能：避免 baseUrl 尚未就绪时输入导致首次加载被跳过
@@ -155,6 +187,15 @@ export function WelcomeScreen({
     setFiles([])
   }
 
+  /** 欢迎页语音输入（对齐 cc-haha） */
+  const dictation = useComposerDictation({
+    baseUrl,
+    textareaRef,
+    value: text,
+    onChange: v => onTextChange(v),
+    onSubmit: submit,
+  })
+
   /** 读取文件为 data URL 附件 */
   const addFiles = (list: FileList | File[] | null) => {
     if (!list) return
@@ -186,13 +227,27 @@ export function WelcomeScreen({
       return { value: m, label: m, group: provider, icon: <ModelIcon model={m} providerName={provider} size={16} /> }
     })
 
+  const workspaceName = folderLabel(cwd)
+
   return (
     <div className="welcome">
+      <div className="welcome-ambient" aria-hidden="true" />
       <div className="welcome-inner">
         <div className="welcome-hero">
-          <img className="welcome-mascot" src="./welcome-mascot.png" alt="Mutark" />
+          <div className="welcome-emblem-wrap">
+            <div className="welcome-emblem-glow" aria-hidden="true" />
+            <div className="welcome-emblem">
+              <img className="welcome-mascot" src="./welcome-mascot.png" alt="Mutark" />
+            </div>
+          </div>
           <h1 className="welcome-title">今天想做点什么？</h1>
-          <p className="welcome-sub">Mutark 可以读取项目、修改代码并运行命令。</p>
+          <p className="welcome-sub">Mutark 可以读取项目、编写代码、操控工具并运行命令。</p>
+          {workspaceName && (
+            <div className="welcome-workspace-pill" title={cwd}>
+              <IconFolder size={13} />
+              <span>{workspaceName}</span>
+            </div>
+          )}
         </div>
 
         <div
@@ -207,6 +262,8 @@ export function WelcomeScreen({
             }
           }}
         >
+          {/* 季节天气 UI 彩蛋（含右上角可关闭小 tab 条） */}
+          <WelcomeSeasonalAccent />
           {/* 技能 chip：选中的斜杠技能以 @技能 嵌入，便于与普通输入区分 */}
           {activeSkill && (
             <div className="composer-skills">
@@ -306,10 +363,17 @@ export function WelcomeScreen({
             }}
             rows={3}
           />
-          {slashQuery !== null && slashCandidates.length > 0 && (
-            <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
+          {slashQuery !== null && (
+            <SlashMenu
+              candidates={slashCandidates}
+              activeIndex={slashIdx}
+              onPick={s => pickSkill(s.name)}
+              loading={skillLoading}
+              error={skillError}
+              query={slashQuery}
+            />
           )}
-          <div className="welcome-composer-foot">
+          <div className="welcome-composer-foot" style={dictation.phase !== 'idle' ? { display: 'none' } : undefined}>
             <ComposerPlusMenu
               baseUrl={baseUrl}
               cwd={cwd}
@@ -394,6 +458,11 @@ export function WelcomeScreen({
                 title="推理强度（仅对支持思考/推理的模型生效）"
               />
             </div>
+            <VoiceInputButton
+              dictation={dictation}
+              baseUrl={baseUrl}
+              onOpenVoiceSettings={onOpenVoiceSettings}
+            />
             <button
               className="composer-send send"
               onClick={submit}
@@ -404,26 +473,40 @@ export function WelcomeScreen({
               <IconArrowUp size={16} />
             </button>
           </div>
+          {dictation.phase !== 'idle' && <VoiceRecordingBar dictation={dictation} />}
         </div>
 
         <div className="welcome-suggestions">
           {SUGGESTIONS.map(s => (
-            <button key={s.text} className="welcome-chip" onClick={() => onNewChat({ text: s.text })}>
+            <button key={s.id} className="welcome-chip" onClick={() => onNewChat({ text: s.text })}>
               <span className="welcome-chip-icon">{s.icon}</span>
-              {s.text}
+              <span className="welcome-chip-text">{s.title}</span>
             </button>
           ))}
         </div>
 
         {recentSessions.length > 0 && (
           <div className="welcome-recent">
-            <div className="welcome-recent-title">最近会话</div>
-            {recentSessions.map(s => (
-              <button key={s.id} className="welcome-recent-row" onClick={() => onOpenSession(s.id)} title={s.title || s.id}>
-                <span className="welcome-recent-name">{s.title || '新对话'}</span>
-                <span className="welcome-recent-time">{relTime(s.updatedAt)}</span>
-              </button>
-            ))}
+            <div className="welcome-recent-head">
+              <span className="welcome-recent-title">最近会话</span>
+              <span className="welcome-recent-count">{recentSessions.length}</span>
+            </div>
+            <div className="welcome-recent-card">
+              {recentSessions.map(s => (
+                <button key={s.id} className="welcome-recent-row" onClick={() => onOpenSession(s.id)} title={s.title || s.id}>
+                  <span className="welcome-recent-icon">
+                    <IconChat size={14} />
+                  </span>
+                  <span className="welcome-recent-name">{s.title || '新对话'}</span>
+                  <span className="welcome-recent-meta">
+                    <span className="welcome-recent-time">{relTime(s.updatedAt)}</span>
+                    <span className="welcome-recent-arrow" aria-hidden="true">
+                      <IconChevron size={13} />
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>

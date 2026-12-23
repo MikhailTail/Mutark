@@ -17,6 +17,7 @@ import { BrowserUseTab } from './BrowserUseTab'
 import { McpTab } from './McpTab'
 import { MemoryTab } from './MemoryTab'
 import { StorageTab } from './StorageTab'
+import { VoiceInputSettings } from './VoiceInputSettings'
 import { SessionSettingsExtras } from './SessionSettingsExtras'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
@@ -46,6 +47,7 @@ import {
   IconGlobe,
   IconPlug,
   IconServer,
+  IconMic,
   IconUsers,
   IconBookmark,
 } from '../../components/icons'
@@ -91,6 +93,9 @@ export interface SettingsDialogProps {
   setContextWindow: (n: number | null) => void
   /** 当前模型的上限（0 = 未知，不做上限校验） */
   modelLimit: number
+  /** 外部请求直达的设置分区（如点击麦克风跳转语音输入） */
+  requestedTab?: string | null
+  onRequestedTabHandled?: () => void
 }
 
 export function SettingsDialog(props: SettingsDialogProps) {
@@ -101,6 +106,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     { key: 'memory', label: '记忆', icon: <IconBookmark size={15} /> },
     { key: 'plugins', label: '插件', icon: <IconPlug size={15} /> },
     { key: 'mcp', label: 'MCP', icon: <IconServer size={15} /> },
+    { key: 'voice', label: '语音输入', icon: <IconMic size={15} /> },
     { key: 'storage', label: '存储路径', icon: <IconBookmark size={15} /> },
     { key: 'browser', label: '浏览器操控', icon: <IconGlobe size={15} /> },
     { key: 'computer', label: '操作电脑', icon: <IconMonitor size={15} /> },
@@ -109,6 +115,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
   ]
   type TabKey = (typeof ALL_TABS)[number]['key']
   const [activeTab, setActiveTab] = useState<TabKey>('provider')
+  useEffect(() => {
+    if (props.requestedTab && ALL_TABS.some(t => t.key === props.requestedTab)) {
+      setActiveTab(props.requestedTab as TabKey)
+      props.onRequestedTabHandled?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.requestedTab])
   const [tabOrder, setTabOrder] = useState<TabKey[]>(() => {
     try {
       const raw = localStorage.getItem('mutark.settings.tabs')
@@ -537,6 +550,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
           {activeTab === 'mcp' && <McpTab baseUrl={props.baseUrl} />}
 
+          {activeTab === 'voice' && <VoiceInputSettings baseUrl={props.baseUrl} />}
+
           {activeTab === 'storage' && <StorageTab baseUrl={props.baseUrl} />}
 
           {activeTab === 'browser' && <BrowserUseTab baseUrl={props.baseUrl} />}
@@ -640,6 +655,7 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
   const load = useSkillStore(s => s.load)
   const reload = useSkillStore(s => s.reload)
   const toggle = useSkillStore(s => s.toggle)
+  const remove = useSkillStore(s => s.remove)
   const [detail, setDetail] = useState<{ name: string; body: string } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -665,6 +681,20 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
     setBusy(name)
     try {
       await toggle(name, enabled)
+    } catch (e) {
+      window.alert((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const doDelete = async (s: (typeof skills)[number]) => {
+    const targetHint = s.dir ? `\n\n将永久删除以下文件夹及其中的所有文件（无法恢复）：\n${s.dir}` : '\n\n将永久删除对应的技能文件夹与文件（无法恢复）。'
+    if (!window.confirm(`确定删除技能「${s.name}」吗？${targetHint}`)) return
+    setBusy(s.name)
+    try {
+      await remove(s.name)
+      if (detail?.name === s.name) setDetail(null)
     } catch (e) {
       window.alert((e as Error).message)
     } finally {
@@ -732,6 +762,14 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
             </label>
             <button className="skill-act" onClick={() => void openDetail(s.name)}>
               {isOpen ? '收起' : '详情'}
+            </button>
+            <button
+              className="skill-act danger"
+              disabled={busy === s.name}
+              onClick={() => void doDelete(s)}
+              title={s.dir ? `删除文件夹：${s.dir}` : '删除技能文件夹及文件'}
+            >
+              删除
             </button>
           </div>
         </div>

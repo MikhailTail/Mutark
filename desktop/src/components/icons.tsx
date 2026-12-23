@@ -531,3 +531,19 @@ export const IconSend = ({ size }: { size?: number }) => (
     />
   </svg>
 )
+
+/** 时钟 / 定时任务图标 */
+export const IconClock = ({ size = 15 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="6" />
+    <path d="M8 4.6V8l2.3 1.4" />
+  </svg>
+)
+
+/** 麦克风 / 语音输入图标 */
+export const IconMic = ({ size = 15 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="5.5" y="1.8" width="5" height="8" rx="2.5" />
+    <path d="M3.2 7.8a4.8 4.8 0 0 0 9.6 0M8 12.6V14.5M5.8 14.5h4.4" />
+  </svg>
+)

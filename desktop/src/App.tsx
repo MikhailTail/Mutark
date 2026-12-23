@@ -35,7 +35,12 @@ import { RichSelect, type RichOption } from './features/chat/RichSelect'
 import { SlashMenu } from './features/chat/SlashMenu'
 import { ComposerPlusMenu } from './features/chat/ComposerPlusMenu'
 import { useSkillStore } from './stores/skillStore'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, FileIcon } from './components/icons'
+import { useScheduledStore } from './stores/scheduledStore'
+import { ScheduledTasksPage } from './features/scheduled/ScheduledTasksPage'
+import { useComposerDictation } from './features/voiceInput/useComposerDictation'
+import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
+import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
@@ -189,7 +194,13 @@ export function App() {
     }
   })
   /** 当前是否正在显示设置内容（点会话 tab 时切走但保留设置 tab） */
-  const [settingsActive, setSettingsActive] = useState(false)
+  const [settingsActive, setSettingsActive] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.settings.open') === '1' && localStorage.getItem('mutark.tab.active') === '__settings__'
+    } catch {
+      return false
+    }
+  })
   // 持久化"设置 tab 是否开着"，供下次启动恢复（与 tab.order 解耦，避免 order 被清时丢失）
   useEffect(() => {
     try {
@@ -198,10 +209,45 @@ export function App() {
       /* ignore */
     }
   }, [settingsOpen])
+  /** 设置页直达的目标分区（如点击麦克风跳转到语音输入） */
+  const [settingsRequestedTab, setSettingsRequestedTab] = useState<string | null>(null)
   /** 打开/切到设置（保留设置 tab 存在，并显示其内容） */
-  const openSettings = () => {
+  const openSettings = (tab?: string) => {
+    setScheduledActive(false)
+    if (tab) setSettingsRequestedTab(tab)
     setSettingsOpen(true)
     setSettingsActive(true)
+  }
+  /** 左侧栏上部「定时任务」独立 tab（与设置 tab 语义一致：存在直到点 ✕） */
+  const [scheduledOpen, setScheduledOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.scheduled.open') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [scheduledActive, setScheduledActive] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mutark.scheduled.open') === '1' && localStorage.getItem('mutark.tab.active') === '__scheduled__'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('mutark.scheduled.open', scheduledOpen ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [scheduledOpen])
+  const enabledScheduledCount = useScheduledStore(s => s.tasks.filter(t => t.enabled).length)
+  useEffect(() => {
+    if (baseUrl) void useScheduledStore.getState().load(baseUrl)
+  }, [baseUrl, runtimeToken])
+  const openScheduled = () => {
+    setSettingsActive(false)
+    setScheduledOpen(true)
+    setScheduledActive(true)
   }
   /** 窗口是否最大化（自绘顶栏按钮图标切换） */
   const [isMax, setIsMax] = useState(false)
@@ -288,9 +334,10 @@ export function App() {
   const session = useActiveBucket()
   const activeId = useSessionStore(s => s.activeId)
   const tabs = useSessionStore(s => s.tabs)
-  /** 设置作为一个伪 tab，参与统一拖拽排序 */
+  /** 设置与定时任务作为伪 tab，参与统一拖拽排序 */
   const SETTINGS_TAB = '__settings__'
-  /** tab 显示顺序（sessionId 或 '__settings__'），持久化 */
+  const SCHEDULED_TAB = '__scheduled__'
+  /** tab 显示顺序（sessionId / '__settings__' / '__scheduled__'），持久化 */
   const [tabOrder, setTabOrder] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('mutark.tab.order')
@@ -299,15 +346,17 @@ export function App() {
       return []
     }
   })
-  // 与会话 tabs / 设置开关对齐：保留仍存在的，移除已关闭的，追加新出现的
+  // 与会话 tabs / 设置 / 定时任务开关对齐：保留仍存在的，移除已关闭的，追加新出现的
   useEffect(() => {
     setTabOrder(prev => {
       const alive = new Set(tabs.map(t => t.sessionId))
       if (settingsOpen) alive.add(SETTINGS_TAB)
+      if (scheduledOpen) alive.add(SCHEDULED_TAB)
       const kept = prev.filter(k => alive.has(k))
       const added: string[] = []
       for (const t of tabs) if (!kept.includes(t.sessionId)) added.push(t.sessionId)
       if (settingsOpen && !kept.includes(SETTINGS_TAB) && !added.includes(SETTINGS_TAB)) added.push(SETTINGS_TAB)
+      if (scheduledOpen && !kept.includes(SCHEDULED_TAB) && !added.includes(SCHEDULED_TAB)) added.push(SCHEDULED_TAB)
       const next = [...kept, ...added]
       // 无变化则不更新，避免死循环
       if (next.length === prev.length && next.every((v, i) => v === prev[i])) return prev
@@ -318,7 +367,7 @@ export function App() {
       }
       return next
     })
-  }, [tabs, settingsOpen])
+  }, [tabs, settingsOpen, scheduledOpen])
 
   // 记录"退出时是否停在欢迎页"（无任何会话 tab），供下次启动决定是否自动恢复会话。
   // 用 ref 保证首次（tabs 尚未恢复）不被误写为欢迎页。
@@ -328,8 +377,8 @@ export function App() {
   useEffect(() => {
     if (!bootSettled) return
     try {
-      // 只有"既无会话、也没开设置"才算真正停在欢迎页
-      const atWelcome = tabs.length === 0 && !settingsOpen
+      // 只有"既无会话、也没开设置或定时任务"才算真正停在欢迎页
+      const atWelcome = tabs.length === 0 && !settingsOpen && !scheduledOpen
       localStorage.setItem('mutark.resume.welcome', atWelcome ? '1' : '0')
     } catch {
       /* ignore */
@@ -337,14 +386,26 @@ export function App() {
     return () => {
       /* noop */
     }
-  }, [tabs, bootSettled, settingsOpen])
+  }, [tabs, bootSettled, settingsOpen, scheduledOpen])
 
-  // 当仅剩「设置」tab 且没有任何会话 tab 时，自动激活设置页（避免误落回欢迎页）
+  // 持久化当前激活的 tab（'__settings__' / '__scheduled__' / sessionId），重启后精确回到退出前页面
   useEffect(() => {
-    if (settingsOpen && tabs.length === 0 && !settingsActive) {
-      setSettingsActive(true)
+    if (!bootSettled) return
+    try {
+      const key = settingsActive ? SETTINGS_TAB : scheduledActive ? SCHEDULED_TAB : activeId ?? ''
+      localStorage.setItem('mutark.tab.active', key)
+    } catch {
+      /* ignore */
     }
-  }, [settingsOpen, tabs.length, settingsActive])
+  }, [bootSettled, settingsActive, scheduledActive, activeId])
+
+  // 当仅剩「设置」或「定时任务」tab 且没有任何会话 tab 时，自动激活（避免误落回欢迎页）
+  useEffect(() => {
+    if (tabs.length === 0 && !settingsActive && !scheduledActive) {
+      if (settingsOpen) setSettingsActive(true)
+      else if (scheduledOpen) setScheduledActive(true)
+    }
+  }, [settingsOpen, scheduledOpen, tabs.length, settingsActive, scheduledActive])
 
   const teamAgents = useTeamAgents()
   const teamTasks = useTeamTasks()
@@ -365,11 +426,18 @@ export function App() {
   /** 当前 tab 实际使用的模型（历史会话可能与全局默认不同） */
   const activeModel = tabs.find(t => t.sessionId === activeId)?.model || provider.defaultModel
 
-  // 获取 runtime 基址与鉴权 token（Electron 下从 preload；浏览器开发下用默认）
+  // 获取 runtime 基址与鉴权 token（Electron 下先就绪 token 再设 baseUrl，避免首屏 REST 401 竞态）
   useEffect(() => {
     if (window.mutarkHost) {
-      void window.mutarkHost.getRuntimeUrl().then(setBaseUrl)
-      void window.mutarkHost.getRuntimeToken?.().then(t => { setRuntimeToken(t); setRuntimeTokenState(t) }).catch(() => {})
+      const tokenP = window.mutarkHost.getRuntimeToken?.().catch(() => '') ?? Promise.resolve('')
+      const urlP = window.mutarkHost.getRuntimeUrl()
+      void Promise.all([urlP, tokenP]).then(([u, t]) => {
+        if (t) {
+          setRuntimeToken(t)
+          setRuntimeTokenState(t)
+        }
+        setBaseUrl(u)
+      })
       // 首次无保存的工作目录时，用真实的家目录（而非相对路径 '.'）
       if (!saved.cwd && window.mutarkHost.getHome) {
         void window.mutarkHost.getHome().then(h => setCwd(h))
@@ -517,6 +585,8 @@ export function App() {
         })
       }
       setSettingsOpen(false)
+      setSettingsActive(false)
+      setScheduledActive(false)
       void refreshSessions()
     } catch (err) {
       alert('创建会话失败: ' + (err as Error).message)
@@ -562,8 +632,9 @@ export function App() {
       }
       const row = sessions.find(s => s.id === sessionId)
       attachSocket(sessionId, row?.title || undefined, row?.model || undefined)
-      // 只切走内容，保留设置 tab（点设置 tab 的 ✕ 才真正关闭）
+      // 只切走内容，保留设置 / 定时任务 tab（点 tab 的 ✕ 才真正关闭）
       setSettingsActive(false)
+      setScheduledActive(false)
     } catch (err) {
       if (!silent) alert('恢复会话失败: ' + (err as Error).message)
     }
@@ -599,10 +670,9 @@ export function App() {
       setBootSettled(true) // 全新环境：留在欢迎页
       return
     }
-    // 上次退出时停在欢迎页（无会话）→ 本次也停在欢迎页，不自动恢复会话。
-    // 但若当前明明有历史会话（sessions>0），说明 welcome 标记已过时/误写，忽略之，优先恢复会话。
+    // 上次退出时明确停在欢迎页（无会话/未开设置或定时任务）→ 重启后继续留在欢迎页
     try {
-      if (localStorage.getItem('mutark.resume.welcome') === '1' && sessions.length === 0) {
+      if (localStorage.getItem('mutark.resume.welcome') === '1') {
         autoConnected.current = true
         setBootSettled(true)
         return
@@ -622,16 +692,35 @@ export function App() {
     const exists = new Set(sessions.map(s => s.id))
     const restoreIds = savedOrder.filter(id => exists.has(id))
     const hadSettings = settingsOpen || savedOrder.includes(SETTINGS_TAB)
-    if (restoreIds.length > 0 || hadSettings) {
+    const hadScheduled = scheduledOpen || savedOrder.includes(SCHEDULED_TAB)
+    let savedActive = ''
+    try {
+      savedActive = localStorage.getItem('mutark.tab.active') || ''
+    } catch {
+      /* ignore */
+    }
+    if (restoreIds.length > 0 || hadSettings || hadScheduled) {
       void (async () => {
         for (const id of restoreIds) {
           // 顺序逐个恢复（openHistorySession 会按调用顺序建 tab）
           await openHistorySession(id, true)
         }
-        // 上次开着设置页 → 一并恢复（无会话时直接展示设置）
-        if (hadSettings) {
-          setSettingsOpen(true)
-          if (restoreIds.length === 0) setSettingsActive(true)
+        if (hadSettings) setSettingsOpen(true)
+        if (hadScheduled) setScheduledOpen(true)
+        // 按退出前的激活 tab 精确恢复，不再固定跳到最后一个会话
+        if (savedActive === SCHEDULED_TAB && hadScheduled) {
+          setSettingsActive(false)
+          setScheduledActive(true)
+        } else if (savedActive === SETTINGS_TAB && hadSettings) {
+          setScheduledActive(false)
+          setSettingsActive(true)
+        } else if (savedActive && restoreIds.includes(savedActive)) {
+          setSettingsActive(false)
+          setScheduledActive(false)
+          useSessionStore.getState().setActive(savedActive)
+        } else if (restoreIds.length === 0) {
+          if (hadSettings) setSettingsActive(true)
+          else if (hadScheduled) setScheduledActive(true)
         }
         setBootSettled(true)
       })()
@@ -660,11 +749,14 @@ export function App() {
       setView('chat')
       setSelectedAgent(null)
       if (settingsOpen) setSettingsActive(true)
+      else if (scheduledOpen) setScheduledActive(true)
     }
   }
 
   /** 切换对话：直接激活并复用已有 socket（不重连/不丢流式态），仅在缺失 socket 时重建 */
   const switchTab = (sessionId: string) => {
+    setSettingsActive(false)
+    setScheduledActive(false)
     if (socketsRef.current.has(sessionId)) {
       useSessionStore.getState().setActive(sessionId)
       setSelectedAgent(null)
@@ -817,6 +909,7 @@ export function App() {
         if (ok) {
           attachSocket(res.sessionId, res.title)
           setSettingsActive(false)
+          setScheduledActive(false)
           setView('chat')
         }
         void refreshSessions()
@@ -965,6 +1058,24 @@ export function App() {
     void dispatch()
   }
 
+  /** 输入框语音听写（对齐 cc-haha） */
+  const mainDictation = useComposerDictation({
+    baseUrl,
+    textareaRef: composerInputRef,
+    value: input,
+    onChange: v => onInputChange(v),
+    onSubmit: send,
+    disabled: !connected,
+  })
+
+  /** 当前生效工作目录：优先取当前会话项目目录，否则回退全局 cwd */
+  const activeCwd = useMemo(() => sessions.find(s => s.id === activeId)?.cwd ?? cwd, [sessions, activeId, cwd])
+
+  // 预加载并随项目/会话切换同步技能列表，确保输入框输 / 即刻有结果
+  useEffect(() => {
+    if (baseUrl) void useSkillStore.getState().load(baseUrl, activeCwd)
+  }, [baseUrl, runtimeToken, activeCwd])
+
   /** 输入变化：检测以 / 开头且无空格 → 打开斜杠命令面板 */
   const onInputChange = (value: string) => {
     setInput(value)
@@ -972,27 +1083,33 @@ export function App() {
     if (m) {
       setSlashQuery(m[1] ?? '')
       setSlashIdx(0)
-      // 首次输入 / 时确保技能已加载
       const sk = useSkillStore.getState()
-      if (!sk.loaded && baseUrl) void sk.load(baseUrl, cwd)
+      if (baseUrl) {
+        if (!sk.loaded || sk.cwd !== activeCwd || sk.error) void sk.load(baseUrl, activeCwd)
+        else if (sk.skills.length === 0 && !sk.loading) void sk.reload()
+      }
     } else {
       setSlashQuery(null)
     }
   }
 
   const skillSkills = useSkillStore(s => s.skills)
+  const skillLoading = useSkillStore(s => s.loading)
+  const skillError = useSkillStore(s => s.error)
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return []
     const q = slashQuery.toLowerCase()
-    return skillSkills
-      .filter(
-        s =>
-          s.enabled &&
-          s.userInvocable &&
-          // 前缀匹配全名，或命中冒号命名空间后段（如输 feishu 命中 office-feishu:xxx）
-          (s.name.toLowerCase().startsWith(q) || (s.name.includes(':') && s.name.toLowerCase().split(':')[1]!.startsWith(q))),
-      )
-      .slice(0, 8)
+    const invocable = skillSkills.filter(s => s.enabled && s.userInvocable)
+    if (!q) return invocable
+    const prefixHits: typeof invocable = []
+    const subHits: typeof invocable = []
+    for (const s of invocable) {
+      const lower = s.name.toLowerCase()
+      const short = lower.includes(':') ? lower.split(':')[1] ?? '' : ''
+      if (lower.startsWith(q) || (short && short.startsWith(q))) prefixHits.push(s)
+      else if (lower.includes(q) || (s.description && s.description.toLowerCase().includes(q))) subHits.push(s)
+    }
+    return [...prefixHits, ...subHits]
   }, [slashQuery, skillSkills])
 
   /** 选中某技能：以 @技能 chip 嵌入输入框（清空 / 触发文本），不自动发送 */
@@ -1047,7 +1164,7 @@ export function App() {
           ))}
         </div>
         <div className="spacer" />
-        {!settingsActive && (
+        {!settingsActive && !scheduledActive && (
         <div className="top-icon-group">
           <button
             className={`top-icon-btn ${activityOpen ? 'active' : ''}`}
@@ -1073,7 +1190,7 @@ export function App() {
           </button>
         </div>
         )}
-        {!settingsActive && (
+        {!settingsActive && !scheduledActive && (
         <button
           className={`team-entry-btn ${view === 'team' ? 'active' : ''}`}
           onClick={() => setView(v => (v === 'team' ? 'chat' : 'team'))}
@@ -1156,15 +1273,24 @@ export function App() {
         {!sidebarCollapsed && (
         <ProjectSidebar
           onCollapse={() => setSidebarCollapsed(true)}
-          onOpenSettings={openSettings}
+          onOpenSettings={() => openSettings()}
+          scheduledActive={scheduledActive}
+          onOpenScheduled={openScheduled}
+          enabledScheduledCount={enabledScheduledCount}
           version={appVersion}
           width={sidebarWidth}
           onResizeWidth={setSidebarWidth}
-          onNewChatInProject={cwd => void connect(cwd)}
+          onNewChatInProject={cwd => {
+            setScheduledActive(false)
+            void connect(cwd)
+          }}
           sessions={sessions}
           activeSessionId={activeId}
           baseUrl={baseUrl}
-          onOpenSession={openHistorySession}
+          onOpenSession={id => {
+            setScheduledActive(false)
+            void openHistorySession(id)
+          }}
           onNewProject={newProject}
           onSessionsChanged={() => void refreshSessions()}
           onSessionDeleted={sessionId => {
@@ -1180,6 +1306,7 @@ export function App() {
               setView('chat')
               setSelectedAgent(null)
               if (settingsOpen) setSettingsActive(true)
+              else if (scheduledOpen) setScheduledActive(true)
             }
           }}
         />
@@ -1189,32 +1316,56 @@ export function App() {
             <button className="sidebar-expand" onClick={() => setSidebarCollapsed(false)} title="展开侧边栏">
               ›
             </button>
-            <button className="sidebar-rail-btn" onClick={() => void connect()} title="新建对话" disabled={!baseUrl || !provider.apiKey}>
+            <button className="sidebar-rail-btn" onClick={() => { setScheduledActive(false); void connect() }} title="新建对话" disabled={!baseUrl || !provider.apiKey}>
               ＋
             </button>
-            <button className="sidebar-rail-btn" onClick={openSettings} title="设置">
+            <button
+              className={`sidebar-rail-btn ${scheduledActive ? 'active' : ''}`}
+              onClick={openScheduled}
+              title="定时任务"
+            >
+              <IconClock size={15} />
+            </button>
+            <button className="sidebar-rail-btn" onClick={() => openSettings()} title="设置">
               ⚙
             </button>
           </div>
         )}
         <div className="content-col">
-        {(tabs.length > 0 || settingsOpen) && (
+        {!(!activeId && !settingsActive && !scheduledActive) && (tabs.length > 0 || settingsOpen || scheduledOpen) && (
           <div className="chat-tabs">
-            {(settingsOpen && !tabOrder.includes(SETTINGS_TAB) ? [...tabOrder, SETTINGS_TAB] : tabOrder).map(key => {
+            {(() => {
+              const order = tabOrder.slice()
+              if (settingsOpen && !order.includes(SETTINGS_TAB)) order.push(SETTINGS_TAB)
+              if (scheduledOpen && !order.includes(SCHEDULED_TAB)) order.push(SCHEDULED_TAB)
+              return order
+            })().map(key => {
               const isSettings = key === SETTINGS_TAB
+              const isScheduled = key === SCHEDULED_TAB
               if (isSettings && !settingsOpen) return null
-              const t = isSettings ? null : tabs.find(x => x.sessionId === key)
-              if (!isSettings && !t) return null
-              const isActive = isSettings ? settingsActive : !settingsActive && activeId === key
-              const title = isSettings ? '⚙ 设置' : t!.title
+              if (isScheduled && !scheduledOpen) return null
+              const t = isSettings || isScheduled ? null : tabs.find(x => x.sessionId === key)
+              if (!isSettings && !isScheduled && !t) return null
+              const isActive = isSettings
+                ? settingsActive
+                : isScheduled
+                  ? scheduledActive
+                  : !settingsActive && !scheduledActive && activeId === key
+              const title = isSettings ? '⚙ 设置' : isScheduled ? '定时任务' : t!.title
               return (
                 <div
                   key={key}
                   className={`chat-tab ${isActive ? 'active' : ''} ${dragTabId === key ? 'dragging' : ''}`}
                   onClick={() => {
-                    if (isSettings) setSettingsActive(true)
-                    else {
+                    if (isSettings) {
+                      setScheduledActive(false)
+                      setSettingsActive(true)
+                    } else if (isScheduled) {
                       setSettingsActive(false)
+                      setScheduledActive(true)
+                    } else {
+                      setSettingsActive(false)
+                      setScheduledActive(false)
                       switchTab(key)
                     }
                   }}
@@ -1250,7 +1401,10 @@ export function App() {
                   }}
                   onDragEnd={() => setDragTabId(null)}
                 >
-                  <span className="chat-tab-title">{title}</span>
+                  <span className="chat-tab-title" style={isScheduled ? { display: 'inline-flex', alignItems: 'center', gap: 5 } : undefined}>
+                    {isScheduled && <IconClock size={12} />}
+                    {title}
+                  </span>
                   <button
                     className="chat-tab-close"
                     onClick={e => {
@@ -1258,6 +1412,9 @@ export function App() {
                       if (isSettings) {
                         setSettingsOpen(false)
                         setSettingsActive(false)
+                      } else if (isScheduled) {
+                        setScheduledOpen(false)
+                        setScheduledActive(false)
                       } else closeTab(key)
                     }}
                     title="关闭"
@@ -1314,6 +1471,31 @@ export function App() {
             contextWindow={contextWindow}
             setContextWindow={changeContextWindow}
             modelLimit={modelLimit}
+            requestedTab={settingsRequestedTab}
+            onRequestedTabHandled={() => setSettingsRequestedTab(null)}
+          />
+        ) : scheduledActive ? (
+          <ScheduledTasksPage
+            baseUrl={baseUrl}
+            defaultCwd={activeCwd}
+            defaultProvider={
+              provider.apiKey
+                ? {
+                    providerId: providers.find(p => p.id === defaultProviderId)?.id ?? 'default',
+                    apiFormat: provider.apiFormat,
+                    apiKey: provider.apiKey,
+                    baseURL: baseURL.trim() || provider.baseURL || undefined,
+                    defaultModel: provider.defaultModel,
+                  }
+                : undefined
+            }
+            modelOptions={modelOptions}
+            onOpenSession={sid => {
+              setScheduledActive(false)
+              setSettingsActive(false)
+              void refreshSessions()
+              void openHistorySession(sid)
+            }}
           />
         ) : view === 'team' && activeId ? (
           <SwarmPage
@@ -1361,6 +1543,7 @@ export function App() {
               onChangeReasoning={changeReasoning}
               baseUrl={baseUrl}
               cwd={cwd}
+              onOpenVoiceSettings={() => openSettings('voice')}
             />
           ) : (
           <>
@@ -1717,15 +1900,22 @@ export function App() {
                 placeholder={isRunning || session.queue.paused ? 'Enter 加入队列，Shift+Enter 换行' : '描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）'}
                 disabled={!connected}
               />
-              {slashQuery !== null && slashCandidates.length > 0 && (
-                <SlashMenu candidates={slashCandidates} activeIndex={slashIdx} onPick={s => pickSkill(s.name)} />
+              {slashQuery !== null && (
+                <SlashMenu
+                  candidates={slashCandidates}
+                  activeIndex={slashIdx}
+                  onPick={s => pickSkill(s.name)}
+                  loading={skillLoading}
+                  error={skillError}
+                  query={slashQuery}
+                />
               )}
               {/* 底部工具栏（cc-haha 排版）：左 + 菜单，右侧权限胶囊 / 上下文圆环 / 模型 / 推理 / 方形发送 */}
-              <div className="composer-toolbar">
+              <div className="composer-toolbar" style={mainDictation.phase !== 'idle' ? { display: 'none' } : undefined}>
                 <ComposerPlusMenu
                   disabled={!connected}
                   baseUrl={baseUrl}
-                  cwd={cwd}
+                  cwd={activeCwd}
                   onAddFiles={() => filePickerRef.current?.click()}
                   onPickSkill={name => {
                     pickSkill(name)
@@ -1844,6 +2034,12 @@ export function App() {
                     </>
                   )}
                 </div>
+                <VoiceInputButton
+                  dictation={mainDictation}
+                  baseUrl={baseUrl}
+                  disabled={!connected}
+                  onOpenVoiceSettings={() => openSettings('voice')}
+                />
                 <button
                   className={`composer-send ${isRunning ? 'stop' : 'send'}`}
                   onClick={isRunning ? stop : send}
@@ -1854,6 +2050,7 @@ export function App() {
                   {isRunning ? <span className="stop-square" /> : <IconArrowUp size={16} />}
                 </button>
               </div>
+              {mainDictation.phase !== 'idle' && <VoiceRecordingBar dictation={mainDictation} />}
             </div>
           </div>
           </div>
