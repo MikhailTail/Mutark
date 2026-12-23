@@ -53,7 +53,16 @@ function assertInside(cwd: string, abs: string, extraRoots?: string[]): void {
  * 异步真实路径校验（解析符号链接，对尚不存在的新文件向上查找最近存在的祖先目录）。
  * 同时校验词法路径与真实路径都在允许根目录内。
  */
-async function assertInsideReal(cwd: string, abs: string, extraRoots?: string[]): Promise<string> {
+async function assertInsideReal(
+  cwd: string,
+  abs: string,
+  extraRoots?: string[],
+  permissionMode?: string,
+): Promise<string> {
+  // 跳过权限（bypassPermissions）模式下允许跨工作目录读写文件
+  if (permissionMode === 'bypassPermissions') {
+    return resolve(abs)
+  }
   assertInside(cwd, abs, extraRoots)
   const rootReals = await Promise.all(allowedRootsOf(cwd, extraRoots).map(r => realpath(r).catch(() => resolve(r))))
   let probe = resolve(abs)
@@ -92,7 +101,7 @@ export const ReadTool: Tool<{ path: string; offset?: number; limit?: number }> =
   }),
   displayName: i => `Read ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
     const raw = await readFile(abs, 'utf-8')
     const lines = raw.split('\n')
     const start = input.offset ?? 0
@@ -120,7 +129,7 @@ export const WriteTool: Tool<{ path: string; content: string }> = {
   }),
   displayName: i => `Write ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, input.content, 'utf-8')
     return { content: `已写入 ${input.path}（${input.content.length} 字符）`, isError: false }
@@ -144,7 +153,7 @@ export const EditTool: Tool<{ path: string; oldString: string; newString: string
   }),
   displayName: i => `Edit ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
     const raw = await readFile(abs, 'utf-8')
     const count = raw.split(input.oldString).length - 1
     if (count === 0) {

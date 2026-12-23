@@ -200,27 +200,31 @@ export class OpenAiCompatModelClient implements ModelClient {
         }
         if (d.tool_calls) {
           for (const tc of d.tool_calls) {
-            const key = tc.index
-            let acc = toolAcc.get(key)
+            const key = typeof tc.index === 'number' ? tc.index : tc.id ? `id:${tc.id}` : toolAcc.size
+            let acc = toolAcc.get(key as number)
             if (!acc) {
-              // 首个分片可能同时带 name 和已拼接的前缀，这里只初始化空名，
-              // 统一在下面按「重复只取一次」的规则累积，避免首个分片被加两遍。
               acc = {
-                id: tc.id ?? `call_${key}`,
+                id: tc.id ?? `call_${String(key)}`,
                 name: '',
                 args: '',
                 blockIndex: nextBlockIndex++,
                 started: false,
               }
-              toolAcc.set(key, acc)
+              toolAcc.set(key as number, acc)
             }
             if (tc.id) acc.id = tc.id
-            // 工具名兼容两种流式发送方式：
-            //   1. 多个 chunk 把名字切成碎片依次下发（累加拼接）；
-            //   2. 部分端点/代理在同一个 index 的多个 chunk 里重复下发完整名字（如 "Read" → "Read"）。
-            // 仅当新分片不是已有名字的前缀时才拼接，否则说明是重复发送。
+            // 兼容两种工具名流式形态：碎片拼接 vs 完整名重复下发
             const nameDelta = tc.function?.name
-            if (nameDelta && !acc.name.startsWith(nameDelta)) acc.name += nameDelta
+            if (nameDelta) {
+              if (!acc.name) acc.name = nameDelta
+              else if (nameDelta === acc.name) {
+                /* 重复完整名，忽略 */
+              } else if (nameDelta.startsWith(acc.name)) {
+                acc.name = nameDelta
+              } else if (!acc.name.startsWith(nameDelta)) {
+                acc.name += nameDelta
+              }
+            }
             if (!acc.started && acc.name) {
               acc.started = true
               events.push({ type: 'tool_use_start', blockIndex: acc.blockIndex, id: acc.id, name: acc.name })
@@ -267,7 +271,11 @@ export class OpenAiCompatModelClient implements ModelClient {
       try {
         input = acc.args ? JSON.parse(acc.args) : {}
       } catch {
-        input = { __raw: acc.args }
+        input = {
+          __parseError: true,
+          __truncated: finishReason === 'length',
+          __raw: acc.args.slice(0, 600),
+        }
       }
       yield { type: 'tool_use_complete', blockIndex: acc.blockIndex, id: acc.id, name: acc.name, input }
     }

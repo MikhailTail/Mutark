@@ -127,6 +127,16 @@ export async function orchestrateTools(
   const execOne = async (call: ToolCall): Promise<void> => {
     const { toolUseId, name } = call
     const tool = toolMap.get(name)
+    if (tool && call.input && (call.input as Record<string, unknown>).__parseError === true) {
+      const truncated = (call.input as Record<string, unknown>).__truncated === true
+      const content = truncated
+        ? `工具「${name}」的参数 JSON 因单次输出长度达到上限（max_tokens）被截断，无法解析。请拆分为多次较小的调用（例如先用 Write 写入骨架，再用 Edit 分段补充）。`
+        : `工具「${name}」的参数 JSON 格式无效，无法解析。请检查引号/转义或缩短单次内容后重试。`
+      const outcome = { toolUseId, name, result: { content, isError: true } }
+      outcomes.set(toolUseId, outcome)
+      opts.onFinish?.(outcome)
+      return
+    }
     const parsed = tool?.inputSchema.safeParse(call.input)
     if (!tool || !parsed?.success || ctx.signal.aborted) {
       const content = ctx.signal.aborted ? '已中止' : !parsed ? `未知工具: ${name}` : `工具输入校验失败: ${parsed.error?.message}`

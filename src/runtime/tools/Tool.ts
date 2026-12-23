@@ -25,6 +25,8 @@ export interface ToolContext {
    * 缺省时工具只能访问 cwd；配置后 Read/Write/Edit/Grep 可访问这些根目录下的路径。
    */
   allowedRoots?: string[]
+  /** 当前会话权限模式；bypassPermissions 时允许 Read/Write/Edit 跨工作目录访问 */
+  permissionMode?: 'default' | 'plan' | 'acceptEdits' | 'bypassPermissions' | 'dontAsk'
   agentId: string
   signal: AbortSignal
   /** 可选的权限请求回调（由 runtime 注入） */

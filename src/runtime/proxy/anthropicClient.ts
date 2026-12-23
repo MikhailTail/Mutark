@@ -29,9 +29,10 @@ export class AnthropicModelClient implements ModelClient {
 
     yield { type: 'message_start', id: messageId }
 
+    // Anthropic Messages API 要求必填 max_tokens；0 表示“不限”，使用协议宽松上限 64000
+    let maxTokens = req.maxTokens > 0 ? req.maxTokens : 64000
     // 推理强度 → Anthropic extended thinking（仅支持 thinking 的模型）
-    const thinking = thinkingConfig(req.model, req.reasoning, req.maxTokens)
-    let maxTokens = req.maxTokens
+    const thinking = thinkingConfig(req.model, req.reasoning, maxTokens)
     if (thinking) {
       // budget_tokens 必须小于 max_tokens；不够则抬高输出上限
       maxTokens = Math.max(maxTokens, thinking.budget_tokens + 4096)

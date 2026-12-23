@@ -100,7 +100,20 @@ export async function compactHistory(
     return { messages, changed: false, savedChars: 0 }
   }
 
-  const cutoff = turnEndIdx[turnEndIdx.length - keepTurns - 1]! + 1
+  let cutoff = turnEndIdx[turnEndIdx.length - keepTurns - 1]! + 1
+  // 绝不能把 assistant(tool_use) 和紧随其后的 user(tool_result) 从中间切开！
+  // 若 cutoff 落在带 tool_result 的 user 消息上，继续向后推进直到安全的非 tool_result 边界。
+  while (
+    cutoff < messages.length &&
+    messages[cutoff]!.role === 'user' &&
+    messages[cutoff]!.content.some(b => b.type === 'tool_result')
+  ) {
+    cutoff++
+  }
+  if (cutoff === 0 || cutoff >= messages.length) {
+    return { messages, changed: false, savedChars: 0 }
+  }
+
   const oldMessages = messages.slice(0, cutoff)
   const recent = messages.slice(cutoff)
 
@@ -113,14 +126,25 @@ export async function compactHistory(
   if (!summary.trim()) return { messages, changed: false, savedChars: 0 }
 
   const savedChars = estimateChars(oldMessages) - summary.length
+  const summaryText = `[历史对话摘要，早期的 ${oldMessages.length} 条消息已折叠]\n\n${summary}`
+
+  // 若 recent[0] 是纯文本/图片 user 消息，直接合并到同一条 user 消息中，
+  // 避免连续两条 user 消息触发部分 OpenAI 兼容端点的 HTTP 400。
+  if (recent.length > 0 && recent[0]!.role === 'user' && !recent[0]!.content.some(b => b.type === 'tool_result')) {
+    const mergedFirst: ChatMessage = {
+      role: 'user',
+      content: [{ type: 'text', text: summaryText }, ...recent[0]!.content],
+    }
+    return {
+      messages: [mergedFirst, ...recent.slice(1)],
+      changed: true,
+      savedChars: Math.max(0, savedChars),
+    }
+  }
+
   const summaryMsg: ChatMessage = {
     role: 'user',
-    content: [
-      {
-        type: 'text',
-        text: `[历史对话摘要，早期的 ${oldMessages.length} 条消息已折叠]\n\n${summary}`,
-      },
-    ],
+    content: [{ type: 'text', text: summaryText }],
   }
 
   return {

@@ -126,34 +126,81 @@ export interface AgentTurnOutcome {
  * 返回**新数组**，不修改入参。
  */
 export function sanitizeToolPairs(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = []
+  const paired: ChatMessage[] = []
+  let activeToolIds = new Set<string>()
+
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!
-    out.push(m)
-    if (m.role !== 'assistant') continue
-    const toolUses = m.content.filter(
-      (b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use',
-    )
-    if (toolUses.length === 0) continue
-    const next = messages[i + 1]
-    const answered = new Set<string>()
-    if (next && next.role === 'user') {
-      for (const b of next.content) if (b.type === 'tool_result') answered.add(b.tool_use_id)
+    if (m.role === 'assistant') {
+      paired.push(m)
+      const toolUses = m.content.filter(
+        (b): b is Extract<ContentBlock, { type: 'tool_use' }> => b.type === 'tool_use',
+      )
+      if (toolUses.length === 0) {
+        activeToolIds = new Set()
+        continue
+      }
+      const next = messages[i + 1]
+      const answered = new Set<string>()
+      const validIds = new Set(toolUses.map(tu => tu.id))
+      if (next && next.role === 'user') {
+        for (const b of next.content) {
+          if (b.type === 'tool_result' && validIds.has(b.tool_use_id)) answered.add(b.tool_use_id)
+        }
+      }
+      const missing = toolUses.filter(tu => !answered.has(tu.id))
+      if (missing.length > 0) {
+        const synthetic: ContentBlock[] = missing.map(tu => ({
+          type: 'tool_result' as const,
+          tool_use_id: tu.id,
+          content: '会话在工具执行中被中断（未产生结果）',
+          is_error: true,
+        }))
+        if (next && next.role === 'user') {
+          const keptNext = next.content.filter(b => b.type !== 'tool_result' || validIds.has(b.tool_use_id))
+          paired.push({ role: 'user', content: [...synthetic, ...keptNext] })
+          i++ // 已消费 next
+        } else {
+          paired.push({ role: 'user', content: synthetic })
+        }
+        activeToolIds = new Set()
+      } else {
+        activeToolIds = validIds
+      }
+      continue
     }
-    const missing = toolUses.filter(tu => !answered.has(tu.id))
-    if (missing.length === 0) continue
-    const synthetic: ContentBlock[] = missing.map(tu => ({
-      type: 'tool_result' as const,
-      tool_use_id: tu.id,
-      content: '会话在工具执行中被中断（未产生结果）',
-      is_error: true,
-    }))
-    if (next && next.role === 'user') {
-      // 把缺失的 result 并进下一条 user 消息的最前面（保持 tool_use 后紧跟 tool_result）
-      out.push({ role: 'user', content: [...synthetic, ...next.content] })
-      i++ // 已消费原来的 next
+
+    // user 消息：剥离任何无法匹配紧前 assistant tool_use 的孤立 tool_result（防止 OpenAI/DeepSeek 400）
+    const cleanedContent: ContentBlock[] = []
+    for (const b of m.content) {
+      if (b.type === 'tool_result') {
+        if (activeToolIds.has(b.tool_use_id)) {
+          cleanedContent.push(b)
+        }
+      } else {
+        cleanedContent.push(b)
+      }
+    }
+    activeToolIds = new Set()
+    if (cleanedContent.length > 0) {
+      paired.push({ role: 'user', content: cleanedContent })
+    }
+  }
+
+  // 合并连续的纯 user 消息（不含 tool_result），避免部分 OpenAI 兼容端点拒绝连续同角色消息
+  const out: ChatMessage[] = []
+  for (const m of paired) {
+    const prev = out[out.length - 1]
+    if (
+      prev &&
+      prev.role === 'user' &&
+      m.role === 'user' &&
+      !prev.content.some(b => b.type === 'tool_result') &&
+      !m.content.some(b => b.type === 'tool_result')
+    ) {
+      prev.content = [...prev.content, ...m.content]
     } else {
-      out.push({ role: 'user', content: synthetic })
+      out.push({ role: m.role, content: [...m.content] })
     }
   }
   return out
@@ -378,6 +425,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
     const outcomes = await orchestrateTools(approvedCalls, toolPool, {
       cwd: deps.cwd,
       allowedRoots: deps.allowedRoots,
+      permissionMode: deps.getPermissionMode ? deps.getPermissionMode() : deps.permissionMode ?? 'default',
       agentId: deps.agentId,
       signal: deps.signal,
       requestPermission: deps.requestPermission,

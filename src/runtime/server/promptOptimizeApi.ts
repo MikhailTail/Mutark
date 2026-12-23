@@ -158,7 +158,7 @@ async function runOptimize(opts: {
         },
       ],
       tools: [],
-      maxTokens: 4096,
+      maxTokens: 0,
       temperature: 0.3,
       signal: controller.signal,
     })) {

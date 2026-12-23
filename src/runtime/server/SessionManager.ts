@@ -278,7 +278,7 @@ export class SessionManager {
       tools: [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool],
       systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
       model: params.model ?? params.provider.defaultModel,
-      maxTokens: 8192,
+      maxTokens: 0,
       emitAgentSpawned: p => {
         void emitOrch('agent_spawned', p)
         this.db.upsertAgent({
@@ -375,7 +375,7 @@ export class SessionManager {
       toolSpec: {},
       systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
       model: params.model ?? params.provider.defaultModel,
-      maxTokens: 8192,
+      maxTokens: 0,
       permissionMode: params.permissionMode,
       allowedRoots: resolveAllowedRoots(params.provider),
       summarize,
@@ -425,7 +425,7 @@ export class SessionManager {
           memberBaseTools: [...getBuiltinTools(), SkillTool],
           baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model, providerId: params.provider.providerId }),
           model,
-          maxTokens: 8192,
+          maxTokens: 0,
           contextWindow,
           permissionMode: params.permissionMode,
           summarize,
