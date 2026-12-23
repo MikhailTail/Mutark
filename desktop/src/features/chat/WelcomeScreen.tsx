@@ -5,13 +5,14 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { SessionRow } from '../../api/client'
+import type { ProviderInput, SessionRow } from '../../api/client'
 import { RichSelect, type RichOption } from './RichSelect'
 import { SlashMenu } from './SlashMenu'
 import { ComposerPlusMenu } from './ComposerPlusMenu'
 import { useComposerDictation } from '../voiceInput/useComposerDictation'
 import { VoiceInputButton } from '../voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from '../voiceInput/VoiceRecordingBar'
+import { PromptOptimizeButton } from './PromptOptimizeButton'
 import { WelcomeSeasonalAccent } from './WelcomeSeasonalAccent'
 import { useSkillStore } from '../../stores/skillStore'
 import {
@@ -91,6 +92,7 @@ export function WelcomeScreen({
   onChangeReasoning,
   baseUrl,
   cwd,
+  provider,
   onOpenVoiceSettings,
 }: {
   recentSessions: SessionRow[]
@@ -106,6 +108,7 @@ export function WelcomeScreen({
   /** runtime 基址与工作目录：欢迎页 "/" 面板加载技能用 */
   baseUrl?: string
   cwd?: string
+  provider?: ProviderInput
   onOpenVoiceSettings?: () => void
 }) {
   const [text, setText] = useState('')
@@ -458,6 +461,15 @@ export function WelcomeScreen({
                 title="推理强度（仅对支持思考/推理的模型生效）"
               />
             </div>
+            <PromptOptimizeButton
+              baseUrl={baseUrl}
+              sessionId={null}
+              workDir={cwd}
+              value={text}
+              onChange={v => onTextChange(v)}
+              provider={provider}
+              model={activeModel}
+            />
             <VoiceInputButton
               dictation={dictation}
               baseUrl={baseUrl}

@@ -40,6 +40,7 @@ import { ScheduledTasksPage } from './features/scheduled/ScheduledTasksPage'
 import { useComposerDictation } from './features/voiceInput/useComposerDictation'
 import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
+import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
 import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
@@ -1543,6 +1544,17 @@ export function App() {
               onChangeReasoning={changeReasoning}
               baseUrl={baseUrl}
               cwd={cwd}
+              provider={
+                provider.apiKey
+                  ? {
+                      providerId: providers.find(p => p.id === defaultProviderId)?.id ?? 'default',
+                      apiFormat: provider.apiFormat,
+                      apiKey: provider.apiKey,
+                      baseURL: baseURL.trim() || provider.baseURL || undefined,
+                      defaultModel: provider.defaultModel,
+                    }
+                  : undefined
+              }
               onOpenVoiceSettings={() => openSettings('voice')}
             />
           ) : (
@@ -2034,6 +2046,26 @@ export function App() {
                     </>
                   )}
                 </div>
+                <PromptOptimizeButton
+                  baseUrl={baseUrl}
+                  sessionId={activeId}
+                  workDir={activeCwd}
+                  value={input}
+                  onChange={v => onInputChange(v)}
+                  disabled={!connected}
+                  model={activeModel || provider.defaultModel}
+                  provider={
+                    provider.apiKey
+                      ? {
+                          providerId: providers.find(p => p.id === defaultProviderId)?.id ?? 'default',
+                          apiFormat: provider.apiFormat,
+                          apiKey: provider.apiKey,
+                          baseURL: baseURL.trim() || provider.baseURL || undefined,
+                          defaultModel: activeModel || provider.defaultModel,
+                        }
+                      : undefined
+                  }
+                />
                 <VoiceInputButton
                   dictation={mainDictation}
                   baseUrl={baseUrl}

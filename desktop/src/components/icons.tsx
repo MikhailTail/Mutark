@@ -547,3 +547,12 @@ export const IconMic = ({ size = 15 }: { size?: number }) => (
     <path d="M3.2 7.8a4.8 4.8 0 0 0 9.6 0M8 12.6V14.5M5.8 14.5h4.4" />
   </svg>
 )
+
+/** 魔法棒 / 优化提示词图标（对齐 cc-haha v0.9.6 Wand） */
+export const IconSparkle = ({ size = 15 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M11.6 2.2l2.2 2.2L4.9 13.3 2.7 11.1 11.6 2.2z" />
+    <path d="M9.6 4.2l2.2 2.2" />
+    <path d="M3.2 2.2v1.6M2.4 3h1.6M13 10.6v1.8M12.1 11.5h1.8" />
+  </svg>
+)

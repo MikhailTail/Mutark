@@ -35,6 +35,7 @@ import { handleScheduledTasksHttp } from './scheduledApi.js'
 import { ScheduledTaskService } from '../scheduled/store.js'
 import { handleVoiceHttp } from './voiceApi.js'
 import { VoiceService } from '../voice/service.js'
+import { handlePromptOptimizeHttp } from './promptOptimizeApi.js'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -295,6 +296,10 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     // --- 语音输入 REST（catalog / preferences / prepare / cancel / assets / transcribe） ---
     const voiceRes = await handleVoiceHttp(req, url, voiceService, corsHeaders)
     if (voiceRes) return voiceRes
+
+    // --- 提示词优化 REST ---
+    const optRes = await handlePromptOptimizeHttp(req, url, mgr, corsHeaders)
+    if (optRes) return optRes
 
     // --- Swarm REST（快照/分页/raw/view.html/frame） ---
     if (url.pathname.startsWith('/api/swarm/')) {

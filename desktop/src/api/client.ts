@@ -1073,3 +1073,60 @@ export async function runScheduledTaskNow(
     error: data.error as string | undefined,
   }
 }
+
+// ---------------------------------------------------------------------------
+// 提示词优化（Prompt Optimizer）
+// ---------------------------------------------------------------------------
+
+export type PromptOptimizeMode = 'balanced' | 'concise' | 'detailed'
+
+export async function optimizePrompt(
+  baseUrl: string,
+  payload: {
+    requestId?: string
+    sessionId?: string | null
+    prompt: string
+    workDir?: string
+    model?: string
+    provider?: ProviderInput
+  },
+  signal?: AbortSignal,
+): Promise<{ optimizedPrompt: string; durationMs: number; model: string }> {
+  const path = payload.sessionId
+    ? `/api/sessions/${encodeURIComponent(payload.sessionId)}/optimize-prompt`
+    : '/api/prompt-optimize'
+  const res = await authFetch(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requestId: payload.requestId,
+      prompt: payload.prompt,
+      ...(payload.workDir ? { workDir: payload.workDir } : {}),
+      ...(payload.model ? { model: payload.model } : {}),
+      ...(payload.provider ? { provider: payload.provider } : {}),
+    }),
+    signal,
+  })
+  const data = await res.json()
+  if (!res.ok || data.error || !(data.optimizedPrompt || data.optimized)) {
+    const err = new Error(data.message || data.error || '提示词优化失败') as Error & { code?: string }
+    err.code = data.error
+    throw err
+  }
+  return {
+    optimizedPrompt: String(data.optimizedPrompt ?? data.optimized),
+    durationMs: Number(data.durationMs ?? 0),
+    model: String(data.model ?? ''),
+  }
+}
+
+export async function cancelOptimizePrompt(
+  baseUrl: string,
+  requestId: string,
+  sessionId?: string | null,
+): Promise<void> {
+  const path = sessionId
+    ? `/api/sessions/${encodeURIComponent(sessionId)}/optimize-prompt/${encodeURIComponent(requestId)}`
+    : `/api/prompt-optimize/${encodeURIComponent(requestId)}`
+  await authFetch(`${baseUrl}${path}`, { method: 'DELETE' }).catch(() => {})
+}
