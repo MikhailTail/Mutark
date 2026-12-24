@@ -1274,6 +1274,7 @@ export class SessionManager {
     await newLog.init()
 
     const cut = opts.upToTurn
+    let copiedUserCount = 0
     if (opts.agentId) {
       // 从子 Agent 对话派生独立主会话：提取该 agent 的 agent_message 并映射为主对话事件
       let seenUsers = 0
@@ -1286,6 +1287,7 @@ export class SessionManager {
           if (cut && seenUsers > cut.userIndex) break
           await newLog.append('user_message', { text: p.text })
           seenUsers++
+          copiedUserCount++
           if (cut?.kind === 'user' && seenUsers - 1 === cut.userIndex) break
         } else if (kind === 'assistant_text' && typeof p.text === 'string') {
           await newLog.append('assistant_message', {
@@ -1322,10 +1324,53 @@ export class SessionManager {
           if (cut && seenUsers > cut.userIndex) break
           await newLog.append(e.type, e.payload)
           seenUsers++
+          copiedUserCount++
           if (cut?.kind === 'user' && seenUsers - 1 === cut.userIndex) break
           continue
         }
         await newLog.append(e.type, e.payload)
+      }
+    }
+
+    // 复用源会话最后一次对话的模型与供应商配置；若源会话快照缺失，回退到全局活动供应商
+    const liveInfo = this.sessionModelInfo.get(sourceSessionId)
+    let resolvedProviderJson = ''
+    let resolvedModel = liveInfo?.model || srcRow.model || ''
+    try {
+      const parsed = srcRow.providerJson ? (JSON.parse(srcRow.providerJson) as Record<string, unknown>) : null
+      if (parsed && typeof parsed === 'object') {
+        const active = this.loadActiveProvider()
+        const merged: Record<string, unknown> = { ...parsed }
+        if ((!merged.apiKey || typeof merged.apiKey !== 'string') && active?.apiKey) {
+          merged.apiKey = encryptSecret(active.apiKey, this.baseDir)
+          if (!merged.apiFormat) merged.apiFormat = active.apiFormat
+          if (!merged.providerId) merged.providerId = active.providerId
+          if (!merged.baseURL && active.baseURL) merged.baseURL = active.baseURL
+        }
+        if (resolvedModel) {
+          merged.defaultModel = resolvedModel
+        } else if (typeof merged.defaultModel === 'string' && merged.defaultModel.trim()) {
+          resolvedModel = merged.defaultModel.trim()
+        } else if (active?.defaultModel) {
+          resolvedModel = active.defaultModel
+          merged.defaultModel = active.defaultModel
+        }
+        resolvedProviderJson = JSON.stringify(merged)
+      }
+    } catch {
+      resolvedProviderJson = ''
+    }
+    if (!resolvedProviderJson) {
+      const active = this.loadActiveProvider()
+      if (active) {
+        if (!resolvedModel) resolvedModel = active.defaultModel
+        resolvedProviderJson = JSON.stringify({
+          providerId: active.providerId,
+          apiFormat: active.apiFormat,
+          apiKey: active.apiKey ? encryptSecret(active.apiKey, this.baseDir) : '',
+          ...(active.baseURL ? { baseURL: active.baseURL } : {}),
+          defaultModel: resolvedModel || active.defaultModel,
+        })
       }
     }
 
@@ -1336,9 +1381,10 @@ export class SessionManager {
       createdAt: now,
       updatedAt: now,
       lastSeq: newLog.currentSeq,
-      model: srcRow.model ?? '',
-      providerJson: srcRow.providerJson,
-      messageCount: srcRow.messageCount ?? 0,
+      model: resolvedModel,
+      permissionMode: srcRow.permissionMode || 'default',
+      providerJson: resolvedProviderJson,
+      messageCount: copiedUserCount,
     })
 
     return { sessionId: newSessionId, title: newTitle, cwd: targetCwd }

@@ -628,7 +628,10 @@ export function App() {
     try {
       const ok = await restoreSession(baseUrl, sessionId)
       if (!ok) {
-        if (!silent) alert('该会话无法恢复（可能缺少供应商配置）')
+        if (!silent) {
+          useSessionStore.getState().addNotice(activeId ?? sessionId, '该会话无法恢复（可能缺少供应商配置）')
+          console.error('[Mutark] 该会话无法恢复:', sessionId)
+        }
         return
       }
       const row = sessions.find(s => s.id === sessionId)
@@ -761,6 +764,7 @@ export function App() {
     if (socketsRef.current.has(sessionId)) {
       useSessionStore.getState().setActive(sessionId)
       setSelectedAgent(null)
+      setConnected(true)
       return
     }
     const tab = useSessionStore.getState().tabs.find(t => t.sessionId === sessionId)
@@ -892,7 +896,8 @@ export function App() {
     return () => window.removeEventListener('mutark:permission-mode', onMode)
   }, [setPermissionMode])
 
-  // 全局 Fork 事件（支持侧栏会话、按轮次消息、子 Agent 对话派生）
+  // 全局 Fork 事件（支持侧栏会话、按轮次消息、子 Agent 对话派生）—— 加并发互斥锁防重复触发
+  const forkInFlightRef = useRef(false)
   const forkSession = useCallback(
     async (
       sourceSessionId: string,
@@ -903,7 +908,8 @@ export function App() {
         upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
       } = {},
     ) => {
-      if (!baseUrl) return
+      if (!baseUrl || forkInFlightRef.current) return
+      forkInFlightRef.current = true
       try {
         const res = await forkSessionApi(baseUrl, sourceSessionId, opts)
         const ok = await restoreSession(baseUrl, res.sessionId)
@@ -912,10 +918,15 @@ export function App() {
           setSettingsActive(false)
           setScheduledActive(false)
           setView('chat')
+          setConnected(true)
+        } else {
+          useSessionStore.getState().addNotice(sourceSessionId, 'Fork 成功但打开失败（缺少可用的模型/供应商配置）')
         }
         void refreshSessions()
       } catch (err) {
-        alert('Fork 会话失败: ' + (err as Error).message)
+        useSessionStore.getState().addNotice(sourceSessionId, 'Fork 会话失败: ' + (err as Error).message)
+      } finally {
+        forkInFlightRef.current = false
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1910,7 +1921,7 @@ export function App() {
                   }
                 }}
                 placeholder={isRunning || session.queue.paused ? 'Enter 加入队列，Shift+Enter 换行' : '描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）'}
-                disabled={!connected}
+                disabled={!connected && !(activeId && socketsRef.current.has(activeId))}
               />
               {slashQuery !== null && (
                 <SlashMenu

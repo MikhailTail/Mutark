@@ -129,10 +129,17 @@ export class IndexDb {
   upsertSession(row: SessionRow): void {
     this.db
       .query(
-        `INSERT INTO sessions (id, cwd, title, createdAt, updatedAt, lastSeq)
-         VALUES ($id, $cwd, $title, $createdAt, $updatedAt, $lastSeq)
+        `INSERT INTO sessions (id, cwd, title, createdAt, updatedAt, lastSeq, model, permissionMode, providerJson, messageCount)
+         VALUES ($id, $cwd, $title, $createdAt, $updatedAt, $lastSeq, $model, $permissionMode, $providerJson, $messageCount)
          ON CONFLICT(id) DO UPDATE SET
-           cwd=excluded.cwd, title=excluded.title, updatedAt=excluded.updatedAt, lastSeq=excluded.lastSeq`,
+           cwd=excluded.cwd,
+           title=excluded.title,
+           updatedAt=excluded.updatedAt,
+           lastSeq=excluded.lastSeq,
+           model=COALESCE(NULLIF(excluded.model, ''), sessions.model),
+           permissionMode=COALESCE(NULLIF(excluded.permissionMode, ''), sessions.permissionMode),
+           providerJson=COALESCE(NULLIF(excluded.providerJson, ''), sessions.providerJson),
+           messageCount=CASE WHEN excluded.messageCount > 0 THEN excluded.messageCount ELSE sessions.messageCount END`,
       )
       .run({
         $id: row.id,
@@ -141,6 +148,10 @@ export class IndexDb {
         $createdAt: row.createdAt,
         $updatedAt: row.updatedAt,
         $lastSeq: row.lastSeq,
+        $model: row.model ?? '',
+        $permissionMode: row.permissionMode ?? '',
+        $providerJson: row.providerJson ?? '',
+        $messageCount: row.messageCount ?? 0,
       })
   }
 
