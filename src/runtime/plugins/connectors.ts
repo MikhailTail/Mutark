@@ -1,29 +1,48 @@
 /**
- * 连接器（Connectors）—— 照搬 cc-haha「技能·连接器」设计
+ * 连接器（Connectors）—— 1:1 对齐 cc-haha 的 55 项完整市场（3 CLI + 43 远程 MCP + 9 技能工具包）
  *
- * 内置目录（编译期常量）+ 托管本地 marketplace（~/.mutark/connectors/marketplace/）。
- * 安装动作（prepare）：写 plugins/<id>/{.claude-plugin/plugin.json, skills/<id>/SKILL.md}
- * → marketplace.json 追加 entry → 注册 installed_plugins.json（先 disabled）。
- * 卸载（remove）反向清理。远端 MCP 类连接器占位（supported:false）。
+ * 状态流转：
+ *   available → (prepare) → needs_config / needs_auth / enabled
+ *   needs_config / needs_auth → (configure apiKey) → enabled（同时自动写入 Mutark mcp.json 并触发连接）
+ *   enabled ↔ disabled
+ *   any → (remove) → available（清理插件目录、marketplace entry 与 mcp.json 对应项）
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
-import { pluginsRoot, installFromDir, uninstallPlugin, loadInstalledPlugins, readInstalled, writeInstalled, assertSafeId } from './registry.js'
+import {
+  pluginsRoot,
+  installFromDir,
+  uninstallPlugin,
+  loadInstalledPlugins,
+  readInstalled,
+  writeInstalled,
+  assertSafeId,
+} from './registry.js'
 import { readMarketplaceFile } from './manifest.js'
-import type { ConnectorCatalogEntry, ConnectorStatus, MarketplaceFile } from './types.js'
+import { FULL_CONNECTOR_CATALOG, type FullConnectorEntry, type RemoteAuthSpec } from './catalog.js'
+import { loadMcpServers, removeMcpServer, upsertMcpServer } from '../mcp/config.js'
+import type { MarketplaceFile } from './types.js'
 
-/** 内置连接器目录（照搬 cc-haha catalog：三家办公 + GitHub；MCP 类占位）。
- *  icon = desktop/public/connectors/<icon>.svg（cc-haha 官方图标） */
-export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
-  { id: 'office-feishu', name: '飞书', icon: 'feishu', supported: true, description: '管理飞书文档、日历与办公协作（技能引导读取/整理）。' },
-  { id: 'office-dingtalk', name: '钉钉', icon: 'dingtalk', supported: true, description: '钉钉群聊纪要整理与待办提取（需用户点名授权读取）。' },
-  { id: 'office-wecom', name: '企业微信', icon: 'wecom', supported: true, description: '企微群消息汇总（需用户粘贴或点名授权读取）。' },
-  { id: 'github', name: 'GitHub', icon: 'github', supported: true, description: 'PR / Issue 工作流辅助（gh CLI，只读优先）。' },
-  { id: 'notion', name: 'Notion', icon: 'notion', supported: false, description: '需 MCP 远端连接，暂不支持。' },
-  { id: 'linear', name: 'Linear', icon: 'linear', supported: false, description: '需 MCP 远端连接，暂不支持。' },
-]
+export type ConnectorRuntimeState = 'available' | 'needs_config' | 'needs_auth' | 'enabled' | 'disabled'
+
+export interface FullConnectorStatus extends FullConnectorEntry {
+  icon: string
+  supported: boolean
+  installed: boolean
+  enabled?: boolean
+  installedPlugin?: string
+  runtimeState: ConnectorRuntimeState
+  hasApiKey: boolean
+  supportsApiKey: boolean
+  supportsOAuth: boolean
+  mcpConfigured: boolean
+}
+
+export function getConnectorEntry(id: string): FullConnectorEntry | undefined {
+  return FULL_CONNECTOR_CATALOG.find(c => c.id === id)
+}
 
 /** 连接器托管 marketplace 根 */
 export function connectorsMarketplaceRoot(homeDir?: string): string {
@@ -34,7 +53,6 @@ function marketplaceFilePath(root: string): string {
   return join(root, '.claude-plugin', 'marketplace.json')
 }
 
-/** 首次确保 marketplace.json 存在 */
 export function ensureMarketplace(homeDir?: string): string {
   const root = connectorsMarketplaceRoot(homeDir)
   const file = marketplaceFilePath(root)
@@ -53,115 +71,202 @@ function writeMarketplace(root: string, file: MarketplaceFile): void {
   renameSync(tmp, target)
 }
 
-/** catalog × 安装状态合并 */
-export function listConnectors(opts: { homeDir?: string } = {}): ConnectorStatus[] {
+function pickApiKeySpec(entry: FullConnectorEntry): Extract<RemoteAuthSpec, { type: 'api-key' }> | null {
+  if (entry.auth?.type === 'api-key') return entry.auth
+  if (entry.alternateAuth?.type === 'api-key') return entry.alternateAuth
+  return null
+}
+
+function supportsOAuth(entry: FullConnectorEntry): boolean {
+  return entry.auth?.type === 'oauth' || entry.alternateAuth?.type === 'oauth'
+}
+
+function mcpServerIdFor(connectorId: string): string {
+  return `conn-${connectorId}`
+}
+
+function resolveRuntimeState(entry: FullConnectorEntry, installed: boolean, enabled: boolean, mcpConfigured: boolean): ConnectorRuntimeState {
+  if (!installed) return 'available'
+  if (entry.transport === 'mcp') {
+    const needsCred = entry.auth?.type !== 'none'
+    if (needsCred && !mcpConfigured) {
+      return entry.auth?.type === 'oauth' && !pickApiKeySpec(entry) ? 'needs_auth' : 'needs_config'
+    }
+  }
+  return enabled ? 'enabled' : 'disabled'
+}
+
+/** 合并目录 × 安装态 × MCP 配置态 */
+export function listConnectors(opts: { homeDir?: string } = {}): FullConnectorStatus[] {
   const home = opts.homeDir ?? homedir()
   const installed = loadInstalledPlugins({ homeDir: home })
   const byConnector = new Map(installed.filter(p => p.connectorId).map(p => [p.connectorId!, p]))
-  return CONNECTOR_CATALOG.map(c => {
-    const p = byConnector.get(c.id)
-    return p
-      ? { ...c, installed: true, enabled: p.enabled, installedPlugin: p.name }
-      : { ...c, installed: false }
+  const mcpList = loadMcpServers(home)
+  const mcpById = new Map(mcpList.map(s => [s.id, s]))
+
+  return FULL_CONNECTOR_CATALOG.map(entry => {
+    const p = byConnector.get(entry.id)
+    const mcp = mcpById.get(mcpServerIdFor(entry.id))
+    const hasApiKey = !!(mcp && (Object.keys(mcp.headers ?? {}).length > 0 || (mcp.url && mcp.url.includes('?'))))
+    const mcpConfigured = !!mcp
+    const isInstalled = !!p
+    const isEnabled = p?.enabled ?? false
+    const apiKeySpec = pickApiKeySpec(entry)
+    return {
+      ...entry,
+      icon: entry.id,
+      supported: true,
+      installed: isInstalled,
+      ...(isInstalled ? { enabled: isEnabled, installedPlugin: p!.name } : {}),
+      runtimeState: resolveRuntimeState(entry, isInstalled, isEnabled, mcpConfigured),
+      hasApiKey,
+      supportsApiKey: !!apiKeySpec,
+      supportsOAuth: supportsOAuth(entry),
+      mcpConfigured,
+    }
   })
 }
 
-/** 连接器的 SKILL.md 引导文案（技能型连接器：教模型怎么帮用户干活） */
-function connectorSkillBody(id: string, name: string): string {
-  const bodies: Record<string, string> = {
-    'office-feishu': [
-      `用户需要处理飞书相关事务（文档读取/整理/日历协作）时使用本技能。`,
-      ``,
-      `## 工作方式`,
-      `- 优先引导用户通过飞书客户端/网页完成读取，或让用户粘贴需要整理的内容。`,
-      `- 整理结果先给用户确认，再执行写回操作；不要在未确认时改动任何线上文档。`,
-      `- 无法直接访问的内容，明确告知用户需要其手动提供（粘贴文本/导出文件）。`,
-    ].join('\n'),
-    'office-dingtalk': [
-      `用户需要整理钉钉群聊纪要或提取待办时使用本技能。`,
-      ``,
-      `## 工作方式`,
-      `- 群消息内容必须由用户粘贴提供，或经用户明确点名同意后再通过桌面自动化读取。`,
-      `- 输出结构化要点：结论 / 待办（责任人+期限）/ 争议点 / 下一步。`,
-      `- 不得自动转发或代替用户发言。`,
-    ].join('\n'),
-    'office-wecom': [
-      `用户需要汇总企业微信群消息时使用本技能。`,
-      ``,
-      `## 工作方式`,
-      `- 群消息内容必须由用户粘贴提供，或经用户明确点名同意后再通过桌面自动化读取。`,
-      `- 输出结构化要点：结论 / 待办 / 争议点 / 下一步。`,
-      `- 不得自动发送任何消息。`,
-    ].join('\n'),
-    github: [
-      `用户需要处理 GitHub 仓库事务（PR/Issue 浏览、总结、辅助起草）时使用本技能。`,
-      ``,
-      `## 工作方式`,
-      `- 优先使用 gh CLI 只读命令（gh pr view / gh issue list / gh api）。`,
-      `- 一切写操作（评论/创建/合并）先把将要执行的命令给用户确认。`,
-      `- 展示仓库/PR 时用 owner/repo#123 格式。`,
-    ].join('\n'),
-  }
-  const body = bodies[id] ?? `用户提到 ${name} 相关事务时使用本技能。`
+function buildConnectorSkillBody(entry: FullConnectorEntry): string {
   return [
     '---',
-    `name: ${id}`,
-    `description: ${name}连接器：${body.split('\n')[0]!.replace(/^用户需要?/, '')}`,
+    `name: ${entry.id}`,
+    `description: ${entry.name}：${entry.description}`,
     'user-invocable: true',
     '---',
     '',
-    body,
+    entry.description,
     '',
-    `（本技能由「${name}」连接器提供，可在 设置→插件 中启停。）`,
+    '## 使用示例',
+    `- ${entry.example}`,
+    '',
+    '## 前置要求',
+    `- ${entry.requirements}`,
+    ...(entry.source ? ['', `官方文档：${entry.source}`] : []),
+    '',
+    `（本技能由 Mutark「${entry.name}」连接器提供，可在 设置 → 插件 中管理。）`,
   ].join('\n')
 }
 
-function connectorManifest(id: string, name: string, description: string): string {
-  return JSON.stringify(
+function registerRemoteMcpServer(entry: FullConnectorEntry, apiKey: string | undefined, home: string): void {
+  if (entry.transport !== 'mcp' || !entry.endpoint) return
+  let url = entry.endpoint
+  const headers: Record<string, string> = {}
+  const keySpec = pickApiKeySpec(entry)
+
+  if (apiKey && keySpec) {
+    if (keySpec.in === 'header') {
+      headers[keySpec.name] = `${keySpec.prefix ?? ''}${apiKey}`
+    } else if (keySpec.in === 'query') {
+      const u = new URL(url)
+      u.searchParams.set(keySpec.name, apiKey)
+      url = u.toString()
+    }
+  } else if (entry.auth?.type !== 'none') {
+    // 需要认证但尚未提供 API Key 时，不写入不可用的占位连接
+    return
+  }
+
+  upsertMcpServer(
     {
-      name: id,
-      version: '1.0.0',
-      description,
-      keywords: ['connector', id],
-      // Mutark 暂不支持 mcpServers/hooks/agents —— 白名单剥离
+      id: mcpServerIdFor(entry.id),
+      name: entry.name,
+      transport: 'http',
+      enabled: true,
+      url,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      description: `${entry.name} MCP 连接器`,
     },
-    null,
-    2,
-  ) + '\n'
+    home,
+  )
 }
 
-/**
- * 安装连接器：生成插件目录 + marketplace entry + 注册（先 disabled）。
- * 返回插件目录名（= id）。unsupported 抛错。
- */
-export function prepareConnector(id: string, opts: { homeDir?: string } = {}): { pluginName: string } {
+export function prepareConnector(
+  id: string,
+  opts: { homeDir?: string; apiKey?: string } = {},
+): { pluginName: string; runtimeState: ConnectorRuntimeState } {
   assertSafeId(id)
-  const entry = CONNECTOR_CATALOG.find(c => c.id === id)
+  const entry = getConnectorEntry(id)
   if (!entry) throw new Error(`未知连接器: ${id}`)
-  if (!entry.supported) throw new Error(`连接器「${entry.name}」暂不支持（需要 MCP 远端连接）`)
 
   const home = opts.homeDir ?? homedir()
   const mktRoot = ensureMarketplace(home)
 
-  // 在临时目录组装插件，再走统一安装（复制 → 注册 disabled）
   const staging = join(mktRoot, 'plugins', id)
   mkdirSync(join(staging, '.claude-plugin'), { recursive: true })
   mkdirSync(join(staging, 'skills', id), { recursive: true })
-  writeFileSync(join(staging, '.claude-plugin', 'plugin.json'), connectorManifest(id, entry.name, entry.description), 'utf-8')
-  writeFileSync(join(staging, 'skills', id, 'SKILL.md'), connectorSkillBody(id, entry.name), 'utf-8')
+  writeFileSync(
+    join(staging, '.claude-plugin', 'plugin.json'),
+    JSON.stringify(
+      {
+        name: id,
+        displayName: entry.name,
+        version: entry.version ?? '1.0.0',
+        description: entry.description,
+        keywords: ['connector', entry.category, entry.region, id],
+      },
+      null,
+      2,
+    ) + '\n',
+    'utf-8',
+  )
+  writeFileSync(join(staging, 'skills', id, 'SKILL.md'), buildConnectorSkillBody(entry), 'utf-8')
 
-  // marketplace.json 追加/更新 entry
   const mkt = readMarketplaceFile(mktRoot) ?? { name: 'mutark-connectors', plugins: [] }
   const plugins = mkt.plugins.filter(p => p.name !== id)
-  plugins.push({ name: id, source: `./plugins/${id}`, description: entry.description, category: 'connector', tags: ['connector'] })
+  plugins.push({ name: id, source: `./plugins/${id}`, description: entry.description, category: entry.category, tags: ['connector', entry.region] })
   writeMarketplace(mktRoot, { ...mkt, plugins })
 
-  // 注册安装（enabled:false —— cc-haha 语义：先 disabled，authenticate 后 enable）
-  installFromDir(staging, id, { homeDir: home, marketplace: 'mutark-connectors', connectorId: id, enabled: false })
-  return { pluginName: id }
+  const apiKey = opts.apiKey?.trim() || undefined
+  let shouldEnable = true
+  if (entry.transport === 'mcp') {
+    if (entry.auth?.type === 'none' || apiKey) {
+      registerRemoteMcpServer(entry, apiKey, home)
+      shouldEnable = true
+    } else {
+      shouldEnable = false
+    }
+  }
+
+  installFromDir(staging, id, {
+    homeDir: home,
+    marketplace: 'mutark-connectors',
+    connectorId: id,
+    enabled: shouldEnable,
+  })
+
+  const status = listConnectors({ homeDir: home }).find(c => c.id === id)
+  return { pluginName: id, runtimeState: status?.runtimeState ?? (shouldEnable ? 'enabled' : 'needs_config') }
 }
 
-/** 连接器「认证/启用」：技能型连接器无需凭证，直接启用插件 */
+/** 保存/更新远程 MCP 连接器的 API Key 并启用 */
+export function configureConnector(
+  id: string,
+  opts: { homeDir?: string; apiKey?: string },
+): { runtimeState: ConnectorRuntimeState } {
+  assertSafeId(id)
+  const entry = getConnectorEntry(id)
+  if (!entry) throw new Error(`未知连接器: ${id}`)
+  const home = opts.homeDir ?? homedir()
+  const apiKey = opts.apiKey?.trim()
+  if (entry.transport === 'mcp') {
+    if (!apiKey && entry.auth?.type !== 'none') {
+      throw new Error('请填写有效的 API Key / Token')
+    }
+    registerRemoteMcpServer(entry, apiKey, home)
+  }
+  const root = pluginsRoot(home)
+  const installed = readInstalled(root)
+  if (installed.plugins[id]) {
+    installed.plugins[id]!.enabled = true
+    writeInstalled(root, installed)
+  } else {
+    prepareConnector(id, { homeDir: home, apiKey })
+  }
+  const status = listConnectors({ homeDir: home }).find(c => c.id === id)
+  return { runtimeState: status?.runtimeState ?? 'enabled' }
+}
+
 export function authenticateConnector(id: string, opts: { homeDir?: string } = {}): void {
   assertSafeId(id)
   const home = opts.homeDir ?? homedir()
@@ -173,11 +278,11 @@ export function authenticateConnector(id: string, opts: { homeDir?: string } = {
   writeInstalled(root, installed)
 }
 
-/** 卸载连接器：disable → 删插件目录+记录 → marketplace.json 移除 entry → 删源目录 */
 export function removeConnector(id: string, opts: { homeDir?: string } = {}): void {
   assertSafeId(id)
   const home = opts.homeDir ?? homedir()
   uninstallPlugin(id, { homeDir: home })
+  removeMcpServer(mcpServerIdFor(id), home)
   const mktRoot = connectorsMarketplaceRoot(home)
   const mkt = readMarketplaceFile(mktRoot)
   if (mkt) {
@@ -189,7 +294,6 @@ export function removeConnector(id: string, opts: { homeDir?: string } = {}): vo
   if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
 }
 
-/** 读取连接器 SKILL.md 预览（详情页用） */
 export function connectorSkillPreview(id: string, opts: { homeDir?: string } = {}): string | null {
   const root = pluginsRoot(opts.homeDir)
   const file = join(root, 'installed', id, 'skills', id, 'SKILL.md')

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CAD and Simulation">
+  <defs>
+    <clipPath id="gc-hex">
+      <path d="M 54.04 16.75 Q 64.00 11.00 73.96 16.75 L 99.94 31.75 Q 109.90 37.50 109.90 49.00 L 109.90 79.00 Q 109.90 90.50 99.94 96.25 L 73.96 111.25 Q 64.00 117.00 54.04 111.25 L 28.06 96.25 Q 18.10 90.50 18.10 79.00 L 18.10 49.00 Q 18.10 37.50 28.06 31.75 Z"/>
+    </clipPath>
+    <!-- Top face: luminous Gemini sky-blue to cyan -->
+    <linearGradient id="gc-top" x1="18" y1="22" x2="110" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8AB4F8"/>
+      <stop offset="48%" stop-color="#4285F4"/>
+      <stop offset="100%" stop-color="#24C1E0"/>
+    </linearGradient>
+    <!-- Left face: rich Google blue to deep cobalt -->
+    <linearGradient id="gc-left" x1="18" y1="38" x2="64" y2="117" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4285F4"/>
+      <stop offset="52%" stop-color="#1A73E8"/>
+      <stop offset="100%" stop-color="#174EA6"/>
+    </linearGradient>
+    <!-- Right face: Google green -> gold -> coral-red (external 4-color + FEA thermal spectrum) -->
+    <linearGradient id="gc-right" x1="64" y1="117" x2="110" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E8E3E"/>
+      <stop offset="34%" stop-color="#34A853"/>
+      <stop offset="70%" stop-color="#FBBC04"/>
+      <stop offset="100%" stop-color="#EA4335"/>
+    </linearGradient>
+    <!-- Subtle specular bevel sheen across top face -->
+    <linearGradient id="gc-sheen" x1="64" y1="11" x2="64" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Soft thermal bloom in top-right corner of right face -->
+    <radialGradient id="gc-bloom" cx="105" cy="44" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6D59" stop-opacity="0.52"/>
+      <stop offset="52%" stop-color="#FBBC04" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Subtle radial edge fade on 3D coordinate axes so center spark stays crisp -->
+    <radialGradient id="gc-axes" cx="64" cy="64" r="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="46%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+    </radialGradient>
+    <!-- Soft contrast cushion behind central Gemini star -->
+    <radialGradient id="gc-halo" cx="64" cy="64" r="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B2E6B" stop-opacity="0.34"/>
+      <stop offset="68%" stop-color="#0B2E6B" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0B2E6B" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g clip-path="url(#gc-hex)">
+    <polygon points="18.1,37.5 64,11 109.9,37.5 64,64" fill="url(#gc-top)"/>
+    <polygon points="18.1,37.5 64,11 109.9,37.5 64,64" fill="url(#gc-sheen)"/>
+    <polygon points="18.1,37.5 64,64 64,117 18.1,90.5" fill="url(#gc-left)"/>
+    <polygon points="64,64 109.9,37.5 109.9,90.5 64,117" fill="url(#gc-right)"/>
+    <polygon points="64,64 109.9,37.5 109.9,90.5 64,117" fill="url(#gc-bloom)"/>
+    <!-- Crisp precision CAD 3-axis seams -->
+    <path d="M18.1 37.5 L64 64 L109.9 37.5 M64 64 L64 117" fill="none" stroke="url(#gc-axes)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Central Gemini 4-Point Star at the 3D Origin -->
+  <circle cx="64" cy="64" r="26" fill="url(#gc-halo)"/>
+  <path d="M64 40 C64 53.5 74.5 64 88 64 C74.5 64 64 74.5 64 88 C64 74.5 53.5 64 40 64 C53.5 64 64 53.5 64 40 Z" fill="#FFFFFF"/>
+</svg>

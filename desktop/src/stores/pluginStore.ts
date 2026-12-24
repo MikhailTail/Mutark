@@ -32,7 +32,8 @@ interface PluginState {
   enable: (name: string) => Promise<void>
   disable: (name: string) => Promise<void>
   uninstall: (name: string) => Promise<void>
-  prepareConnector: (id: string) => Promise<void>
+  prepareConnector: (id: string, apiKey?: string) => Promise<void>
+  configureConnector: (id: string, apiKey?: string) => Promise<void>
   removeConnector: (id: string) => Promise<void>
 }
 
@@ -93,6 +94,7 @@ export const usePluginStore = create<PluginState>((set, get) => ({
   enable: name => get().enqueue(() => postPluginAction(get().baseUrl, 'enable', name)),
   disable: name => get().enqueue(() => postPluginAction(get().baseUrl, 'disable', name)),
   uninstall: name => get().enqueue(() => postPluginAction(get().baseUrl, 'uninstall', name)),
-  prepareConnector: id => get().enqueue(() => postConnectorAction(get().baseUrl, id, 'prepare')),
+  prepareConnector: (id, apiKey) => get().enqueue(() => postConnectorAction(get().baseUrl, id, 'prepare', apiKey ? { apiKey } : {})),
+  configureConnector: (id, apiKey) => get().enqueue(() => postConnectorAction(get().baseUrl, id, 'configure', apiKey ? { apiKey } : {})),
   removeConnector: id => get().enqueue(() => postConnectorAction(get().baseUrl, id, 'remove')),
 }))

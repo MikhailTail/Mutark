@@ -500,24 +500,48 @@ export interface PluginSkillRef {
 
 export interface PluginItem {
   name: string
+  displayName?: string
   version: string
   description: string
   enabled: boolean
+  builtin?: boolean
   marketplace?: string
   connectorId?: string
   skills: PluginSkillRef[]
+  rules?: string[]
+  mcpServers?: string[]
   skillTokens: number
 }
+
+export type ConnectorRuntimeState = 'available' | 'needs_config' | 'needs_auth' | 'enabled' | 'disabled'
 
 export interface ConnectorItem {
   id: string
   name: string
   icon: string
   description: string
+  category: string
+  region: 'china' | 'global'
+  collection: 'services' | 'tools'
+  transport: 'cli' | 'mcp' | 'skills'
+  example: string
+  requirements: string
+  source?: string
+  endpoint?: string
+  credentialUrl?: string
+  credentialHint?: string
+  apiKeyPlaceholder?: string
+  version?: string
+  packageName?: string
   supported: boolean
   installed: boolean
   enabled?: boolean
   installedPlugin?: string
+  runtimeState: ConnectorRuntimeState
+  hasApiKey: boolean
+  supportsApiKey: boolean
+  supportsOAuth: boolean
+  mcpConfigured: boolean
 }
 
 export async function fetchPlugins(baseUrl: string): Promise<PluginItem[]> {
@@ -552,12 +576,13 @@ export async function fetchConnectors(baseUrl: string): Promise<ConnectorItem[]>
 export async function postConnectorAction(
   baseUrl: string,
   id: string,
-  action: 'prepare' | 'authenticate' | 'remove',
+  action: 'prepare' | 'configure' | 'authenticate' | 'remove',
+  body: { apiKey?: string } = {},
 ): Promise<void> {
   const res = await authFetch(`${baseUrl}/api/connectors/${encodeURIComponent(id)}/${action}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify(body),
   })
   const data = await res.json()
   if (data.error) throw new Error(data.error)

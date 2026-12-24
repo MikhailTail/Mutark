@@ -15,7 +15,7 @@
  */
 
 import { loadAllPlugins, uninstallPlugin, assertSafeId } from '../plugins/registry.js'
-import { listConnectors, prepareConnector, authenticateConnector, removeConnector, connectorSkillPreview } from '../plugins/connectors.js'
+import { listConnectors, prepareConnector, configureConnector, authenticateConnector, removeConnector, connectorSkillPreview } from '../plugins/connectors.js'
 import type { SessionManager } from './SessionManager.js'
 
 function json(data: unknown, status = 200, cors: Record<string, string> = {}): Response {
@@ -110,20 +110,26 @@ export async function handlePluginsHttp(
       return json({ connectors: listConnectors() }, 200, corsHeaders)
     }
 
-    const m = url.pathname.match(/^\/api\/connectors\/([^/]+)\/(prepare|authenticate|remove)$/)
+    const m = url.pathname.match(/^\/api\/connectors\/([^/]+)\/(prepare|configure|authenticate|remove)$/)
     if (m && req.method === 'POST') {
       const id = decodeURIComponent(m[1]!)
       const kind = m[2]!
+      const body = (await readJson<{ apiKey?: string }>(req)) ?? {}
       try {
         if (kind === 'prepare') {
-          const { pluginName } = prepareConnector(id)
+          const res = prepareConnector(id, { apiKey: body.apiKey })
           manager.reloadPlugins()
-          return json({ ok: true, pluginName }, 200, corsHeaders)
+          return json({ ok: true, ...res }, 200, corsHeaders)
+        }
+        if (kind === 'configure') {
+          const res = configureConnector(id, { apiKey: body.apiKey })
+          manager.reloadPlugins()
+          return json({ ok: true, ...res }, 200, corsHeaders)
         }
         if (kind === 'authenticate') {
           authenticateConnector(id)
           manager.reloadPlugins()
-          return json({ ok: true, note: '技能型连接器无需认证，已直接启用' }, 200, corsHeaders)
+          return json({ ok: true, note: '已启用' }, 200, corsHeaders)
         }
         // remove
         removeConnector(id)

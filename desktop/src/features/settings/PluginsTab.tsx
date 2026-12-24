@@ -1,16 +1,110 @@
 /**
- * PluginsTab —— 设置页「插件」tab（照搬 cc-haha「技能·连接器」结构）
+ * PluginsTab —— 1:1 对齐 cc-haha 插件/连接器市场
  *
- * 纵向三段：
- *   1. 页头（标题 + 描述 + ↻ 刷新）
- *   2. 浏览/我的 pill 两态：
- *      - 浏览：内置连接器网格（icon+名称+描述；unsupported 灰卡「暂不支持」；未安装「＋添加」）
- *      - 我的：插件行（版本/来源/技能计数/「无技能」黄标/toggle/卸载二次确认/可展开技能列表）
- *   3. 插件技能启停复用技能页「插件🧩」分组（此处仅提示）
+ * 包含：
+ *   - 页头 + 搜索框 + 刷新按钮
+ *   - 顶部分段切换：全部 / 内置插件 / 服务连接器 / 工具包 / 我的插件
+ *   - 分类筛选 + 区域筛选（全部 / 国内 / 国际）
+ *   - 对齐 cc-haha ConnectorRow 的卡片网格（Logo + 名称 + 类型/区域徽标 + 两行描述 + 状态徽标 + 右侧 +/› 按钮）
+ *   - ConnectorDetailModal 详情与配置弹窗（API Key 直连 / 示例复制 / 技能列表）
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { usePluginStore } from '../../stores/pluginStore'
+import type { ConnectorItem, PluginItem } from '../../api/client'
+import { ConnectorDetailModal } from './ConnectorDetailModal'
+
+type ViewFilter = 'all' | 'builtin' | 'services' | 'tools' | 'mine'
+type RegionFilter = 'all' | 'china' | 'global'
+
+const CATEGORIES: Array<{ id: string; label: string }> = [
+  { id: 'all', label: '全部分类' },
+  { id: 'office', label: '办公协作' },
+  { id: 'productivity', label: '效率工具' },
+  { id: 'development', label: '开发运维' },
+  { id: 'data', label: '数据与库' },
+  { id: 'search', label: '搜索研究' },
+  { id: 'design', label: '设计创意' },
+  { id: 'maps', label: '地图出行' },
+  { id: 'legal', label: '法律合规' },
+  { id: 'finance', label: '金融支付' },
+]
+
+const TRANSPORT_LABEL: Record<string, string> = {
+  mcp: 'MCP',
+  cli: 'CLI',
+  skills: '技能',
+}
+
+function connectorBadge(c: ConnectorItem): { label: string; tone: 'ok' | 'warn' | 'pending' } | null {
+  switch (c.runtimeState) {
+    case 'enabled': return { label: '已启用', tone: 'ok' }
+    case 'needs_config': return { label: '待配置 Key', tone: 'warn' }
+    case 'needs_auth': return { label: '待授权', tone: 'warn' }
+    case 'disabled': return { label: '已禁用', tone: 'pending' }
+    default: return null
+  }
+}
+
+function MarketCard({
+  iconId,
+  name,
+  description,
+  kind,
+  region,
+  extraBadges,
+  status,
+  added,
+  onDetails,
+  onAction,
+}: {
+  iconId: string
+  name: string
+  description: string
+  kind?: string
+  region?: 'china' | 'global'
+  extraBadges?: string[]
+  status?: { label: string; tone: 'ok' | 'warn' | 'pending' } | null
+  added: boolean
+  onDetails: () => void
+  onAction: () => void
+}) {
+  const [failedIcon, setFailedIcon] = useState(false)
+  return (
+    <article className="cc-card">
+      <button type="button" className="cc-card-main" onClick={onDetails} aria-label={name}>
+        <span className="cc-card-logo" aria-hidden="true">
+          {failedIcon ? (
+            <span className="cc-card-logo-fallback">{name.slice(0, 1)}</span>
+          ) : (
+            <img src={`./connectors/${iconId}.svg`} alt="" draggable={false} onError={() => setFailedIcon(true)} />
+          )}
+        </span>
+        <span className="cc-card-body">
+          <span className="cc-card-title-row">
+            <span className="cc-card-name">{name}</span>
+            {kind && <span className="cc-badge outline">{kind}</span>}
+            {region && <span className="cc-badge soft">{region === 'china' ? '国内' : '国际'}</span>}
+            {extraBadges?.map(b => (
+              <span key={b} className="cc-badge soft">{b}</span>
+            ))}
+          </span>
+          <span className="cc-card-desc">{description}</span>
+          {status && <span className={`cc-badge status-${status.tone} cc-card-status`}>{status.label}</span>}
+        </span>
+      </button>
+      <button
+        type="button"
+        className={`cc-card-action ${added ? 'added' : ''}`}
+        title={added ? '查看详情' : '添加'}
+        aria-label={added ? `查看 ${name}` : `添加 ${name}`}
+        onClick={onAction}
+      >
+        {added ? '›' : '＋'}
+      </button>
+    </article>
+  )
+}
 
 export function PluginsTab({ baseUrl }: { baseUrl: string }) {
   const plugins = usePluginStore(s => s.plugins)
@@ -21,57 +115,79 @@ export function PluginsTab({ baseUrl }: { baseUrl: string }) {
   const refresh = usePluginStore(s => s.refresh)
   const enable = usePluginStore(s => s.enable)
   const disable = usePluginStore(s => s.disable)
-  const uninstall = usePluginStore(s => s.uninstall)
   const prepareConnector = usePluginStore(s => s.prepareConnector)
+  const configureConnector = usePluginStore(s => s.configureConnector)
   const removeConnector = usePluginStore(s => s.removeConnector)
 
-  const [mode, setMode] = useState<'browse' | 'mine'>('browse')
-  const [busy, setBusy] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState<string | null>(null)
+  const [view, setView] = useState<ViewFilter>('all')
+  const [category, setCategory] = useState<string>('all')
+  const [region, setRegion] = useState<RegionFilter>('all')
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null)
+  const [selectedBuiltinName, setSelectedBuiltinName] = useState<string | null>(null)
 
   useEffect(() => {
     void load(baseUrl)
   }, [baseUrl, load])
 
-  const run = async (key: string, op: () => Promise<void>) => {
-    setBusy(key)
+  const builtinPlugins = useMemo(() => plugins.filter(p => p.builtin), [plugins])
+  const addedCount = useMemo(
+    () => builtinPlugins.length + connectors.filter(c => c.installed).length,
+    [builtinPlugins, connectors],
+  )
+
+  const q = query.trim().toLowerCase()
+
+  const visibleBuiltins = useMemo(() => {
+    if (view !== 'all' && view !== 'builtin' && view !== 'mine') return []
+    if (category !== 'all' || region !== 'all') return []
+    return builtinPlugins.filter(p => {
+      if (!q) return true
+      return (p.displayName || p.name).toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)
+    })
+  }, [builtinPlugins, view, category, region, q])
+
+  const visibleConnectors = useMemo(() => {
+    if (view === 'builtin') return []
+    return connectors.filter(c => {
+      if (view === 'services' && c.collection !== 'services') return false
+      if (view === 'tools' && c.collection !== 'tools') return false
+      if (view === 'mine' && !c.installed) return false
+      if (category !== 'all' && c.category !== category) return false
+      if (region !== 'all' && c.region !== region) return false
+      if (q) {
+        return c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)
+      }
+      return true
+    })
+  }, [connectors, view, category, region, q])
+
+  const selectedConnector = useMemo(
+    () => (selectedConnectorId ? connectors.find(c => c.id === selectedConnectorId) ?? null : null),
+    [connectors, selectedConnectorId],
+  )
+  const selectedBuiltin = useMemo(
+    () => (selectedBuiltinName ? plugins.find(p => p.name === selectedBuiltinName) ?? null : null),
+    [plugins, selectedBuiltinName],
+  )
+
+  const runBusy = async (op: () => Promise<void>) => {
+    setBusy(true)
     try {
       await op()
-    } catch (e) {
-      window.alert((e as Error).message)
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
-
-  const addConnector = (id: string) =>
-    run(`c:${id}`, async () => {
-      await prepareConnector(id)
-      setMode('mine') // 添加后切到「我的」查看
-    })
-
-  const removeConn = (id: string) => {
-    if (!window.confirm(`确定卸载连接器「${id}」？其携带的技能将一并移除。`)) return
-    void run(`c:${id}`, () => removeConnector(id))
-  }
-
-  const doToggle = (name: string, enabled: boolean) =>
-    run(`p:${name}`, () => (enabled ? enable(name) : disable(name)))
-
-  const doUninstall = (name: string) => {
-    if (!window.confirm(`确定卸载插件「${name}」？其目录与技能将一并删除。`)) return
-    void run(`p:${name}`, () => uninstall(name))
-  }
-
-  const installedConnectors = connectors.filter(c => c.installed)
 
   return (
     <section className="settings-section skill-section">
       <div className="skill-header">
         <div>
-          <h3>插件</h3>
+          <h3>插件与连接器市场</h3>
           <p className="provider-desc">
-            插件可携带技能，安装于 ~/.mutark/plugins；技能页「插件🧩」分组管理其技能启停。
+            已同步 cc-haha 完整 55 项连接器与工具包目录，并内置 CAD / WPS 插件；远程 MCP 可直接填入 API Key 启用。
           </p>
         </div>
         <button className="settings-btn" onClick={() => void refresh()} disabled={loading}>
@@ -79,114 +195,148 @@ export function PluginsTab({ baseUrl }: { baseUrl: string }) {
         </button>
       </div>
 
-      {/* 浏览 / 我的 两态 */}
-      <div className="plugin-mode-pill">
-        <button className={mode === 'browse' ? 'active' : ''} onClick={() => setMode('browse')}>
-          浏览
-        </button>
-        <button className={mode === 'mine' ? 'active' : ''} onClick={() => setMode('mine')}>
-          我的插件 {plugins.length > 0 && <span className="pm-count">{plugins.length}</span>}
-        </button>
+      {/* 顶部搜索与分段切换 */}
+      <div className="cc-market-toolbar">
+        <div className="plugin-mode-pill">
+          <button className={view === 'all' ? 'active' : ''} onClick={() => setView('all')}>
+            全部 <span className="pm-count">{builtinPlugins.length + connectors.length}</span>
+          </button>
+          <button className={view === 'builtin' ? 'active' : ''} onClick={() => setView('builtin')}>
+            内置插件 <span className="pm-count">{builtinPlugins.length}</span>
+          </button>
+          <button className={view === 'services' ? 'active' : ''} onClick={() => setView('services')}>
+            连接器 <span className="pm-count">{connectors.filter(c => c.collection === 'services').length}</span>
+          </button>
+          <button className={view === 'tools' ? 'active' : ''} onClick={() => setView('tools')}>
+            工具包 <span className="pm-count">{connectors.filter(c => c.collection === 'tools').length}</span>
+          </button>
+          <button className={view === 'mine' ? 'active' : ''} onClick={() => setView('mine')}>
+            已添加 <span className="pm-count">{addedCount}</span>
+          </button>
+        </div>
+        <input
+          className="settings-input cc-market-search"
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="搜索插件 / 连接器 / 工具包…"
+        />
       </div>
+
+      {/* 分类与区域筛选 */}
+      {view !== 'builtin' && (
+        <div className="cc-filter-row">
+          <div className="cc-filter-chips">
+            {CATEGORIES.map(cat => (
+              <button
+                key={cat.id}
+                type="button"
+                className={`cc-chip ${category === cat.id ? 'active' : ''}`}
+                onClick={() => setCategory(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+          <div className="cc-region-group">
+            {(['all', 'china', 'global'] as RegionFilter[]).map(r => (
+              <button
+                key={r}
+                type="button"
+                className={`cc-chip ${region === r ? 'active' : ''}`}
+                onClick={() => setRegion(r)}
+              >
+                {r === 'all' ? '全部区域' : r === 'china' ? '国内' : '国际'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && <div className="settings-probe err">✗ {error}</div>}
 
-      {mode === 'browse' ? (
-        <div className="connector-grid">
-          {connectors.map(c => {
-            const installedNow = c.installed || installedConnectors.some(x => x.id === c.id)
-            const isBusy = busy === `c:${c.id}`
-            return (
-              <div key={c.id} className={`connector-card ${!c.supported ? 'unsupported' : ''}`}>
-                <div className="connector-head">
-                  <img className="connector-icon" src={`./connectors/${c.icon}.svg`} alt="" draggable={false} />
-                  <span className="connector-name">{c.name}</span>
-                </div>
-                <div className="connector-desc">{c.description}</div>
-                <div className="connector-foot">
-                  {!c.supported ? (
-                    <span className="plugin-badge warn">暂不支持</span>
-                  ) : installedNow ? (
-                    <>
-                      <span className={`plugin-badge ${c.enabled ? 'ok' : 'pending'}`}>
-                        {c.enabled ? '已启用' : '技能待加载'}
-                      </span>
-                      <button className="settings-btn sm" disabled={isBusy} onClick={() => removeConn(c.id)}>
-                        卸载
-                      </button>
-                    </>
-                  ) : (
-                    <button className="settings-btn sm primary" disabled={isBusy} onClick={() => void addConnector(c.id)}>
-                      ＋ 添加
-                    </button>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      ) : (
-        <div className="plugin-list">
-          {plugins.length === 0 && (
-            <div className="settings-empty">还没有插件。去「浏览」页添加连接器，或手动放置到 ~/.mutark/plugins/installed/。</div>
-          )}
-          {plugins.map(p => {
-            const isOpen = expanded === p.name
-            const isBusy = busy === `p:${p.name}`
-            return (
-              <div key={p.name}>
-                <div className={`plugin-row ${p.enabled ? '' : 'disabled'}`}>
-                  <span className={`skill-dot ${p.enabled ? 'on' : ''}`} title={p.enabled ? '已启用' : '已禁用'} />
-                  <div className="plugin-row-main" onClick={() => setExpanded(isOpen ? null : p.name)}>
-                    <div className="skill-row-head">
-                      <span className="skill-name">{p.name}</span>
-                      <span className="skill-version">v{p.version}</span>
-                      {p.connectorId && <span className="skill-source-tag">连接器</span>}
-                      {p.marketplace && !p.connectorId && <span className="skill-source-tag">{p.marketplace}</span>}
-                      {p.enabled && p.skills.length === 0 && <span className="plugin-badge warn">无技能</span>}
-                      {!p.enabled && p.skills.length > 0 && <span className="plugin-badge pending">技能待加载</span>}
-                    </div>
-                    <div className="skill-desc">{p.description || '（无描述）'}</div>
-                    <div className="skill-sub">
-                      <span>{p.skills.length} 个技能</span>
-                      {p.skills.length > 0 && <span> · ≈ {p.skillTokens} tokens</span>}
-                      <span> · 技能启停在「技能」页管理</span>
-                    </div>
-                  </div>
-                  <div className="skill-row-actions">
-                    <label className="skill-toggle" title={p.enabled ? '禁用' : '启用'}>
-                      <input
-                        type="checkbox"
-                        checked={p.enabled}
-                        disabled={isBusy}
-                        onChange={e => void doToggle(p.name, e.target.checked)}
-                      />
-                      <span className="skill-toggle-track"><span className="skill-toggle-thumb" /></span>
-                    </label>
-                    <button className="settings-btn sm" disabled={isBusy} onClick={() => doUninstall(p.name)}>
-                      卸载
-                    </button>
-                  </div>
-                </div>
-                {isOpen && (
-                  <div className="plugin-skills">
-                    {p.skills.length === 0 ? (
-                      <div className="settings-empty">该插件未携带技能。</div>
-                    ) : (
-                      p.skills.map(s => (
-                        <div key={s.name} className="plugin-skill-line">
-                          <code>{s.name}</code>
-                          <span className="plugin-skill-hint">技能页可启停</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
+      {visibleBuiltins.length > 0 && (
+        <>
+          <div className="connector-section-title">内置插件</div>
+          <div className="cc-card-grid">
+            {visibleBuiltins.map((p: PluginItem) => (
+              <MarketCard
+                key={p.name}
+                iconId={p.name}
+                name={p.displayName || p.name}
+                description={p.description || '内置插件'}
+                kind="内置"
+                extraBadges={[
+                  `${p.skills.length} 技能`,
+                  ...((p.mcpServers?.length ?? 0) > 0 ? [`${p.mcpServers!.length} MCP`] : []),
+                ]}
+                status={p.enabled ? { label: '已启用', tone: 'ok' } : { label: '已禁用', tone: 'pending' }}
+                added
+                onDetails={() => {
+                  setSelectedConnectorId(null)
+                  setSelectedBuiltinName(p.name)
+                }}
+                onAction={() => {
+                  setSelectedConnectorId(null)
+                  setSelectedBuiltinName(p.name)
+                }}
+              />
+            ))}
+          </div>
+        </>
       )}
+
+      {visibleConnectors.length > 0 && (
+        <>
+          <div className="connector-section-title">
+            {view === 'tools' ? '技能工具包' : view === 'mine' ? '已添加连接器' : '连接器与工具包'}（{visibleConnectors.length}）
+          </div>
+          <div className="cc-card-grid">
+            {visibleConnectors.map(c => (
+              <MarketCard
+                key={c.id}
+                iconId={c.icon}
+                name={c.name}
+                description={c.description}
+                kind={TRANSPORT_LABEL[c.transport] ?? c.transport}
+                region={c.region}
+                status={connectorBadge(c)}
+                added={c.installed}
+                onDetails={() => {
+                  setSelectedBuiltinName(null)
+                  setSelectedConnectorId(c.id)
+                }}
+                onAction={() => {
+                  if (c.installed || (c.transport === 'mcp' && c.supportsApiKey && !c.hasApiKey)) {
+                    setSelectedBuiltinName(null)
+                    setSelectedConnectorId(c.id)
+                  } else {
+                    void runBusy(() => prepareConnector(c.id))
+                  }
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {!loading && visibleBuiltins.length === 0 && visibleConnectors.length === 0 && (
+        <div className="settings-empty">没有匹配的插件或连接器，请调整筛选条件或搜索关键词。</div>
+      )}
+
+      <ConnectorDetailModal
+        connector={selectedConnector}
+        builtinPlugin={selectedBuiltin}
+        open={!!(selectedConnector || selectedBuiltin)}
+        busy={busy}
+        onClose={() => {
+          setSelectedConnectorId(null)
+          setSelectedBuiltinName(null)
+        }}
+        onAddConnector={(id, key) => runBusy(() => prepareConnector(id, key))}
+        onConfigureConnector={(id, key) => runBusy(() => configureConnector(id, key))}
+        onRemoveConnector={id => runBusy(() => removeConnector(id))}
+        onTogglePlugin={(name, on) => runBusy(() => (on ? enable(name) : disable(name)))}
+      />
     </section>
   )
 }
