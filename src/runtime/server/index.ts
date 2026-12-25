@@ -527,6 +527,22 @@ function serverOptions(
           let displayText: string | undefined
           let skillMeta = msg.skill
           const slash = parseSlash(text)
+          if (slash && slash.name.toLowerCase() === 'swarm') {
+            const goal = slash.args.trim()
+            const row = mgr.getIndexDb().getSession(sid)
+            if (row && !row.title) {
+              const title = (`Swarm: ${goal || '协作群'}`).slice(0, 40)
+              mgr.getIndexDb().updateSessionMeta(sid, { title })
+            }
+            mgr.getIndexDb().updateSessionMeta(sid, {})
+            const started = await mgr.startSwarm(sid, { goal: goal || undefined })
+            if (!started.ok) {
+              mgr.emitNotice(sid, started.reason ?? '启动 Swarm 失败', 'error')
+            } else if (!goal) {
+              mgr.emitNotice(sid, `已进入 Swarm「${started.title ?? 'Swarm'}」模式，请直接发送协作目标。`, 'info')
+            }
+            break
+          }
           if (slash) {
             const res = mgr.expandSkillCommand(sid, slash.name, slash.args)
             if ('error' in res) {
@@ -642,10 +658,15 @@ function serverOptions(
           // swarm：只中断当前协调者回合（成员照常运行；需要停全员用 swarm_stop）
           break
         }
+        case 'swarm_start': {
+          const started = await mgr.startSwarm(ws.data.sessionId, { goal: msg.goal, title: msg.title })
+          if (!started.ok) safeSend(ws, JSON.stringify({ kind: 'error', message: started.reason ?? '启动 Swarm 失败' }))
+          break
+        }
         case 'swarm_feedback': {
           // UI 反馈只对协调者说，由它按 " @narrator user feedback:" 转达
           try {
-            await mgr.submitUserMessage(ws.data.sessionId, `[用户对 Overview 的反馈] ${msg.text}`)
+            await mgr.submitUserMessage(ws.data.sessionId, `[用户对 Swarm 的指令/反馈] ${msg.text}`)
           } catch (err) {
             safeSend(ws, JSON.stringify({ kind: 'error', message: (err as Error).message }))
           }
@@ -658,7 +679,11 @@ function serverOptions(
           await mgr.exitSwarm(ws.data.sessionId)
           break
         case 'swarm_member_action': {
-          const res = await mgr.swarmMemberAction(ws.data.sessionId, msg.action, msg.name, msg.model)
+          const res = await mgr.swarmMemberAction(ws.data.sessionId, msg.action, msg.name, {
+            model: msg.model,
+            force: msg.force,
+            message: msg.message,
+          })
           if (!res.ok) safeSend(ws, JSON.stringify({ kind: 'error', message: res.reason ?? '操作失败' }))
           break
         }

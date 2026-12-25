@@ -254,7 +254,7 @@ export function createWsHandler(sessionId: string): WsHandler {
       }
       case 'agent_activity': {
         if (p?.agentId && p?.kind) {
-          ts.applyAgentActivity(sessionId, {
+          const act = {
             agentId: p.agentId,
             kind: p.kind,
             phase: p.phase,
@@ -263,7 +263,21 @@ export function createWsHandler(sessionId: string): WsHandler {
             input: p.input,
             preview: p.preview,
             startedAt: p.startedAt,
-          })
+          }
+          if (p.scope === 'swarm' || String(p.agentId).startsWith('swarm:')) {
+            sw.applyMemberActivity(sessionId, act)
+          } else {
+            ts.applyAgentActivity(sessionId, act)
+          }
+        }
+        break
+      }
+      case 'swarm_mode': {
+        const mode = p?.mode === 'swarm' ? 'swarm' : 'none'
+        sw.setMode(sessionId, mode)
+        if (mode === 'swarm') {
+          if (typeof p.title === 'string' && p.title) sw.setTitle(sessionId, p.title)
+          sw.bumpView(sessionId)
         }
         break
       }

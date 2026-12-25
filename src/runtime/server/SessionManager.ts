@@ -469,6 +469,15 @@ export class SessionManager {
           emit: (type, payload) => {
             void emitOrch(type, payload)
           },
+          emitAgentActivity: p =>
+            this.broadcast(sessionId, {
+              v: 1,
+              sessionId,
+              seq: 0,
+              ts: Date.now(),
+              type: 'agent_activity',
+              payload: { ...p, scope: 'swarm' },
+            }),
           listModels: async opts => {
             const curProv = clientRef.provider
             const curModel = clientRef.model
@@ -933,6 +942,31 @@ export class SessionManager {
     await pending
   }
 
+  /** 显式启动 Swarm 模式（仅由用户 /swarm 命令或显式操作触发，模型不可自行调用） */
+  async startSwarm(sessionId: string, input: { goal?: string; title?: string }): Promise<{ ok: boolean; title?: string; reason?: string }> {
+    const swarm = this.swarms.get(sessionId)
+    if (!swarm) return { ok: false, reason: 'Swarm 未启用（检查 MUTARK_SWARM 环境变量）' }
+    const res = await swarm.startSwarm({
+      goal: input.goal,
+      title: input.title || (input.goal ? input.goal.trim().split('\n')[0]!.slice(0, 60) : undefined),
+    })
+    const eventLog = this.eventLogs.get(sessionId)
+    if (eventLog) {
+      const ev = await eventLog.append('swarm_mode', { mode: 'swarm', title: res.title })
+      this.broadcast(sessionId, ev)
+    } else {
+      this.broadcast(sessionId, {
+        v: 1,
+        sessionId,
+        seq: 0,
+        ts: Date.now(),
+        type: 'swarm_mode',
+        payload: { mode: 'swarm', title: res.title },
+      })
+    }
+    return { ok: true, title: res.title }
+  }
+
   /** 停止 swarm：全员 park、停 timer、不删板（可再唤醒） */
   async stopSwarm(sessionId: string): Promise<void> {
     await this.swarms.get(sessionId)?.stopAll('用户停止 swarm')
@@ -945,22 +979,39 @@ export class SessionManager {
     await swarm.stopAll('已退出 swarm')
     swarm.setSuspended(true)
     swarm.deactivateCoordinatorTools()
+    const eventLog = this.eventLogs.get(sessionId)
+    if (eventLog) {
+      const ev = await eventLog.append('swarm_mode', { mode: 'none' })
+      this.broadcast(sessionId, ev)
+    } else {
+      this.broadcast(sessionId, {
+        v: 1,
+        sessionId,
+        seq: 0,
+        ts: Date.now(),
+        type: 'swarm_mode',
+        payload: { mode: 'none' },
+      })
+    }
     // 保留 SwarmManager 实例：已恢复的历史 swarm 会话仍可读取板与花名册
   }
 
-  /** UI 管理员操作（默认不暴露给用户；kill/model） */
+  /** UI 操作（kill / model / land / wake；第 4 参兼容旧的 string model 签名） */
   async swarmMemberAction(
     sessionId: string,
-    action: 'kill' | 'model',
+    action: 'kill' | 'model' | 'land' | 'wake',
     name: string,
-    model?: string,
+    modelOrOpts?: string | { model?: string; force?: boolean; message?: string },
   ): Promise<{ ok: boolean; reason?: string }> {
     const swarm = this.swarms.get(sessionId)
     if (!swarm) return { ok: false, reason: 'Swarm 未启用' }
+    const opts = typeof modelOrOpts === 'string' ? { model: modelOrOpts } : (modelOrOpts ?? {})
     const caller = { name: 'coordinator', role: 'coordinator' as const }
-    if (action === 'kill') return swarm.kill(name, caller)
-    if (!model) return { ok: false, reason: '缺少 model' }
-    return swarm.setModel(name, model, caller)
+    if (action === 'kill') return swarm.kill(name, caller, opts.force ?? false)
+    if (action === 'land') return swarm.land(name, caller)
+    if (action === 'wake') return swarm.wakeMember(name, opts.message)
+    if (!opts.model) return { ok: false, reason: '缺少 model' }
+    return swarm.setModel(name, opts.model, caller)
   }
 
   /** 运行时切换某会话的权限模式（主对话 + 子 agent + swarm 成员），并落盘供恢复时读取 */

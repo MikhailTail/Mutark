@@ -13,7 +13,7 @@ import type { AgentToolSpec } from '../tools/pool.js'
 import { runAgentTurn, type AgentTurnOutcome } from '../loop/AgentStateMachine.js'
 import { estimateTokens, compactHistory } from '../context/compact.js'
 import type { PermissionMode } from '../permissions/mode.js'
-import type { AgentMessagePayload, SwarmRole } from '../shared/events.js'
+import type { AgentActivityPayload, AgentMessagePayload, SwarmRole } from '../shared/events.js'
 
 export interface MemberRuntimeDeps {
   name: string
@@ -34,6 +34,7 @@ export interface MemberRuntimeDeps {
   permissionMode?: PermissionMode
   signal: AbortSignal
   emitAgentMessage: (p: AgentMessagePayload) => void
+  emitAgentActivity?: (p: AgentActivityPayload) => void
   onModelRequest?: (p: {
     model: string
     durationMs: number
@@ -139,9 +140,33 @@ export class MemberRuntime {
         getPermissionMode: () => this.permissionMode,
         emit: e => {
           if (e.type === 'status') {
+            deps.emitAgentActivity?.({ agentId, kind: 'phase', phase: e.status, scope: 'swarm' })
             if (e.status === 'failed' || e.status === 'interrupted') {
               outcome = { kind: e.status === 'failed' ? 'failed' : 'interrupted', detail: e.detail }
             }
+          } else if (e.type === 'content_delta') {
+            if (e.blockType === 'text' && e.delta) {
+              deps.emitAgentActivity?.({ agentId, kind: 'text_delta', delta: e.delta, scope: 'swarm' })
+            } else if (e.blockType === 'thinking' && e.delta) {
+              deps.emitAgentActivity?.({ agentId, kind: 'thinking_delta', delta: e.delta, scope: 'swarm' })
+            }
+          } else if (e.type === 'tool_started') {
+            deps.emitAgentActivity?.({
+              agentId,
+              kind: 'tool_started',
+              toolUseId: e.toolUseId,
+              startedAt: e.startedAt,
+              input: e.updatedInput,
+              scope: 'swarm',
+            })
+          } else if (e.type === 'tool_preview') {
+            deps.emitAgentActivity?.({
+              agentId,
+              kind: 'tool_preview',
+              toolUseId: e.toolUseId,
+              preview: e.snapshot,
+              scope: 'swarm',
+            })
           } else if (e.type === 'assistant_message') {
             // 本条 assistant 消息的文本作为最终结论（最后一条覆盖）
             for (const block of e.message.content as ContentBlock[]) {

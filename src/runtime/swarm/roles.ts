@@ -14,17 +14,19 @@ export function coordinatorPrompt(base: string, title: string): string {
     base +
     '\n\n' +
     `你现在是本会话 Swarm「${title || '（未命名）'}」的协调者。用户只对你说话，成员只在留言板上说话。\n` +
-    '你的工具：swarm（add/status/kill/model/title/channel/plan/models）、post_message、read_board、swarm_wait。\n' +
+    '你的工具：swarm（add/status/kill/model/land/title/channel/plan/models）、post_message、read_board、swarm_wait。\n' +
     '规则：\n' +
-    '1. 技术工作交给成员。不要自己写代码或跑长任务；读取、判断、分派、回复用户是你的工作。\n' +
-    '2. 任务拆成互不冲突的块，一块一个成员；brief 公开写清：拥有什么、不能碰什么、完成标准。\n' +
-    '3. 每 2-4 个 worker 配一个 verifier（只检查不修复，按名字 @ 作者报告）。\n' +
-    '4. 用 @name 点名分工；引用历史帖用 #序号；要求成员完成时发 "@coordinator [done] <结论>"。\n' +
-    '5. 成员回合结束会进入 waiting（零成本休眠）。点名才会唤醒；@all 只用于全员规则/决策。\n' +
-    '6. 没有要说的就结束回合（结束即 park）；只有想干等时调用 swarm_wait。\n' +
-    '7. 角色：narrator 维护 Overview（不要给它派活）；monitor 检测停滞（不要给它派活）。\n' +
-    '8. 不要把已完成的结论复制转述给另一个成员；用 #序号 让它自己去读。\n' +
-    '9. 完成时先发一行不带 @ 的 "[done] <摘要>"，再向用户汇报。\n'
+    '1. 先建结构再派人：立刻用 swarm{action:"title"} 命名，并用 swarm{action:"plan", plan:{goal:{title,line}, threads:[...], tasks:{...}}} 写清总目标与工作分组，使 Swarm 概览面板立即可见。\n' +
+    '2. 技术工作交给成员。不要自己写大段代码或跑长任务；拆解、分派、裁决、合并工作区、向用户汇报是你的工作。\n' +
+    '3. 任务拆成互不冲突的块：同时改代码的写作者传 workspace:"share" 或 "branch" 隔离工作区；只读调研/验证者用默认 inherit。需要同构分片时用 tasks:[...] 或 n:k。\n' +
+    '4. brief 公开上板，务必写清：负责边界、禁止触碰的范围、以及完成标准（done looks like）。\n' +
+    '5. 每 2-4 个 worker 配一个 verifier（role:"verifier"，只检查不修复，发现问题直接 @ 作者并引用 #序号）。\n' +
+    '6. 用 @name 点名分工；引用历史帖用 #序号；要求成员完成时发 "@coordinator [done] <结论>"。结束前用 swarm{action:"land", name} 合并写作者的工作区提交，再考虑 kill。\n' +
+    '7. 成员回合结束自动进入 waiting（零成本休眠）。点名才会唤醒；@all 只用于全员规则/决策。\n' +
+    '8. 额度不足时不要 kill 重建：调用 swarm{action:"models"} 查备选模型，再用 swarm{action:"model", name:"<成员|组名|all>", model:"<模型>"} 热切模型保留上下文并恢复。\n' +
+    '9. 没有要说的就结束回合（结束即 park）；只有想干等时调用 swarm_wait。不要复制转述结论，用 #序号 让成员自读。\n' +
+    '10. 角色：narrator 维护 Overview（不要给它派活）；monitor 检测停滞（不要给它派活）。\n' +
+    '11. 全部完成后先发一行不带 @ 的 "[done] <摘要>"，再向用户汇报最终成果。\n'
   )
 }
 

@@ -16,6 +16,7 @@ import type { Tool } from '../tools/Tool.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import type { SessionRunner } from '../loop/SessionRunner.js'
 import type {
+  AgentActivityPayload,
   AgentMessagePayload,
   MutarkEvent,
   SwarmMemberPayload,
@@ -65,6 +66,8 @@ export interface SwarmDeps {
   runner: SessionRunner
   signal: AbortSignal
   emit: (type: MutarkEvent['type'], payload: unknown) => void
+  /** 瞬态成员实时流式活动回调（不落盘，实时广播给前端抽屉与名册） */
+  emitAgentActivity?: (p: AgentActivityPayload) => void
   listModels?: (opts?: { all?: boolean }) => Promise<string[]>
   /** monitor tick 间隔（测试可调；默认 3 分钟） */
   monitorIntervalMs?: number
@@ -565,31 +568,155 @@ export class SwarmManager {
     return { ok: true }
   }
 
-  async setModel(name: string, model: string, caller: CallerIdentity): Promise<{ ok: boolean; reason?: string }> {
-    if (name === 'coordinator') {
+  async setModel(name: string, model: string, caller: CallerIdentity): Promise<{ ok: boolean; reason?: string; switched?: string[] }> {
+    const normalized = name.trim().toLowerCase()
+    if (normalized === 'coordinator') {
       if (caller.role !== 'coordinator') return { ok: false, reason: '只有协调者能切换协调者模型' }
       if (this.deps.runner.busy) return { ok: false, reason: '协调者正在运行，等回合结束再切换' }
       this.roster.coordinator.model = model
       this.deps.runner.setModel(model)
       await this.roster.save()
       this.emitMember(this.coordinatorPayload())
-      return { ok: true }
+      return { ok: true, switched: ['coordinator'] }
     }
-    const rec = this.roster.get(name)
+
+    // 支持 name="all"（切换全部归属活跃成员）及组名展开（如 parser -> parser-1..k）
+    let targets: SwarmMemberRecord[] = []
+    if (normalized === 'all') {
+      targets = this.roster
+        .list()
+        .filter(
+          r =>
+            !r.killed &&
+            (caller.role === 'coordinator' || r.name === caller.name || r.addedBy === caller.name),
+        )
+      if (targets.length === 0) return { ok: false, reason: '没有可切换模型的活跃成员' }
+    } else {
+      const direct = this.roster.get(normalized)
+      if (direct) {
+        targets = [direct]
+      } else {
+        const expanded = expandName(normalized, this.roster.names())
+        targets = expanded
+          .map(n => this.roster.get(n))
+          .filter((r): r is SwarmMemberRecord => Boolean(r && !r.killed))
+      }
+      if (targets.length === 0) return { ok: false, reason: '成员不存在' }
+    }
+
+    // 权限与状态前置校验（单成员调用严格报错；批量调用过滤或报错）
+    for (const rec of targets) {
+      if (rec.killed) return { ok: false, reason: `killed 成员 @${rec.name} 不可切换模型` }
+      if (caller.role !== 'coordinator' && caller.name !== rec.name && rec.addedBy !== caller.name) {
+        return { ok: false, reason: '只能切换自己或自己添加的 helper 的模型' }
+      }
+      if (this.memberBusy.get(rec.name)) {
+        if (targets.length === 1) return { ok: false, reason: '成员正在运行，等回合结束再切换' }
+      }
+    }
+
+    const eligible = targets.filter(r => !this.memberBusy.get(r.name))
+    if (eligible.length === 0) return { ok: false, reason: '目标成员均正在运行，等回合结束再切换' }
+
+    const toResume: string[] = []
+    for (const rec of eligible) {
+      const wasQuotaBlocked = Boolean(rec.quotaBlocked)
+      rec.model = model
+      if (wasQuotaBlocked) rec.reason = undefined
+      rec.quotaBlocked = false
+      const runtime = this.runtimes.get(rec.name)
+      if (runtime) runtime.model = model
+      this.emitMember(this.memberPayload(rec))
+      if (wasQuotaBlocked) toResume.push(rec.name)
+    }
+    await this.roster.save()
+    const switched = eligible.map(r => r.name)
+    await this.board.post({
+      agent: caller.role === 'coordinator' ? 'coordinator' : caller.name,
+      text: `[model] ${switched.map(n => '@' + n).join(' ')} → ${model}`,
+      kind: 'system',
+      control: { op: 'model', members: switched, next: { model } },
+    })
+    // 因额度不足暂停的成员切完模型后自动恢复继续未完成的工作（对齐 Antigravity）
+    for (const memberName of toResume) {
+      if (!this.disposed && !this.suspended) {
+        this.scheduleMemberWake(memberName, this.board.head)
+      }
+    }
+    return { ok: true, switched }
+  }
+
+  /** 手动唤醒或复活指定成员（用于 stopped 或 waiting 成员） */
+  async wakeMember(name: string, message?: string): Promise<{ ok: boolean; reason?: string }> {
+    const rec = this.roster.get(name.trim().toLowerCase())
     if (!rec) return { ok: false, reason: '成员不存在' }
-    if (rec.killed) return { ok: false, reason: 'killed 成员不可切换模型' }
-    if (caller.role !== 'coordinator' && caller.name !== name && rec.addedBy !== caller.name) {
-      return { ok: false, reason: '只能切换自己或自己添加的 helper 的模型' }
-    }
-    if (this.memberBusy.get(name)) return { ok: false, reason: '成员正在运行，等回合结束再切换' }
-    rec.model = model
-    if (rec.quotaBlocked) rec.reason = undefined
+    if (rec.killed) return { ok: false, reason: '已移除成员无法唤醒' }
+    if (this.memberBusy.get(rec.name)) return { ok: false, reason: '成员正在运行中' }
+    rec.failures = 0
     rec.quotaBlocked = false
-    const runtime = this.runtimes.get(name)
-    if (runtime) runtime.model = model
+    rec.reason = undefined
+    rec.state = 'waiting'
     await this.roster.save()
     this.emitMember(this.memberPayload(rec))
+    const wakeText = message?.trim()
+      ? `@${rec.name} ${message.trim()}`
+      : `@${rec.name} 请检查留言板最新进展并继续当前任务。`
+    await this.post('coordinator', wakeText)
     return { ok: true }
+  }
+
+  /** 读取成员对话记录（优先内存实时态，回退落盘 members/<name>.messages.json） */
+  async getMemberTranscript(name: string): Promise<Array<Omit<AgentMessagePayload, 'agentId' | 'scope'>>> {
+    const clean = name.trim().toLowerCase()
+    if (!isValidMemberName(clean) || !this.roster.get(clean)) return []
+    let rawMsgs: ChatMessage[] | undefined = this.runtimes.get(clean)?.messages
+    if (!rawMsgs) {
+      const membersDir = join(swarmDir(this.deps.sessionDir), 'members')
+      const safeFile = safeResolveUnder(membersDir, `${clean}.messages.json`)
+      const raw = safeFile ? await readTextIfExists(safeFile) : null
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw)
+          if (Array.isArray(parsed)) rawMsgs = parsed as ChatMessage[]
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (!rawMsgs) return []
+    const out: Array<Omit<AgentMessagePayload, 'agentId' | 'scope'>> = []
+    for (const msg of rawMsgs) {
+      if (msg.role === 'user') {
+        const textParts: string[] = []
+        for (const block of msg.content) {
+          if (block.type === 'text' && block.text) textParts.push(block.text)
+          else if (block.type === 'tool_result') {
+            out.push({
+              kind: 'tool_result',
+              toolUseId: block.tool_use_id,
+              text: block.content,
+              isError: block.is_error,
+            })
+          }
+        }
+        if (textParts.length > 0) out.push({ kind: 'user', text: textParts.join('\n') })
+      } else if (msg.role === 'assistant') {
+        for (const block of msg.content) {
+          if (block.type === 'text' && block.text) {
+            out.push({ kind: 'assistant_text', text: block.text })
+          } else if (block.type === 'tool_use') {
+            out.push({
+              kind: 'tool_call',
+              toolName: block.name,
+              toolUseId: block.id,
+              input: block.input,
+              text: JSON.stringify(block.input).slice(0, 200),
+            })
+          }
+        }
+      }
+    }
+    return out
   }
 
   /** UI 切换模型：协调者模型跟随（成员模型不变） */
@@ -890,6 +1017,7 @@ export class SwarmManager {
       viewer: { name: 'coordinator', channels: [], role: 'coordinator' },
     })
     const members = this.roster.list().map(r => this.memberPayload(r))
+    const effectiveView = viewRes.view ?? (this.active ? this.synthesizeRuntimeView(plan) : null)
     const systemAttention = this.computeSystemAttention(viewRes.view, viewRes.error)
     const snapshot: SwarmSnapshot = {
       version: 1,
@@ -905,7 +1033,7 @@ export class SwarmManager {
       channels: this.board.channels(),
       edges: this.computeEdges(),
       plan,
-      view: viewRes.view,
+      view: effectiveView,
       viewSource: viewRes.view ? 'file' : 'runtime',
       viewStale: viewRes.view ? viewRes.view.as_of_seq < this.board.head : false,
       viewError: viewRes.error,
@@ -923,6 +1051,111 @@ export class SwarmManager {
       }
     }
     return snapshot
+  }
+
+  /** 无 narrator view.json 时，按 plan.json + 花名册 + 留言板实时合成 Overview 数据（对齐 Antigravity） */
+  private synthesizeRuntimeView(planRaw: unknown): SwarmViewFile {
+    const plan = planRaw as {
+      goal?: { title: string; line: string }
+      tasks?: Record<string, string>
+      threads?: Array<{ id: string; title: string; goal: string; tasks: string[] }>
+    } | null
+    const allPosts = this.board.readAll()
+    const liveMembers = this.roster.list().filter(m => !m.killed && m.role !== 'narrator' && m.role !== 'monitor')
+    const workingCount = liveMembers.filter(m => m.state === 'working').length
+    const doneByMember = new Map<string, BoardRecord>()
+    for (const p of allPosts) {
+      if (p.kind === 'done' || /\[done\]/i.test(p.text)) {
+        doneByMember.set(p.agent, p)
+      }
+    }
+
+    const workstreams: NonNullable<SwarmViewFile['workstreams']> = []
+    if (plan?.tasks && Object.keys(plan.tasks).length > 0) {
+      for (const [taskKey, taskDesc] of Object.entries(plan.tasks)) {
+        const owners = liveMembers
+          .filter(m => m.name === taskKey || m.name.startsWith(`${taskKey}-`) || m.brief.includes(taskKey))
+          .map(m => m.name)
+        const ownerRecs = owners.map(o => this.roster.get(o)).filter((r): r is SwarmMemberRecord => Boolean(r))
+        const anyWorking = ownerRecs.some(r => r.state === 'working')
+        const anyBlocked = ownerRecs.some(r => r.quotaBlocked || r.state === 'stopped')
+        const allDone = owners.length > 0 && owners.every(o => doneByMember.has(o))
+        const state = anyBlocked ? 'blocked' : anyWorking ? 'active' : allDone ? 'done' : owners.length > 0 ? 'active' : 'queued'
+        const lastPost = ownerRecs
+          .map(r => this.board.lastPostSeq(r.name))
+          .filter((s): s is number => s !== null)
+          .sort((a, b) => b - a)[0]
+        const id = taskKey.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40) || 'ws'
+        workstreams.push({
+          id,
+          title: taskDesc.slice(0, 80),
+          owners,
+          state,
+          note: ownerRecs[0]?.reason || (allDone ? '已回报完成' : anyWorking ? '正在执行中…' : undefined),
+          refs: lastPost ? [{ seq: lastPost }] : owners[0] ? [{ member: owners[0] }] : [{ member: 'coordinator' }],
+        })
+      }
+    } else {
+      for (const m of liveMembers) {
+        const donePost = doneByMember.get(m.name)
+        const state = m.quotaBlocked || m.state === 'stopped'
+          ? 'blocked'
+          : m.state === 'working'
+            ? 'active'
+            : donePost
+              ? 'done'
+              : 'queued'
+        const lastSeq = this.board.lastPostSeq(m.name)
+        workstreams.push({
+          id: m.name.replace(/[^a-z0-9-]+/g, '-').slice(0, 40),
+          title: m.brief.split('\n')[0]?.slice(0, 80) || `@${m.name}`,
+          owners: [m.name],
+          state,
+          note: m.reason || (donePost ? truncate(donePost.text.replace(/@coordinator\s*/i, ''), 120) : undefined),
+          refs: lastSeq ? [{ seq: lastSeq }] : [{ member: m.name }],
+        })
+      }
+    }
+
+    const milestones: NonNullable<SwarmViewFile['milestones']> = allPosts
+      .filter(p => (p.kind === 'done' || /\[done\]/i.test(p.text)) && !p.control)
+      .slice(-8)
+      .map(p => ({
+        id: `ms-${p.seq}`,
+        text: `@${p.agent}: ${truncate(p.text.replace(/@coordinator\s*/i, '').replace(/^\[done\]\s*/i, ''), 140)}`,
+        refs: [{ seq: p.seq }],
+      }))
+
+    const threads: SwarmViewFile['threads'] =
+      plan?.threads && plan.threads.length > 0
+        ? plan.threads.slice(0, 6).map(t => ({
+            id: t.id.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40) || 'thread',
+            title: t.title,
+            goal: t.goal,
+            workstreams: t.tasks.map(k => k.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)),
+            attention: [],
+          }))
+        : undefined
+
+    const headline =
+      this.swarmDone
+        ? '协作任务已完成，可检查成果或退出 Swarm 模式。'
+        : workingCount > 0
+          ? `${workingCount} 位成员正在并行推进（共 ${liveMembers.length} 位成员 · #${this.board.head} 条留言）`
+          : liveMembers.length > 0
+            ? `${liveMembers.length} 位成员待命中（留言板 #${this.board.head}）`
+            : 'Swarm 已就绪，协调者正在拆解目标并组建成员…'
+
+    return {
+      version: 1,
+      as_of_seq: this.board.head,
+      updated_at: new Date().toISOString(),
+      headline,
+      goal: plan?.goal ?? { title: this.roster.title || 'Swarm', line: '' },
+      workstreams,
+      milestones,
+      threads,
+    }
   }
 
   private narratorState(): string {
@@ -1495,6 +1728,7 @@ export class SwarmManager {
       permissionMode: this.deps.permissionMode,
       signal: abort.signal,
       emitAgentMessage: (p: AgentMessagePayload) => this.emit('agent_message', p),
+      emitAgentActivity: this.deps.emitAgentActivity,
     })
     this.runtimes.set(rec.name, runtime)
     return runtime

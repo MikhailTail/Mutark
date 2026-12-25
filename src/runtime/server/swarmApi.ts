@@ -59,6 +59,19 @@ export async function handleSwarmHttp(
     })
   }
 
+  const memberMatch = rest.match(/^\/member\/([^/]+)$/)
+  if (memberMatch) {
+    if (req.method !== 'GET') return json({ error: 'method not allowed' }, 405, corsHeaders)
+    let memberName: string
+    try {
+      memberName = decodeURIComponent(memberMatch[1]!)
+    } catch {
+      return json({ error: 'invalid member name' }, 400, corsHeaders)
+    }
+    const messages = await manager.getMemberTranscript(memberName)
+    return json({ name: memberName, messages }, 200, corsHeaders)
+  }
+
   if (rest === '/view.html') {
     if (req.method !== 'GET') return json({ error: 'method not allowed' }, 405, corsHeaders)
     const html = await manager.swarmViewHtml()

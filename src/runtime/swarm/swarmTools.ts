@@ -163,8 +163,9 @@ export function createSwarmTool(manager: SwarmManager, caller: CallerIdentity): 
             const target = input.name ?? (me.role === 'coordinator' ? 'coordinator' : me.name)
             if (!input.model) return { content: 'model 需要 model 名称', isError: true }
             const r = await manager.setModel(target, input.model, me)
+            const who = r.switched?.length ? r.switched.map(n => `@${n}`).join(', ') : `@${target}`
             return {
-              content: r.ok ? `@${target} 已切换到 ${input.model}（下一回合生效）` : r.reason ?? '失败',
+              content: r.ok ? `${who} 已切换到 ${input.model}（下一回合生效，因额度暂停的成员已自动唤醒）` : r.reason ?? '失败',
               isError: !r.ok,
             }
           }

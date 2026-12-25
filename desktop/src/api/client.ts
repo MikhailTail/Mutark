@@ -327,6 +327,18 @@ export async function fetchSwarmRaw(baseUrl: string, sessionId: string, file: st
   return res.text()
 }
 
+export async function fetchSwarmMemberTranscript(
+  baseUrl: string,
+  sessionId: string,
+  memberName: string,
+): Promise<{ name: string; messages: import('../stores/teamStore').AgentChatItem[] }> {
+  const res = await authFetch(
+    `${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/member/${encodeURIComponent(memberName)}`,
+  )
+  if (!res.ok) throw new Error(`读取成员会话失败: ${res.status}`)
+  return (await res.json()) as { name: string; messages: import('../stores/teamStore').AgentChatItem[] }
+}
+
 export function swarmFrameUrl(baseUrl: string, sessionId: string, path: string): string {
   return withToken(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/frame?path=${encodeURIComponent(path)}`)
 }

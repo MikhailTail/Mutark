@@ -1211,8 +1211,19 @@ export function App() {
   const slashCandidates = useMemo(() => {
     if (slashQuery === null) return []
     const q = slashQuery.toLowerCase()
+    const swarmBuiltin = {
+      name: 'swarm',
+      description: '启动多 Agent Swarm 协作群（共享留言板、角色分工与隔离工作区）',
+      whenToUse: '输入 /swarm <协作目标> 开启多 Agent Swarm 模式（仅用户手动触发）',
+      source: 'builtin',
+      enabled: true,
+      userInvocable: true,
+      disableModelInvocation: true,
+      estTokens: 0,
+    }
+    const includeSwarm = !q || 'swarm'.startsWith(q) || '协作群'.includes(q)
     const invocable = skillSkills.filter(s => s.enabled && s.userInvocable)
-    if (!q) return invocable
+    if (!q) return [swarmBuiltin, ...invocable]
     const prefixHits: typeof invocable = []
     const subHits: typeof invocable = []
     for (const s of invocable) {
@@ -1221,11 +1232,24 @@ export function App() {
       if (lower.startsWith(q) || (short && short.startsWith(q))) prefixHits.push(s)
       else if (lower.includes(q) || (s.description && s.description.toLowerCase().includes(q))) subHits.push(s)
     }
-    return [...prefixHits, ...subHits]
+    return [...(includeSwarm ? [swarmBuiltin] : []), ...prefixHits, ...subHits]
   }, [slashQuery, skillSkills])
 
-  /** 选中某技能：以 @技能 chip 嵌入输入框（清空 / 触发文本），不自动发送 */
+  /** 选中某技能或内置命令：/swarm 直接回填命令前缀供输入目标，普通技能以 @技能 chip 嵌入 */
   const pickSkill = (name: string) => {
+    if (name === 'swarm') {
+      setActiveSkill(null)
+      setInput('/swarm ')
+      setSlashQuery(null)
+      requestAnimationFrame(() => {
+        const el = composerInputRef.current
+        if (el) {
+          el.focus()
+          el.setSelectionRange(7, 7)
+        }
+      })
+      return
+    }
     setActiveSkill(name)
     setInput('')
     setSlashQuery(null)
@@ -1614,6 +1638,7 @@ export function App() {
             key={activeId}
             sessionId={activeId}
             baseUrl={baseUrl}
+            modelChoices={availableModels.map(x => x.model)}
             onBack={() => setView('chat')}
             send={msg => activeSock()?.send(msg as never)}
           />
@@ -1676,6 +1701,28 @@ export function App() {
               <IconTrajectory /> 轨迹
             </button>
           </div>
+          {isSwarmMode && (
+            <div className="swarm-chat-banner">
+              <IconSwarm size={15} />
+              <span className="swarm-chat-banner-title">
+                Swarm「{swarmBucket.title || '协作群'}」进行中
+              </span>
+              <span className="swarm-chat-banner-meta">
+                {swarmWorkingCount > 0 ? `${swarmWorkingCount} 工作中 · ` : ''}
+                {swarmMemberCount} 成员 · #{swarmBucket.headSeq}
+              </span>
+              <button
+                type="button"
+                className="swarm-chat-banner-open"
+                onClick={() => {
+                  setSelectedAgent(null)
+                  setView('team')
+                }}
+              >
+                打开 Swarm 工作台 →
+              </button>
+            </div>
+          )}
           <div className="chat-body" style={{ display: mainMode === 'chat' ? undefined : 'none' }}>
           <div className="messages-shell">
           <div className="messages" ref={messagesRef} onScroll={updateScrollLatest}>

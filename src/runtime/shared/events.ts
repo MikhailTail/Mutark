@@ -290,6 +290,13 @@ export interface AgentActivityPayload {
   input?: Record<string, unknown>
   preview?: string
   startedAt?: number
+  /** 来源：缺省 legacy（普通 Subagent）；'swarm' 为 Swarm 成员 */
+  scope?: 'legacy' | 'swarm'
+}
+
+export interface SwarmModePayload {
+  mode: 'swarm' | 'none'
+  title?: string
 }
 
 export type MailboxMessageType =
@@ -500,6 +507,7 @@ export type MutarkEvent =
   | EventEnvelope<SwarmViewPayload> & { type: 'swarm_view' }
   | EventEnvelope<SwarmChannelPayload> & { type: 'swarm_channel' }
   | EventEnvelope<SwarmWakePayload> & { type: 'swarm_wake' }
+  | EventEnvelope<SwarmModePayload> & { type: 'swarm_mode' }
 
 export type MutarkEventType = MutarkEvent['type']
 
@@ -533,10 +541,11 @@ export type ClientMessage =
   | { type: 'stop_task'; taskId: string }
   | { type: 'plan_approve'; planId: string; feedback?: string }
   | { type: 'plan_reject'; planId: string; feedback?: string }
+  | { type: 'swarm_start'; goal?: string; title?: string }
   | { type: 'swarm_feedback'; text: string }
   | { type: 'swarm_stop' }
   | { type: 'swarm_exit' }
-  | { type: 'swarm_member_action'; action: 'kill' | 'model'; name: string; model?: string; force?: boolean }
+  | { type: 'swarm_member_action'; action: 'kill' | 'model' | 'land' | 'wake'; name: string; model?: string; force?: boolean; message?: string }
   | { type: 'sync'; lastSeq: Seq }
   | { type: 'ping' }
 
