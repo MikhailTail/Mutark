@@ -416,9 +416,14 @@ export class SessionRunner {
     this.model = model
   }
 
-  /** 热切换底层模型客户端（切换供应商时用；下一轮请求即生效） */
+  /** 热切换底层模型客户端（切换供应商时用；下一次模型请求即生效） */
   setModelClient(client: ModelClient): void {
     this.opts.modelClient = client
+  }
+
+  /** 热更新系统提示（切换模型/供应商或刷新记忆技能时同步最新模型身份） */
+  setSystemPrompt(systemPrompt: string): void {
+    this.opts.systemPrompt = systemPrompt
   }
 
   /** 当前推理强度挡位（0..4 / null=不启用） */
@@ -685,6 +690,7 @@ export class SessionRunner {
           }
         },
         modelClient: this.opts.modelClient,
+        getModelClient: () => this.opts.modelClient,
         allTools: this.opts.tools,
         toolSpec: this.opts.toolSpec,
         isSubAgent: false,
@@ -692,9 +698,12 @@ export class SessionRunner {
         allowedRoots: this.opts.allowedRoots,
         agentId: 'main',
         systemPrompt: this.opts.systemPrompt,
+        getSystemPrompt: () => this.opts.systemPrompt,
         model: this.model,
+        getModel: () => this.model,
         maxTokens: this.opts.maxTokens,
         reasoning: this.reasoning ?? undefined,
+        getReasoning: () => this.reasoning ?? undefined,
         getMessages: () => this.messages,
         appendMessages: m => {
           this.messages.push(...m)

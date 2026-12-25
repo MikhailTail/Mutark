@@ -485,6 +485,7 @@ export type MutarkEvent =
   | EventEnvelope<{ requestId: RequestId; plan: string }> & { type: 'plan_approval_request' }
   | EventEnvelope<{ requestId: RequestId; approved: boolean }> & { type: 'plan_approval_resolved' }
   | EventEnvelope<{ mode: string }> & { type: 'permission_mode_changed' }
+  | EventEnvelope<{ model: string; providerId?: string }> & { type: 'model_changed' }
   | EventEnvelope<PermissionResolvedPayload> & { type: 'permission_resolved' }
   | EventEnvelope<AgentSpawnedPayload> & { type: 'agent_spawned' }
   | EventEnvelope<AgentStatusPayload> & { type: 'agent_status' }

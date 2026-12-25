@@ -358,12 +358,32 @@ export class SwarmManager {
 
   /** 热更新基础工具与系统提示（MCP/技能变更时保留 Swarm 协调者提示与工具过滤，避免覆写失效） */
   refreshBaseToolsAndPrompt(tools: Tool<any>[], baseSystemPrompt: string): void {
-    this.deps.coordinatorBaseTools = tools
+    const SWARM_ONLY_TOOLS = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait'])
+    const cleanTools = tools.filter(t => !SWARM_ONLY_TOOLS.has(t.name))
+    // 仅在未处于 swarm 模式或传入完整基础工具时更新 coordinatorBaseTools；
+    // 若当前处于 swarm 模式，只合并 MCP 工具增量，保留退出时可恢复的 legacy 编排工具。
+    if (this.active) {
+      const prevNonMcp = this.deps.coordinatorBaseTools.filter(t => !t.name.startsWith('mcp__'))
+      const nextMcp = cleanTools.filter(t => t.name.startsWith('mcp__'))
+      this.deps.coordinatorBaseTools = [...prevNonMcp, ...nextMcp]
+    } else {
+      this.deps.coordinatorBaseTools = cleanTools
+    }
     this.deps.baseSystemPrompt = baseSystemPrompt
     if (this.active) {
       this.activateCoordinatorTools()
     } else {
-      this.deps.runner.setToolsAndPrompt(tools, baseSystemPrompt)
+      this.deps.runner.setToolsAndPrompt(this.deps.coordinatorBaseTools, baseSystemPrompt)
+    }
+  }
+
+  /** 仅热更新基础系统提示（切换模型/供应商时同步最新模型身份，绝不触发任何 Swarm 事件） */
+  refreshBaseSystemPrompt(baseSystemPrompt: string): void {
+    this.deps.baseSystemPrompt = baseSystemPrompt
+    if (this.active) {
+      this.deps.runner.setSystemPrompt(coordinatorPrompt(baseSystemPrompt, this.roster.title))
+    } else {
+      this.deps.runner.setSystemPrompt(baseSystemPrompt)
     }
   }
 
@@ -719,10 +739,11 @@ export class SwarmManager {
     return out
   }
 
-  /** UI 切换模型：协调者模型跟随（成员模型不变） */
+  /** UI 切换模型：协调者模型跟随（成员模型不变；非 Swarm 会话绝不落盘也不发 swarm_member，避免误触发 Swarm UI） */
   setCoordinatorModel(model: string): void {
     this.roster.coordinator.model = model
     this.deps.runner.setModel(model)
+    if (!this.active) return
     void this.roster.save()
     this.emitMember(this.coordinatorPayload())
   }
@@ -1952,9 +1973,11 @@ export class SwarmManager {
       rec.reason = reason
     }
     this.roster.coordinator.state = 'waiting'
-    await this.roster.save()
-    for (const rec of this.roster.list()) this.emitMember(this.memberPayload(rec))
-    this.emitMember(this.coordinatorPayload())
+    if (this.active) {
+      await this.roster.save()
+      for (const rec of this.roster.list()) this.emitMember(this.memberPayload(rec))
+      this.emitMember(this.coordinatorPayload())
+    }
   }
 
   async dispose(): Promise<void> {
@@ -1977,11 +2000,13 @@ export class SwarmManager {
     }
     this.removeTurnEndHook?.()
     this.removeTurnEndHook = null
-    try {
-      await this.roster.save()
-      await this.board.flush()
-    } catch {
-      /* 目录可能已被删除 */
+    if (this.active || this.wasRestored) {
+      try {
+        await this.roster.save()
+        await this.board.flush()
+      } catch {
+        /* 目录可能已被删除 */
+      }
     }
     this.runtimes.clear()
     this.memberAborts.clear()
@@ -2009,6 +2034,8 @@ export class SwarmManager {
   }
 
   private emitMember(payload: SwarmMemberPayload): void {
+    // 非 Swarm 会话绝不广播 swarm_member，杜绝无故弹出 Swarm UI
+    if (!this.active) return
     this.emit('swarm_member', payload)
   }
 }

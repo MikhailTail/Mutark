@@ -30,6 +30,8 @@ import { detectCwdEscapeRisk } from '../tools/builtin.js'
 export interface AgentLoopDeps {
   beforeModelRequest?: () => void
   modelClient: ModelClient
+  /** 动态读取模型客户端（跨供应商热切换后同回合下一步即可生效） */
+  getModelClient?: () => ModelClient
   allTools: Tool<any>[]
   /** agent 的工具规格（决定工具池） */
   toolSpec: AgentToolSpec
@@ -39,7 +41,11 @@ export interface AgentLoopDeps {
   allowedRoots?: string[]
   agentId: string
   systemPrompt: string
+  /** 动态读取系统提示（热切换模型/技能后同回合下一步即可生效） */
+  getSystemPrompt?: () => string
   model: string
+  /** 动态读取当前模型名（热切换模型后同回合下一步即可生效） */
+  getModel?: () => string
   maxTokens: number
   /** 访问/写入内部消息历史的方式（由外层持有，状态机读取并追加） */
   getMessages: () => ChatMessage[]
@@ -70,6 +76,8 @@ export interface AgentLoopDeps {
   maxSteps?: number
   /** 推理强度挡位 0..4（当前模型支持时生效） */
   reasoning?: number
+  /** 动态读取推理强度挡位 */
+  getReasoning?: () => number | undefined
 }
 
 export type AgentLoopEvent =
@@ -253,18 +261,23 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       // 压缩失败不致命，继续
     }
 
-    // --- 调模型 ---
+    // --- 调模型（每步动态解析 model / client / systemPrompt，确保对话内热切换立即生效） ---
     emitStatus('model_streaming')
     const assistantBlocks: ContentBlock[] = []
     const toolCalls: ToolCall[] = []
 
+    const activeModel = deps.getModel ? deps.getModel() : deps.model
+    const activeSystemPrompt = deps.getSystemPrompt ? deps.getSystemPrompt() : deps.systemPrompt
+    const activeModelClient = deps.getModelClient ? deps.getModelClient() : deps.modelClient
+    const activeReasoning = deps.getReasoning ? deps.getReasoning() : deps.reasoning
+
     const req: ModelRequest = {
-      model: deps.model,
-      system: deps.systemPrompt,
+      model: activeModel,
+      system: activeSystemPrompt,
       messages: sanitizeToolPairs(deps.getMessages()),
       tools: toolSchemas,
       maxTokens: deps.maxTokens,
-      ...(deps.reasoning != null ? { reasoning: deps.reasoning } : {}),
+      ...(activeReasoning != null ? { reasoning: activeReasoning } : {}),
       signal: deps.signal,
     }
 
@@ -280,7 +293,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       }
     }
     try {
-      for await (const ev of deps.modelClient.stream(req)) {
+      for await (const ev of activeModelClient.stream(req)) {
         switch (ev.type) {
           case 'text_delta':
             ensureStart(ev.blockIndex, 'text')
@@ -318,7 +331,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       }
       deps.emit({
         type: 'model_request',
-        model: deps.model,
+        model: activeModel,
         durationMs: Date.now() - reqStart,
         status: 'ok',
         usage: reqUsage,
@@ -328,7 +341,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       if (deps.signal.aborted) {
         deps.emit({
           type: 'model_request',
-          model: deps.model,
+          model: activeModel,
           durationMs: Date.now() - reqStart,
           status: 'interrupted',
         })
@@ -338,7 +351,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       const msg = err instanceof Error ? err.message : String(err)
       deps.emit({
         type: 'model_request',
-        model: deps.model,
+        model: activeModel,
         durationMs: Date.now() - reqStart,
         status: 'error',
         error: msg,

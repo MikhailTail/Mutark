@@ -1051,14 +1051,15 @@ export class SessionManager {
 
     // 同步更新 sessionModelInfo 与 sessionClientRefs（确保摘要器/记忆提取/提示刷新/Fork 全部跟随新模型）
     const prevInfo = this.sessionModelInfo.get(sessionId)
+    const nextProviderId = provider?.providerId ?? prevInfo?.providerId
     this.sessionModelInfo.set(sessionId, {
       model,
-      providerId: provider?.providerId ?? prevInfo?.providerId,
+      providerId: nextProviderId,
     })
     const clientRef = this.sessionClientRefs.get(sessionId)
     if (clientRef) clientRef.model = model
 
-    // 跨供应商热切换：重建底层模型客户端（下一轮请求即用新 endpoint/key）
+    // 跨供应商热切换：重建底层模型客户端（下一次模型请求即用新 endpoint/key）
     let persistedProviderJson: string | undefined
     if (provider) {
       try {
@@ -1070,8 +1071,9 @@ export class SessionManager {
           clientRef.client = client
           clientRef.provider = { ...provider, defaultModel: model }
         }
-      } catch {
-        /* provider 配置非法时仅切模型 */
+      } catch (err) {
+        console.error('[mutark] 热切换模型客户端失败:', err)
+        return false
       }
       // 持久化 provider 快照（apiKey 加密），避免恢复历史会话时退回旧供应商导致 400/403
       try {
@@ -1089,7 +1091,7 @@ export class SessionManager {
           providerId: provider.providerId,
           apiFormat: provider.apiFormat,
           baseURL: provider.baseURL,
-          apiKey: encryptSecret(provider.apiKey, this.baseDir),
+          apiKey: provider.apiKey ? encryptSecret(provider.apiKey, this.baseDir) : '',
           defaultModel: model,
         }
         delete merged.contextWindowHint
@@ -1098,6 +1100,16 @@ export class SessionManager {
       } catch {
         /* 读取会话行失败时忽略 */
       }
+    }
+
+    // 热更新系统提示，确保提示词内「当前实际使用的模型」同步生效（主对话 + 子 Agent + Swarm 协调者）
+    try {
+      const nextPrompt = this.composeSessionPrompt(sessionId, this.sessionCwd.get(sessionId) ?? process.cwd())
+      if (swarm) swarm.refreshBaseSystemPrompt(nextPrompt)
+      else runner?.setSystemPrompt(nextPrompt)
+      orch?.setSystemPrompt(nextPrompt)
+    } catch {
+      /* ignore */
     }
 
     // 持久化，避免下次恢复历史会话时又回到旧模型导致 400
@@ -1109,6 +1121,16 @@ export class SessionManager {
     } catch {
       /* 会话记录可能尚未写入 */
     }
+
+    // 广播模型热切换事件给前端同步标签模型显示
+    this.broadcast(sessionId, {
+      v: 1,
+      sessionId,
+      seq: 0,
+      ts: Date.now(),
+      type: 'model_changed',
+      payload: { model, providerId: nextProviderId },
+    })
 
     // 切换模型后重新解析并异步探测新模型的真实上下文窗口
     try {

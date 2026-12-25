@@ -1,33 +1,27 @@
 /**
- * SwarmOverview —— 严格对齐 Antigravity Swarm Overview 设计
- *
- * 极简克制的四段式层次：
- *   1. 可折叠顶部任务汇总条（✓ N of M tasks done ⌄）
- *   2. Attention 告警条（仅存在 quota / failure / decision 时出现）
- *   3. Threads 工作流条（● 标题 · 状态   ──进度条── done/total ›，点击展开明细）
- *   4. The team 成员卡片（带 50×50 蜂巢像素蜜蜂头像 + 当前状态一句话，点击打开右侧实时抽屉）
+ * SwarmOverview —— 基于 D:\swarm 的概览视图（目标 / 需关注告警 + 快捷切模型 / 工作线 / 里程碑 / 风险 / 截图时间线 / 协调者反馈）
  */
 
 import { useState } from 'react'
 import { swarmFrameUrl } from '../../api/client'
 import { openImageLightbox } from '../../components/ImageLightbox'
 import type { SwarmAttention, SwarmBucket } from '../../stores/swarmStore'
-import { formatAgentPhase, summarizeAgentLive } from '../chat/subagentPresentation'
 import {
   attentionBadge,
+  goalOf,
   groupWorkstreams,
+  headlineOf,
   refLabel,
   workstreamStateLabel,
 } from './swarmView'
-import { PixelBeeAvatar } from './PixelBee'
 import { ViewHtmlFrame } from './ViewHtmlFrame'
 
 export function SwarmOverview({
   bucket,
   attention,
-  modelChoices,
+  modelChoices = [],
   onJumpSeq,
-  onSelectMember,
+  onJumpMember,
   onOpenCoordinator,
   onFeedback,
   onSwitchModel,
@@ -36,48 +30,69 @@ export function SwarmOverview({
 }: {
   bucket: SwarmBucket
   attention: SwarmAttention[]
-  modelChoices: string[]
+  modelChoices?: string[]
   onJumpSeq: (seq: number) => void
-  onSelectMember: (name: string) => void
+  onJumpMember: (name: string) => void
   onOpenCoordinator: () => void
   onFeedback: (text: string) => void
-  onSwitchModel: (memberName: string, model: string) => void
+  onSwitchModel?: (memberName: string, model: string) => void
   baseUrl: string
   sessionId: string
 }) {
-  const [tasksOpen, setTasksOpen] = useState(false)
-  const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({})
+  const [feedback, setFeedback] = useState('')
   const [useHtml, setUseHtml] = useState(false)
-
   const view = bucket.view
+  const plan = bucket.plan
+  const goal = goalOf(view, plan)
   const workstreams = view?.workstreams ?? []
   const wsMap = new Map(workstreams.map(w => [w.id, w]))
   const groups = groupWorkstreams(view)
-  const members = Object.values(bucket.members).filter(m => m.state !== 'killed')
 
-  const doneCount = workstreams.filter(w => w.state === 'done').length
-  const totalCount = workstreams.length
-  const allDone = totalCount > 0 && doneCount === totalCount
-
-  const lastPostOf = (agent: string) => {
-    for (let i = bucket.messages.length - 1; i >= 0; i--) {
-      const m = bucket.messages[i]!
-      if (m.agent === agent && !m.control && m.kind !== 'system') return m.text
-    }
-    return ''
+  if (bucket.mode !== 'swarm') {
+    return (
+      <div className="swarm-overview empty">
+        <div className="swarm-empty-card">
+          <h2>暂无 Swarm 数据</h2>
+          <p>当前会话没有 swarm 记录。</p>
+        </div>
+      </div>
+    )
   }
 
-  return (
-    <div className="ag-overview">
-      {bucket.hasViewHtml && (
-        <div className="ag-html-bar">
-          <button type="button" className="ag-subtle-btn" onClick={() => setUseHtml(v => !v)}>
-            {useHtml ? '返回标准概览' : '切换到 AI 自定义视图'}
-          </button>
-        </div>
-      )}
+  const narratorLabel =
+    bucket.narratorState === 'absent'
+      ? '无叙述者'
+      : bucket.narratorState === 'killed'
+        ? '叙述者已停止'
+        : bucket.narratorState === 'paused'
+          ? '叙述者暂停（额度/错误）'
+          : bucket.narratorState === 'working'
+            ? '叙述者更新中'
+            : '叙述者监视中'
 
-      {useHtml && bucket.hasViewHtml ? (
+  return (
+    <div className="swarm-overview">
+      <section className="swarm-goal">
+        <div className="swarm-goal-main">
+          <h2>{goal.title}</h2>
+          <p>{headlineOf(view, plan)}</p>
+        </div>
+        <div className="swarm-goal-side">
+          <span className={`swarm-narrator-state ${bucket.narratorState}`}>{narratorLabel}</span>
+          {view && (
+            <span className="swarm-goal-meta">
+              读到 #{view.as_of_seq} · {bucket.viewStale ? '落后' : '最新'} · {view.updated_at?.slice(0, 19).replace('T', ' ')}
+            </span>
+          )}
+          {bucket.hasViewHtml && (
+            <button type="button" className="swarm-link" onClick={() => setUseHtml(v => !v)}>
+              {useHtml ? '纯文本视图' : 'AI 自定义视图'}
+            </button>
+          )}
+        </div>
+      </section>
+
+      {useHtml && bucket.hasViewHtml && (
         <ViewHtmlFrame
           baseUrl={baseUrl}
           sessionId={sessionId}
@@ -86,100 +101,56 @@ export function SwarmOverview({
           coordinator={bucket.coordinator}
           headSeq={bucket.headSeq}
           onJumpSeq={onJumpSeq}
-          onJumpMember={onSelectMember}
+          onJumpMember={onJumpMember}
           onFeedback={onFeedback}
         />
-      ) : (
+      )}
+
+      {!useHtml && (
         <>
-          {/* 1. 顶部任务汇总折叠条（对齐 Antigravity "✓ 2 of 2 tasks done ⌄"） */}
-          <div className={`ag-summary-card ${tasksOpen ? 'open' : ''}`}>
-            <button
-              type="button"
-              className="ag-summary-head"
-              onClick={() => setTasksOpen(v => !v)}
-              aria-expanded={tasksOpen}
-            >
-              <span className={`ag-summary-icon ${allDone ? 'done' : 'active'}`}>
-                {allDone ? '✓' : '◐'}
-              </span>
-              <span className="ag-summary-text">
-                {totalCount > 0 ? (
-                  <>
-                    <strong>
-                      {doneCount} / {totalCount}
-                    </strong>{' '}
-                    项任务已完成
-                  </>
-                ) : (
-                  <span>{view?.headline || '协调者正在规划并拆解任务…'}</span>
-                )}
-              </span>
-              {view?.phase && (
-                <span className="ag-summary-phase">
-                  阶段 {view.phase.index}/{view.phase.total} · {view.phase.label}
+          {bucket.systemAttention.length > 0 && (
+            <section className="swarm-system-strip">
+              {bucket.systemAttention.map(item => (
+                <span key={item.id} className={`swarm-sys-item ${item.kind}`}>
+                  {item.title}
                 </span>
-              )}
-              <span className={`ag-caret ${tasksOpen ? 'open' : ''}`}>⌄</span>
-            </button>
+              ))}
+            </section>
+          )}
 
-            {tasksOpen && workstreams.length > 0 && (
-              <div className="ag-summary-list">
-                {workstreams.map(w => (
-                  <div key={w.id} className="ag-summary-item">
-                    <span className={`ag-ws-dot state-${w.state}`} />
-                    <span className="ag-summary-item-title">{w.short?.title ?? w.title}</span>
-                    <span className={`ag-ws-state-text state-${w.state}`}>
-                      {workstreamStateLabel(w.state)}
-                    </span>
-                    {w.owners[0] && (
-                      <button
-                        type="button"
-                        className="ag-inline-ref"
-                        onClick={() => onSelectMember(w.owners[0]!)}
-                      >
-                        @{w.owners[0]}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 2. 需关注告警条（仅存在决策 / 失败 / 额度不足时显示） */}
           {attention.length > 0 && (
-            <section className="ag-section">
-              <h3 className="ag-section-title">需要关注</h3>
-              <div className="ag-attention-list">
+            <section className="swarm-attention">
+              <h3>需要关注</h3>
+              <div className="swarm-attention-list">
                 {attention.map(item => {
                   const quotaMember = item.kind === 'quota' ? item.refs.find(r => r.member)?.member : undefined
                   return (
-                    <div key={item.id} className={`ag-att-row kind-${item.kind}`}>
-                      <span className={`ag-att-pill kind-${item.kind}`}>{attentionBadge(item.kind)}</span>
-                      <div className="ag-att-body">
-                        <div className="ag-att-title">{item.short?.title ?? item.title}</div>
-                        <div className="ag-att-why">{item.short?.line ?? item.why}</div>
+                    <div key={item.id} className={`swarm-att-card ${item.kind} ${item.severity}`}>
+                      <div className="swarm-att-head">
+                        <span className={`swarm-att-kind ${item.kind}`}>{attentionBadge(item.kind)}</span>
+                        <span className="swarm-att-title">{item.short?.title ?? item.title}</span>
                       </div>
-                      <div className="ag-att-right">
+                      <p className="swarm-att-why">{item.short?.line ?? item.why}</p>
+                      <div className="swarm-att-refs">
                         {item.refs.map((ref, i) =>
                           ref.seq !== undefined ? (
-                            <button key={i} type="button" className="ag-inline-ref" onClick={() => onJumpSeq(ref.seq!)}>
+                            <button key={i} type="button" className="swarm-ref" onClick={() => onJumpSeq(ref.seq!)}>
                               {refLabel(ref)}
                             </button>
                           ) : (
                             <button
                               key={i}
                               type="button"
-                              className="ag-inline-ref"
-                              onClick={() => ref.member && onSelectMember(ref.member)}
+                              className="swarm-ref"
+                              onClick={() => ref.member && onJumpMember(ref.member)}
                             >
                               {refLabel(ref)}
                             </button>
                           ),
                         )}
-                        {quotaMember && modelChoices.length > 0 && (
+                        {quotaMember && onSwitchModel && modelChoices.length > 0 && (
                           <select
-                            className="ag-model-select"
+                            className="swarm-inline-model"
                             defaultValue=""
                             aria-label={`为 @${quotaMember} 切换模型`}
                             onChange={e => {
@@ -187,7 +158,7 @@ export function SwarmOverview({
                             }}
                           >
                             <option value="" disabled>
-                              切换模型…
+                              切换模型恢复…
                             </option>
                             {modelChoices.map(m => (
                               <option key={m} value={m}>
@@ -204,181 +175,94 @@ export function SwarmOverview({
             </section>
           )}
 
-          {/* 3. Threads 工作线（对齐 Antigravity "● Tasks  Done     ─── 2/2 ›"） */}
-          <section className="ag-section">
-            <h3 className="ag-section-title">Threads</h3>
-            {groups.length === 0 || workstreams.length === 0 ? (
-              <div className="ag-empty-row">尚无工作线，协调者拆解任务后自动展示进度。</div>
-            ) : (
-              <div className="ag-thread-list">
-                {groups.map(group => {
-                  const items = group.workstreamIds.map(id => wsMap.get(id)).filter(Boolean)
-                  if (items.length === 0) return null
-                  const gDone = items.filter(w => w!.state === 'done').length
-                  const gActive = items.some(w => w!.state === 'active')
-                  const gBlocked = items.some(w => w!.state === 'blocked' || w!.state === 'failed')
-                  const gState = gBlocked ? 'blocked' : gActive ? 'active' : gDone === items.length ? 'done' : 'queued'
-                  const gLabel = gBlocked ? '阻塞' : gActive ? '进行中' : gDone === items.length ? 'Done' : '排队'
-                  const pct = Math.round((gDone / items.length) * 100)
-                  const isOpen = openThreads[group.id] ?? false
-
-                  return (
-                    <div key={group.id} className="ag-thread-card">
-                      <button
-                        type="button"
-                        className="ag-thread-row"
-                        onClick={() => setOpenThreads(prev => ({ ...prev, [group.id]: !isOpen }))}
-                        aria-expanded={isOpen}
-                      >
-                        <span className={`ag-ws-dot state-${gState}`} />
-                        <span className="ag-thread-name">{group.title === '工作' ? 'Tasks' : group.title}</span>
-                        <span className="ag-thread-state">{gLabel}</span>
-                        <span className="ag-thread-spacer" />
-                        <span className="ag-thread-track">
-                          <span className={`ag-thread-fill state-${gState}`} style={{ width: `${Math.max(pct, gActive ? 18 : 0)}%` }} />
-                        </span>
-                        <span className="ag-thread-ratio">
-                          {gDone}/{items.length}
-                        </span>
-                        <span className={`ag-thread-arrow ${isOpen ? 'open' : ''}`}>›</span>
-                      </button>
-
-                      {isOpen && (
-                        <div className="ag-thread-children">
-                          {items.map(ws => {
-                            const w = ws!
-                            return (
-                              <div key={w.id} className="ag-ws-row">
-                                <span className={`ag-ws-dot state-${w.state}`} />
-                                <div className="ag-ws-main">
-                                  <div className="ag-ws-title-line">
-                                    <span className="ag-ws-title">{w.short?.title ?? w.title}</span>
-                                    <span className={`ag-ws-state-text state-${w.state}`}>
-                                      {workstreamStateLabel(w.state)}
-                                    </span>
-                                  </div>
-                                  {w.note && <div className="ag-ws-note">{w.note}</div>}
-                                </div>
-                                <div className="ag-ws-refs">
-                                  {w.owners.map(o => (
-                                    <button
-                                      key={o}
-                                      type="button"
-                                      className="ag-inline-ref"
-                                      onClick={() => onSelectMember(o)}
-                                    >
-                                      @{o}
-                                    </button>
-                                  ))}
-                                  {w.refs[0]?.seq !== undefined && (
-                                    <button
-                                      type="button"
-                                      className="ag-inline-ref"
-                                      onClick={() => onJumpSeq(w.refs[0]!.seq!)}
-                                    >
-                                      #{w.refs[0]!.seq}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* 4. The team（对齐 Antigravity 像素蜜蜂团队卡片） */}
-          <section className="ag-section">
-            <h3 className="ag-section-title">The team</h3>
-            <div className="ag-team-list">
-              {bucket.coordinator && (
-                <button
-                  type="button"
-                  className="ag-team-card"
-                  onClick={onOpenCoordinator}
-                  title="打开与协调者的主对话"
-                >
-                  <PixelBeeAvatar
-                    name="coordinator"
-                    size={52}
-                    sleeping={bucket.coordinator.state !== 'working'}
-                    working={bucket.coordinator.state === 'working'}
-                  />
-                  <div className="ag-team-info">
-                    <div className="ag-team-name-row">
-                      <strong>Coordinator</strong>
-                      {bucket.coordinator.state === 'working' && (
-                        <span className="ag-live-chip">工作中</span>
-                      )}
-                    </div>
-                    <p className="ag-team-line">
-                      {lastPostOf('coordinator') || view?.headline || '协调拆解任务并汇总最终成果…'}
-                    </p>
+          <section className="swarm-threads">
+            {groups.map(group => {
+              const items = group.workstreamIds.map(id => wsMap.get(id)).filter(Boolean)
+              if (items.length === 0) return null
+              return (
+                <div key={group.id} className="swarm-thread">
+                  <div className="swarm-thread-head">
+                    <span className="swarm-thread-title">{group.title}</span>
+                    {group.now && <span className="swarm-thread-now">{group.now}</span>}
                   </div>
-                </button>
-              )}
-
-              {members.map(m => {
-                const working = m.state === 'working'
-                const live = working ? bucket.liveByMember[m.name] : undefined
-                const msgs = bucket.memberMessages[`swarm:${m.name}`] ?? []
-                const phase = working ? formatAgentPhase('running', live) : undefined
-                const line = working
-                  ? summarizeAgentLive(msgs, live, 'running', m.reason).text
-                  : m.reason || lastPostOf(m.name) || `${m.role} · ${m.model}`
-                return (
-                  <button
-                    key={m.name}
-                    type="button"
-                    className={`ag-team-card ${m.quotaBlocked ? 'is-alert' : ''}`}
-                    onClick={() => onSelectMember(m.name)}
-                    title={`点击查看 @${m.name} 实时详情`}
-                  >
-                    <PixelBeeAvatar
-                      name={m.name}
-                      size={52}
-                      sleeping={m.state === 'waiting'}
-                      working={working}
-                      dimmed={m.state === 'stopped'}
-                    />
-                    <div className="ag-team-info">
-                      <div className="ag-team-name-row">
-                        <strong>@{m.name}</strong>
-                        <span className="ag-team-role">{m.role}</span>
-                        {phase && <span className="ag-live-chip">{phase}</span>}
-                        {m.quotaBlocked && <span className="ag-alert-chip">额度不足</span>}
+                  <div className="swarm-ws-list">
+                    {items.map(ws => (
+                      <div key={ws!.id} className={`swarm-ws ${ws!.state}`}>
+                        <div className="swarm-ws-head">
+                          <span className="swarm-ws-title">{ws!.short?.title ?? ws!.title}</span>
+                          <span className={`swarm-ws-state ${ws!.state}`}>{workstreamStateLabel(ws!.state)}</span>
+                        </div>
+                        <div className="swarm-ws-meta">
+                          {ws!.owners.map(o => (
+                            <button key={o} type="button" className="swarm-chip clickable" onClick={() => onJumpMember(o)}>
+                              @{o}
+                            </button>
+                          ))}
+                          {ws!.progress && (
+                            <span className="swarm-progress">
+                              {ws!.progress.done}/{ws!.progress.total}
+                            </span>
+                          )}
+                          {ws!.refs[0]?.seq !== undefined && (
+                            <button type="button" className="swarm-ref" onClick={() => onJumpSeq(ws!.refs[0]!.seq!)}>
+                              #{ws!.refs[0]!.seq}
+                            </button>
+                          )}
+                        </div>
+                        {ws!.note && <p className="swarm-ws-note">{ws!.note}</p>}
                       </div>
-                      <p className="ag-team-line">{line}</p>
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })}
+            {groups.length === 0 && <p className="swarm-hint">还没有工作分组。narrator 或协调者拆解任务后会自动生成。</p>}
           </section>
 
-          {/* 进展截图时间线（若 narrator 生成了 reel） */}
+          {(view?.milestones?.length ?? 0) > 0 && (
+            <section className="swarm-milestones">
+              <h3>里程碑</h3>
+              {view!.milestones!.map(m => (
+                <div key={m.id} className="swarm-milestone">
+                  <span>{m.text}</span>
+                  {m.refs[0]?.seq !== undefined && (
+                    <button type="button" className="swarm-ref" onClick={() => onJumpSeq(m.refs[0]!.seq!)}>
+                      {refLabel(m.refs[0]!)}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </section>
+          )}
+
+          {(view?.risks?.length ?? 0) > 0 && (
+            <section className="swarm-risks">
+              <h3>风险</h3>
+              {view!.risks!.map(r => (
+                <div key={r.id} className="swarm-risk">
+                  {r.text}
+                </div>
+              ))}
+            </section>
+          )}
+
           {view?.reel && view.reel.frames.length > 0 && (
-            <section className="ag-section">
-              <h3 className="ag-section-title">Reel</h3>
-              <div className="sw-reel-strip">
+            <section className="swarm-reel">
+              <h3>截图时间线</h3>
+              <div className="swarm-reel-strip">
                 {view.reel.frames.map(frame => {
                   const url = swarmFrameUrl(baseUrl, sessionId, frame.path)
                   return (
-                    <figure key={`${frame.seq}-${frame.path}`} className="sw-reel-card">
-                      <button
-                        type="button"
-                        className="sw-reel-img-btn"
+                    <figure key={`${frame.seq}-${frame.path}`} className="swarm-reel-frame">
+                      <img
+                        src={url}
+                        alt={frame.caption}
+                        loading="lazy"
+                        style={{ cursor: 'zoom-in' }}
                         onClick={() => openImageLightbox(url, frame.caption)}
-                      >
-                        <img src={url} alt={frame.caption} loading="lazy" />
-                      </button>
+                      />
                       <figcaption>
-                        <button type="button" className="ag-inline-ref" onClick={() => onJumpSeq(frame.seq)}>
+                        <button type="button" className="swarm-ref" onClick={() => onJumpSeq(frame.seq)}>
                           #{frame.seq}
                         </button>
                         <span>{frame.caption}</span>
@@ -391,6 +275,43 @@ export function SwarmOverview({
           )}
         </>
       )}
+
+      <footer className="swarm-overview-footer">
+        <div className="swarm-feedback">
+          <input
+            value={feedback}
+            placeholder="想让概览或协作方向怎么调整？告诉协调者…"
+            onChange={e => setFeedback(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && feedback.trim()) {
+                onFeedback(feedback.trim())
+                setFeedback('')
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="swarm-btn"
+            disabled={!feedback.trim()}
+            onClick={() => {
+              onFeedback(feedback.trim())
+              setFeedback('')
+            }}
+          >
+            发送反馈
+          </button>
+        </div>
+        <div className="swarm-footer-actions">
+          <button type="button" className="swarm-link" onClick={onOpenCoordinator}>
+            打开协调者对话
+          </button>
+          {view?.feedback_ack && (
+            <span className="swarm-ack">
+              已应用反馈 @#{view.feedback_ack.through_seq}：{view.feedback_ack.text}
+            </span>
+          )}
+        </div>
+      </footer>
     </div>
   )
 }

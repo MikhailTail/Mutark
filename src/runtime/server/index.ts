@@ -654,13 +654,24 @@ function serverOptions(
           mgr.setPermissionMode(ws.data.sessionId, msg.mode)
           break
         case 'set_model': {
-          // 附带供应商时做跨供应商热切换；非法 payload 只切模型
+          // 附带供应商时做跨供应商热切换（兼容本地免 key 端点）；非法 payload 只切模型
           const p = msg.provider
           const provider =
-            p && typeof p.apiKey === 'string' && (p.apiFormat === 'anthropic' || p.apiFormat === 'openai-compat') && typeof p.providerId === 'string'
-              ? { providerId: p.providerId, apiFormat: p.apiFormat, baseURL: p.baseURL, apiKey: p.apiKey, defaultModel: msg.model }
+            p &&
+            (p.apiFormat === 'anthropic' || p.apiFormat === 'openai-compat') &&
+            typeof p.providerId === 'string'
+              ? {
+                  providerId: p.providerId,
+                  apiFormat: p.apiFormat,
+                  baseURL: typeof p.baseURL === 'string' ? p.baseURL : undefined,
+                  apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
+                  defaultModel: msg.model,
+                }
               : undefined
-          mgr.setModel(ws.data.sessionId, msg.model, provider)
+          const ok = mgr.setModel(ws.data.sessionId, msg.model, provider)
+          if (!ok) {
+            safeSend(ws, JSON.stringify({ kind: 'error', message: `切换模型「${msg.model}」失败：请检查供应商配置或会话状态` }))
+          }
           break
         }
         case 'set_reasoning':

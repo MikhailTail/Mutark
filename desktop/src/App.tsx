@@ -497,7 +497,8 @@ export function App() {
     selectedAgent && activeId && view === 'chat' && !settingsActive && !scheduledActive,
   )
   /** 当前 tab 实际使用的模型（历史会话可能与全局默认不同） */
-  const activeModel = tabs.find(t => t.sessionId === activeId)?.model || provider.defaultModel
+  const activeTab = tabs.find(t => t.sessionId === activeId)
+  const activeModel = activeTab?.model || provider.defaultModel
 
   // 获取 runtime 基址与鉴权 token（Electron 下先就绪 token 再设 baseUrl，避免首屏 REST 401 竞态）
   useEffect(() => {
@@ -613,12 +614,12 @@ export function App() {
   }, [refreshSessions])
 
   /** 为某个 sessionId 建立 WS（从头全量回放一次）并激活其 tab */
-  const attachSocket = (sessionId: string, title?: string, model?: string) => {
+  const attachSocket = (sessionId: string, title?: string, model?: string, providerCardId?: string) => {
     useSessionStore.getState().setBaseUrl(baseUrl)
     handlersRef.current.get(sessionId)?.dispose()
     handlersRef.current.delete(sessionId)
     useSessionStore.getState().closeSession(sessionId)
-    useSessionStore.getState().openSession(sessionId, title, model)
+    useSessionStore.getState().openSession(sessionId, title, model, providerCardId)
     const old = socketsRef.current.get(sessionId)
     if (old) old.close()
     useTeamStore.getState().resetSession(sessionId)
@@ -674,7 +675,7 @@ export function App() {
       }
       const sessionId = await createSession(baseUrl, { cwd: workDir, provider: prov, permissionMode })
       setWelcomeModel(null)
-      attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel)
+      attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel, card?.id)
       // 欢迎页发起的首条消息：连接完成后自动发送
       const first = pendingFirstMessage.current
       if (first) {
@@ -946,24 +947,92 @@ export function App() {
   }
 
   const changeModel = (model: string, providerCardId?: string) => {
-    setProvider(prev => ({ ...prev, defaultModel: model }))
-    if (activeId) useSessionStore.getState().setTabModel(activeId, model)
-    const sock = activeId ? socketsRef.current.get(activeId) : undefined
-    // 选中模型来自特定供应商卡片时，一并热切换该卡片的 endpoint/key
-    const card = providerCardId ? providers.find(p => p.id === providerCardId) : undefined
-    sock?.send({
-      type: 'set_model',
-      model,
-      ...(card
+    const trimmed = model.trim()
+    if (!trimmed) return
+    const card =
+      (providerCardId ? providers.find(p => p.id === providerCardId) : undefined) ??
+      providers.find(p => p.id === defaultProviderId && (p.defaultModel === trimmed || p.models?.includes(trimmed))) ??
+      providers.find(p => p.defaultModel === trimmed || p.models?.includes(trimmed))
+    // 仅当切回默认供应商卡片（或无多卡片配置）时同步全局默认，避免把 B 供应商的模型名误写入 A 供应商卡片
+    if (!card || card.id === defaultProviderId) {
+      setProvider(prev => ({ ...prev, defaultModel: trimmed }))
+    }
+    if (activeId) {
+      useSessionStore.getState().setTabModel(activeId, trimmed, card?.id)
+      setSessions(prev => prev.map(s => (s.id === activeId ? { ...s, model: trimmed } : s)))
+      const sock = socketsRef.current.get(activeId)
+      const provPayload = card
         ? {
-            provider: {
-              providerId: card.providerId,
-              apiFormat: card.apiFormat,
-              baseURL: card.baseURL?.trim() || undefined,
-              apiKey: card.apiKey,
-            },
+            providerId: card.providerId,
+            apiFormat: card.apiFormat,
+            baseURL: card.baseURL?.trim() || undefined,
+            apiKey: card.apiKey ?? '',
           }
-        : {}),
+        : provider.providerId
+          ? {
+              providerId: provider.providerId,
+              apiFormat: provider.apiFormat,
+              baseURL: (baseURL.trim() || provider.baseURL?.trim()) || undefined,
+              apiKey: provider.apiKey ?? '',
+            }
+          : undefined
+      sock?.send({
+        type: 'set_model',
+        model: trimmed,
+        ...(provPayload ? { provider: provPayload } : {}),
+      })
+    }
+  }
+
+  /** 在设置页切换默认供应商或编辑当前对话所用供应商时，同步热切换到当前活跃对话 */
+  const handleSetDefaultProvider = (id: string) => {
+    setDefaultProvider(id)
+    const card = providers.find(p => p.id === id)
+    if (activeId && card?.defaultModel) {
+      useSessionStore.getState().setTabModel(activeId, card.defaultModel, card.id)
+      setSessions(prev => prev.map(s => (s.id === activeId ? { ...s, model: card.defaultModel } : s)))
+      socketsRef.current.get(activeId)?.send({
+        type: 'set_model',
+        model: card.defaultModel,
+        provider: {
+          providerId: card.providerId,
+          apiFormat: card.apiFormat,
+          baseURL: card.baseURL?.trim() || undefined,
+          apiKey: card.apiKey ?? '',
+        },
+      })
+    }
+  }
+
+  const handleUpdateProvider = (id: string, patch: Partial<Omit<import('./hooks/useMutarkSettings').SavedProvider, 'id'>>) => {
+    updateProvider(id, patch)
+    if (!activeId) return
+    const existing = providers.find(p => p.id === id)
+    if (!existing) return
+    const activeUsesCard =
+      activeTab?.providerCardId ? activeTab.providerCardId === id : id === defaultProviderId
+    if (!activeUsesCard) return
+    const merged = { ...existing, ...patch }
+    const nextModel = (patch.defaultModel ?? activeTab?.model ?? merged.defaultModel)?.trim()
+    if (!nextModel) return
+    const changedConn =
+      patch.defaultModel !== undefined ||
+      patch.apiKey !== undefined ||
+      patch.baseURL !== undefined ||
+      patch.apiFormat !== undefined ||
+      patch.providerId !== undefined
+    if (!changedConn) return
+    useSessionStore.getState().setTabModel(activeId, nextModel, id)
+    setSessions(prev => prev.map(s => (s.id === activeId ? { ...s, model: nextModel } : s)))
+    socketsRef.current.get(activeId)?.send({
+      type: 'set_model',
+      model: nextModel,
+      provider: {
+        providerId: merged.providerId,
+        apiFormat: merged.apiFormat,
+        baseURL: merged.baseURL?.trim() || undefined,
+        apiKey: merged.apiKey ?? '',
+      },
     })
   }
 
@@ -1670,9 +1739,9 @@ export function App() {
             setProvider={setProvider}
             providers={providers}
             defaultProviderId={defaultProviderId}
-            setDefaultProvider={setDefaultProvider}
+            setDefaultProvider={handleSetDefaultProvider}
             addProvider={addProvider}
-            updateProvider={updateProvider}
+            updateProvider={handleUpdateProvider}
             deleteProvider={deleteProvider}
             reorderProviders={reorderProviders}
             testProviderById={testProviderById}
@@ -2275,7 +2344,10 @@ export function App() {
                   {/* 模型选择（无边框 ghost 风格，按供应商分组热切换） */}
                   {connected && (activeModel || provider.defaultModel) && (() => {
                     const enc = (pid: string, model: string) => `${pid}::${model}`
-                    const current = availableModels.find(x => x.model === activeModel)
+                    const current =
+                      (activeTab?.providerCardId
+                        ? availableModels.find(x => x.providerId === activeTab.providerCardId && x.model === activeModel)
+                        : undefined) ?? availableModels.find(x => x.model === activeModel)
                     const opts = availableModels.map(x => ({
                       value: enc(x.providerId, x.model),
                       label: x.model,

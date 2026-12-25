@@ -114,6 +114,8 @@ export interface SessionTab {
   title: string
   /** 该会话实际使用的模型（与全局默认可能不同，顶部下拉以此为准） */
   model?: string
+  /** 该会话绑定的供应商卡片 id（多供应商存在同名模型时精准区分） */
+  providerCardId?: string
 }
 
 interface SessionState {
@@ -124,9 +126,9 @@ interface SessionState {
 
   setBaseUrl: (u: string) => void
   /** 新建一个会话桶（tab）并激活 */
-  openSession: (sessionId: string, title?: string, model?: string) => void
-  /** 记录会话实际使用的模型（切换模型时同步下拉显示） */
-  setTabModel: (sessionId: string, model: string) => void
+  openSession: (sessionId: string, title?: string, model?: string, providerCardId?: string) => void
+  /** 记录会话实际使用的模型与供应商卡片（切换模型时同步下拉显示） */
+  setTabModel: (sessionId: string, model: string, providerCardId?: string) => void
   /** 关闭会话桶 */
   closeSession: (sessionId: string) => void
   setActive: (sessionId: string) => void
@@ -230,12 +232,28 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     setBaseUrl: u => set({ baseUrl: u }),
 
-    openSession: (sessionId, title, model) =>
+    openSession: (sessionId, title, model, providerCardId) =>
       set(st => {
         const exists = st.buckets[sessionId]
         const tabs = exists
-          ? st.tabs.map(t => (t.sessionId === sessionId && model ? { ...t, model: t.model ?? model } : t))
-          : [...st.tabs, { sessionId, title: title ?? `对话 ${st.tabs.length + 1}`, ...(model ? { model } : {}) }]
+          ? st.tabs.map(t =>
+              t.sessionId === sessionId
+                ? {
+                    ...t,
+                    ...(model ? { model: t.model ?? model } : {}),
+                    ...(providerCardId ? { providerCardId: t.providerCardId ?? providerCardId } : {}),
+                  }
+                : t,
+            )
+          : [
+              ...st.tabs,
+              {
+                sessionId,
+                title: title ?? `对话 ${st.tabs.length + 1}`,
+                ...(model ? { model } : {}),
+                ...(providerCardId ? { providerCardId } : {}),
+              },
+            ]
         return {
           buckets: exists ? st.buckets : { ...st.buckets, [sessionId]: emptyBucket() },
           tabs,
@@ -243,9 +261,13 @@ export const useSessionStore = create<SessionState>((set, get) => {
         }
       }),
 
-    setTabModel: (sessionId, model) =>
+    setTabModel: (sessionId, model, providerCardId) =>
       set(st => ({
-        tabs: st.tabs.map(t => (t.sessionId === sessionId ? { ...t, model } : t)),
+        tabs: st.tabs.map(t =>
+          t.sessionId === sessionId
+            ? { ...t, model, ...(providerCardId !== undefined ? { providerCardId } : {}) }
+            : t,
+        ),
       })),
 
     closeSession: sessionId =>

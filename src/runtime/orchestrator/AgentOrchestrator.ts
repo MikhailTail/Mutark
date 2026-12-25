@@ -167,6 +167,11 @@ export class AgentOrchestrator {
     this.deps.modelClient = client
   }
 
+  /** 热更新子 agent 基础系统提示（切换模型/供应商时同步最新模型身份） */
+  setSystemPrompt(systemPrompt: string): void {
+    this.deps.systemPrompt = systemPrompt
+  }
+
   constructor(private deps: OrchestratorDeps) {
     this.permissionMode = deps.permissionMode ?? 'default'
     this.model = deps.model

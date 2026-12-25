@@ -233,6 +233,14 @@ export function createWsHandler(sessionId: string): WsHandler {
           }
         }
         break
+      case 'model_changed':
+        if (typeof p?.model === 'string' && p.model) {
+          ss.setTabModel(sessionId, p.model)
+          if (typeof window !== 'undefined' && typeof Event === 'function') {
+            window.dispatchEvent(new Event('mutark:refresh-sessions'))
+          }
+        }
+        break
       case 'agent_spawned':
         ts.upsertAgent(sessionId, { ...p })
         break
@@ -286,9 +294,13 @@ export function createWsHandler(sessionId: string): WsHandler {
         sw.applyBoardPost(sessionId, p)
         break
       case 'swarm_member':
-        sw.setMode(sessionId, 'swarm')
-        if (p.name === 'coordinator') sw.setCoordinator(sessionId, p)
-        else sw.upsertMember(sessionId, p)
+        // 仅当存在非 coordinator 成员时才隐式视为 swarm；单独的 coordinator 事件不得误触发 Swarm UI
+        if (p.name === 'coordinator') {
+          sw.setCoordinator(sessionId, p)
+        } else {
+          sw.setMode(sessionId, 'swarm')
+          sw.upsertMember(sessionId, p)
+        }
         break
       case 'swarm_waiting':
         sw.setMode(sessionId, 'swarm')

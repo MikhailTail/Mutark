@@ -165,7 +165,7 @@ export interface SwarmFilters {
   kind: string
 }
 
-export type SwarmTab = 'overview' | 'board' | 'members' | 'graph'
+export type SwarmTab = 'overview' | 'board' | 'members' | 'graph' | 'raw'
 
 export interface SwarmBucket {
   loaded: boolean
