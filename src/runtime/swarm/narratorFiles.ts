@@ -140,13 +140,21 @@ export class NarratorFiles {
     return { raw, view: this.sanitize(res.view), warnings: res.warnings, unverified: res.unverified }
   }
 
-  /** 校验 frame 路径：必须存在、位于允许根、≤8MB、图片白名单 */
+  /** 校验 frame 路径：必须存在、位于允许根（双方均按 realpath 对称比对）、≤8MB、图片白名单 */
   async resolveFrame(target: string): Promise<{ abs: string; contentType: string; size: number }> {
     if (!target || target.includes('\0') || target.includes('%')) throw new Error('非法路径')
     const abs = this.allowedRoots.map(root => safeResolveUnder(root, target)).find(p => p !== null)
     if (!abs) throw new Error('路径越界')
-    const real = (await import('node:fs')).realpathSync(abs)
-    if (!this.allowedRoots.some(root => safeResolveUnder(root, real) !== null)) throw new Error('realpath 越界')
+    const { realpathSync } = await import('node:fs')
+    const real = realpathSync(abs)
+    const realRoots = this.allowedRoots.map(root => {
+      try {
+        return realpathSync(root)
+      } catch {
+        return resolve(root)
+      }
+    })
+    if (!realRoots.some(root => safeResolveUnder(root, real) !== null)) throw new Error('realpath 越界')
     if (!existsSync(real)) throw new Error('文件不存在')
     const st = await stat(real)
     if (!st.isFile()) throw new Error('不是文件')

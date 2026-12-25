@@ -5,7 +5,7 @@
  * 禁止被嵌入，iframe 会一片空白。<webview> 是 Electron 的真实浏览器视图，可正常加载。
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { IconGlobe, IconPlus } from '../../components/icons'
 
 interface WebviewEl extends HTMLElement {
@@ -19,7 +19,10 @@ interface WebviewEl extends HTMLElement {
 
 interface BrowserTab {
   id: string
+  /** 当前展示于地址栏的 URL（页面内跳转后同步更新） */
   url: string
+  /** 仅用于初始化或显式导航的 src（不随 did-stop-loading 回写，避免触发二次导航） */
+  navSrc: string
   title: string
   nonce: number
   loading: boolean
@@ -45,13 +48,14 @@ function makeTab(url: string): BrowserTab {
   return {
     id: `bt-${tabSeq++}`,
     url,
+    navSrc: url,
     title: hostLabel(url),
     nonce: 1,
     loading: !!url,
   }
 }
 
-function TabWebview({
+const TabWebview = memo(function TabWebview({
   tab,
   active,
   onMeta,
@@ -63,31 +67,33 @@ function TabWebview({
   webviewMap: React.MutableRefObject<Map<string, WebviewEl>>
 }) {
   const ref = useRef<WebviewEl | null>(null)
+  const onMetaRef = useRef(onMeta)
+  onMetaRef.current = onMeta
 
   useEffect(() => {
     const wv = ref.current
     if (!wv) return
     webviewMap.current.set(tab.id, wv)
-    const onStart = () => onMeta(tab.id, { loading: true })
+    const onStart = () => onMetaRef.current(tab.id, { loading: true })
     const onStop = () => {
       try {
         const real = wv.getURL?.()
         const realTitle = wv.getTitle?.()
-        onMeta(tab.id, {
+        onMetaRef.current(tab.id, {
           loading: false,
           ...(real && /^https?:\/\//i.test(real) ? { url: real } : {}),
           ...(realTitle ? { title: realTitle } : {}),
         })
       } catch {
-        onMeta(tab.id, { loading: false })
+        onMetaRef.current(tab.id, { loading: false })
       }
     }
     const onTitle = (e: any) => {
       if (typeof e?.title === 'string' && e.title.trim()) {
-        onMeta(tab.id, { title: e.title.trim() })
+        onMetaRef.current(tab.id, { title: e.title.trim() })
       }
     }
-    const onFail = () => onMeta(tab.id, { loading: false })
+    const onFail = () => onMetaRef.current(tab.id, { loading: false })
     wv.addEventListener('did-start-loading', onStart)
     wv.addEventListener('did-stop-loading', onStop)
     wv.addEventListener('page-title-updated', onTitle)
@@ -99,7 +105,7 @@ function TabWebview({
       wv.removeEventListener('page-title-updated', onTitle)
       wv.removeEventListener('did-fail-load', onFail)
     }
-  }, [tab.id, tab.nonce, onMeta, webviewMap])
+  }, [tab.id, tab.nonce, webviewMap])
 
   return (
     <webview
@@ -107,11 +113,11 @@ function TabWebview({
       ref={ref as any}
       className="bp-frame"
       style={{ display: active ? undefined : 'none' }}
-      src={tab.url}
+      src={tab.navSrc}
       partition="persist:mutark-browser"
     />
   )
-}
+})
 
 export function BrowserPreview({ initialUrl, url: externalUrl }: { initialUrl?: string; url?: string }) {
   const start = externalUrl || initialUrl || ''
@@ -144,9 +150,9 @@ export function BrowserPreview({ initialUrl, url: externalUrl }: { initialUrl?: 
     })
   }, [externalUrl])
 
-  const updateTabMeta = (id: string, patch: Partial<BrowserTab>) => {
+  const updateTabMeta = useCallback((id: string, patch: Partial<BrowserTab>) => {
     setTabs(prev => prev.map(t => (t.id === id ? { ...t, ...patch } : t)))
-  }
+  }, [])
 
   const go = () => {
     const u = normalize(urlInput)
@@ -156,7 +162,7 @@ export function BrowserPreview({ initialUrl, url: externalUrl }: { initialUrl?: 
       setTabs(prev =>
         prev.map(t =>
           t.id === activeTab.id
-            ? { ...t, url: u, title: hostLabel(u), nonce: t.nonce + 1, loading: true }
+            ? { ...t, url: u, navSrc: u, title: hostLabel(u), nonce: t.nonce + 1, loading: true }
             : t,
         ),
       )

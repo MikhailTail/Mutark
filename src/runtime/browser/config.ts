@@ -2,9 +2,9 @@
  * Browser Use 配置读写 —— 持久化到 ~/.mutark/browser-use.json
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { readJsonSafeSync, writeJsonAtomicSync } from '../persist/atomic.js'
 
 export interface BrowserUseConfig {
   /** 总开关（默认关闭，需用户在设置或输入框 + 菜单开启） */
@@ -70,19 +70,14 @@ function normalizeConfig(raw: unknown): BrowserUseConfig {
 
 export function loadBrowserUseConfig(homeDir = homedir()): BrowserUseConfig {
   const path = getBrowserUseConfigPath(homeDir)
-  try {
-    if (!existsSync(path)) return { ...DEFAULT_BROWSER_USE_CONFIG }
-    return normalizeConfig(JSON.parse(readFileSync(path, 'utf8')))
-  } catch {
-    return { ...DEFAULT_BROWSER_USE_CONFIG }
-  }
+  const res = readJsonSafeSync(path)
+  if (!res.ok) return { ...DEFAULT_BROWSER_USE_CONFIG }
+  return normalizeConfig(res.data)
 }
 
 export function saveBrowserUseConfig(patch: Partial<BrowserUseConfig>, homeDir = homedir()): BrowserUseConfig {
   const current = loadBrowserUseConfig(homeDir)
   const next = normalizeConfig({ ...current, ...patch })
-  const path = getBrowserUseConfigPath(homeDir)
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(next, null, 2), 'utf8')
+  writeJsonAtomicSync(getBrowserUseConfigPath(homeDir), next)
   return next
 }

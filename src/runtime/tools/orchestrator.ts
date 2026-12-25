@@ -19,6 +19,8 @@ export interface ToolCall {
   toolUseId: string
   name: string
   input: Record<string, unknown>
+  /** 已在调度前经用户审批放行 */
+  alreadyApproved?: boolean
 }
 
 export interface ToolCallOutcome {
@@ -46,7 +48,7 @@ function isShell(tool: Tool): boolean {
   return tool.category === 'shell' || !tool.isReadOnly
 }
 
-function planStages(
+export function planStages(
   calls: ToolCall[],
   toolMap: Map<string, Tool>,
   writeSerial: boolean,
@@ -70,8 +72,8 @@ function planStages(
       continue
     }
 
-    if (tool.isFence) {
-      // 栅栏工具（派发 agent / 提交计划等有副作用的"只读"）必须独占串行
+    if (tool.isFence || tool.isTerminal || tool.isConcurrencySafe === false) {
+      // 栅栏 / 终局 / 显式禁止并发的工具必须独占串行，避免互相覆盖交互弹窗或竞态修改状态
       flushReads()
       stages.push({ kind: 'serial', call })
     } else if (tool.isReadOnly && !isShell(tool)) {
@@ -153,6 +155,7 @@ export async function orchestrateTools(
     try {
       result = normalizeToolResult(await tool.execute(parsed.data, {
         ...ctx, toolUseId,
+        alreadyApproved: call.alreadyApproved,
         previewOutput: opts.onPreview ? snapshot => opts.onPreview!(toolUseId, snapshot) : ctx.previewOutput,
       }))
     } catch (err) {

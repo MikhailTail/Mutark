@@ -11,9 +11,9 @@
  *   <sessionDir>/artifacts/             截图 reel 允许根
  */
 
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { writeFileAtomic } from '../persist/atomic.js'
 
 export function swarmDir(sessionDir: string): string {
   return join(sessionDir, 'swarm')
@@ -55,24 +55,9 @@ export async function ensureDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true })
 }
 
-/** 原子写：tmp → rename；Windows 上 rename 覆盖失败时先删目标 */
+/** 原子写：tmp → 带退避重试 rename（不先删目标文件，消除丢文件窗口） */
 export async function atomicWrite(file: string, data: string | Uint8Array): Promise<void> {
-  await ensureDir(dirname(file))
-  const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`
-  await writeFile(tmp, data)
-  try {
-    await rename(tmp, file)
-  } catch {
-    try {
-      await rm(file, { force: true })
-      await rename(tmp, file)
-    } catch (err) {
-      await rm(tmp, { force: true }).catch(() => {})
-      // 目录被并发删除时（会话关闭/测试清理）静默放弃，不让落盘噪音打断回合
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw err
-    }
-  }
+  await writeFileAtomic(file, data)
 }
 
 export async function readTextIfExists(file: string): Promise<string | null> {

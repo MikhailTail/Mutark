@@ -13,45 +13,80 @@
  */
 
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 const PREFIX = 'enc:v1:'
-let cachedKey: Buffer | null = null
+/** 按 baseDir 隔离内存密钥缓存，避免多目录/测试场景串用首个目录的密钥 */
+const cachedKeys = new Map<string, Buffer>()
 
 function keyPath(baseDir: string): string {
   return join(baseDir, 'secret.key')
 }
 
+function cacheKeyOf(baseDir: string): string {
+  const abs = resolve(baseDir)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+/** 测试用：清空内存主密钥缓存，验证真实重启后从磁盘重载密钥 */
+export function clearSecretCacheForTests(): void {
+  cachedKeys.clear()
+}
+
+function parseKeyFile(raw: string): Buffer {
+  const buf = Buffer.from(raw.trim(), 'base64')
+  if (buf.length !== 32) {
+    throw new Error('secret.key 格式损坏（长度不是 32 字节），拒绝自动覆盖以防破坏历史密文')
+  }
+  return buf
+}
+
 function loadKey(baseDir: string): Buffer {
-  if (cachedKey) return cachedKey
+  const ck = cacheKeyOf(baseDir)
+  const hit = cachedKeys.get(ck)
+  if (hit) return hit
+
   const p = keyPath(baseDir)
   try {
-    if (existsSync(p)) {
-      const buf = Buffer.from(readFileSync(p, 'utf-8').trim(), 'base64')
-      if (buf.length === 32) {
-        cachedKey = buf
-        return buf
-      }
-    }
-  } catch {
-    /* 损坏则重建 */
+    const buf = parseKeyFile(readFileSync(p, 'utf-8'))
+    cachedKeys.set(ck, buf)
+    return buf
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    // 仅在文件确实不存在（ENOENT）时新建密钥；EBUSY/EACCES/格式损坏一律抛错，绝不覆盖历史 secret.key
+    if (code !== 'ENOENT') throw err
   }
+
   mkdirSync(baseDir, { recursive: true })
   const key = randomBytes(32)
-  // mode 0o600 仅在 POSIX 生效；Windows 上 Node 会忽略它。
-  writeFileSync(p, key.toString('base64'), { encoding: 'utf-8', mode: 0o600 })
-  // Windows：用 icacls 尽力收紧权限（仅当前用户可读写）。失败则忽略。
+  try {
+    // mode 0o600 仅在 POSIX 生效；flag: 'wx' 防止并发竞态覆盖已有密钥
+    writeFileSync(p, key.toString('base64'), { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+      const existing = parseKeyFile(readFileSync(p, 'utf-8'))
+      cachedKeys.set(ck, existing)
+      return existing
+    }
+    throw err
+  }
+
+  // Windows：用 icacls 尽力收紧权限（仅当前用户可读写），USERDOMAIN 为空时直接用 USERNAME
   if (process.platform === 'win32') {
-    try {
-      const user = `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`
-      execFileSync('icacls', [p, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore' })
-    } catch {
-      /* 权限收紧失败不致命（例如受限环境） */
+    const username = process.env.USERNAME?.trim()
+    const domain = process.env.USERDOMAIN?.trim()
+    const principal = domain && username ? `${domain}\\${username}` : username
+    if (principal) {
+      try {
+        execFileSync('icacls', [p, '/inheritance:r', '/grant:r', `${principal}:F`], { stdio: 'ignore' })
+      } catch {
+        /* 权限收紧失败不致命（例如受限环境） */
+      }
     }
   }
-  cachedKey = key
+  cachedKeys.set(ck, key)
   return key
 }
 
@@ -71,12 +106,16 @@ export function encryptSecret(plain: string, baseDir: string): string {
 export function decryptSecret(value: string, baseDir: string): string {
   if (!value || !value.startsWith(PREFIX)) return value
   const key = loadKey(baseDir)
-  const [ivB64, tagB64, dataB64] = value.slice(PREFIX.length).split(':')
-  if (!ivB64 || !tagB64 || !dataB64) throw new Error('密钥密文格式损坏')
+  const parts = value.slice(PREFIX.length).split(':')
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) throw new Error('密钥密文格式损坏')
+  const [ivB64, tagB64, dataB64] = parts
+  const iv = Buffer.from(ivB64, 'base64')
+  const tag = Buffer.from(tagB64, 'base64')
+  const data = Buffer.from(dataB64, 'base64')
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('密钥密文参数长度非法（需要 12 字节 IV 与 16 字节 GCM Tag）')
+  }
   try {
-    const iv = Buffer.from(ivB64, 'base64')
-    const tag = Buffer.from(tagB64, 'base64')
-    const data = Buffer.from(dataB64, 'base64')
     const decipher = createDecipheriv('aes-256-gcm', key, iv)
     decipher.setAuthTag(tag)
     const dec = Buffer.concat([decipher.update(data), decipher.final()])

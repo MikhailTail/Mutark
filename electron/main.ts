@@ -10,15 +10,30 @@
  * Electron host 只负责窗口与生命周期。
  */
 
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, clipboard } from 'electron'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, clipboard, protocol, net, session, safeStorage, type WebFrameMain } from 'electron'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { join, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
+/** 打包/本地构建前端使用的自定义安全源，替代 file:// (Origin: null) 以彻底关闭 CORS/WS 对 null 源的放行 */
+const MUTARK_APP_ORIGIN = 'mutark://app'
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'mutark',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+])
 
 let runtimeProc: ChildProcess | null = null
 let runtimeBaseUrl = ''
@@ -32,12 +47,62 @@ let isQuitting = false
 let runtimeRestarts = 0
 const MAX_RUNTIME_RESTARTS = 3
 
+/** 当前允许承载主窗口的受信任应用源 */
+function getTrustedAppOrigin(): string {
+  if (process.env.MUTARK_DEV_URL) {
+    try {
+      return new URL(process.env.MUTARK_DEV_URL).origin
+    } catch {
+      /* ignore invalid dev url */
+    }
+  }
+  return MUTARK_APP_ORIGIN
+}
+
+/** 校验 IPC 调用方确实来自主窗口顶层受信任应用帧，拒绝 iframe / <webview> 越权调用 */
+function isTrustedSenderFrame(frame: WebFrameMain | null): boolean {
+  if (!frame || !mainWindow || mainWindow.isDestroyed()) return false
+  if (frame !== mainWindow.webContents.mainFrame) return false
+  try {
+    return new URL(frame.url).origin === getTrustedAppOrigin()
+  } catch {
+    return false
+  }
+}
+
+/** 校验是否为合法的本机已存在目录（禁止传 .exe/.bat/.lnk 或 UNC 路径给 shell.openPath） */
+function isSafeLocalDirectory(dir: unknown): dir is string {
+  if (typeof dir !== 'string') return false
+  const trimmed = dir.trim()
+  if (!trimmed || trimmed.includes('\0')) return false
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false
+  try {
+    return statSync(trimmed).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** 仅允许 http/https 外部链接 */
+function isSafeExternalHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /** 显示并聚焦主窗口（若无窗口则新建）；托盘点击与二次启动共用 */
 function showMainWindow(): void {
-  if (!mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = null
     void createWindow().then(() => {
-      mainWindow?.show()
-      mainWindow?.focus()
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show()
+        mainWindow.focus()
+      }
     })
     return
   }
@@ -76,93 +141,139 @@ function startRuntime(): Promise<string> {
       MUTARK_PORT: String(port),
       MUTARK_HOST: '127.0.0.1',
       MUTARK_TOKEN: runtimeToken,
-      // dev 时渲染进程来自 Vite dev server；打包态是 file://（origin "null"）
+      // dev 时渲染进程来自 Vite dev server；否则通过受信任自定义协议 mutark://app 加载（禁止放行 Origin: null）
       MUTARK_ALLOWED_ORIGINS: process.env.MUTARK_DEV_URL
         ? new URL(process.env.MUTARK_DEV_URL).origin
-        : 'null',
+        : MUTARK_APP_ORIGIN,
+      // 打包态无系统 node 时供内置 MCP 插件与离线语音识别回退使用（优先随包 node.exe，否则 Electron 自身）
+      MUTARK_NODE_EXEC: (() => {
+        const bundled = join(process.resourcesPath, process.platform === 'win32' ? 'node.exe' : 'node')
+        return existsSync(bundled) ? bundled : process.execPath
+      })(),
     }
 
     // 打包态：运行随包附带的独立 runtime exe（无需系统 bun、不含源码）
     // 开发态：用系统 bun 直接跑 TS 源码，便于调试
+    let proc: ChildProcess
     if (app.isPackaged) {
       const exe = join(
         process.resourcesPath,
         process.platform === 'win32' ? 'mutark-runtime.exe' : 'mutark-runtime',
       )
       console.log('[mutark] spawning packaged runtime:', exe)
-      runtimeProc = spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      proc = spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     } else {
       const bunPath = resolveBun()
       const bunDir = bunPath !== 'bun' ? bunPath.replace(/[\\/][^\\/]+$/, '') : ''
       if (bunDir) env.PATH = `${bunDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`
       const script = join(app.getAppPath(), 'src', 'runtime', 'server', 'index.ts')
       console.log('[mutark] using bun:', bunPath)
-      runtimeProc = spawn(bunPath, ['run', script], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      proc = spawn(bunPath, ['run', script], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     }
+    runtimeProc = proc
 
-    let resolved = false
-    runtimeProc.stdout?.on('data', (chunk: Buffer) => {
+    let settled = false
+    const startTimer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      killProcessTree(proc)
+      if (runtimeProc === proc) runtimeProc = null
+      reject(new Error('runtime 启动超时'))
+    }, 15000)
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
       const text = chunk.toString()
       console.log('[runtime]', text.trim())
       // 只接受本机回环地址，避免被篡改的子进程输出把 UI 指向任意服务
       const m = text.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)
-      if (m && !resolved) {
-        resolved = true
+      if (m && !settled) {
+        settled = true
+        clearTimeout(startTimer)
         resolve(m[1]!)
       }
     })
-    runtimeProc.stderr?.on('data', (chunk: Buffer) => {
+    proc.stderr?.on('data', (chunk: Buffer) => {
       console.error('[runtime:err]', chunk.toString().trim())
     })
-    runtimeProc.on('exit', code => {
+    proc.on('exit', code => {
+      clearTimeout(startTimer)
       console.log('[runtime] exited', code)
-      if (!resolved) reject(new Error(`runtime exited with ${code}`))
-      else if (!isQuitting) void restartRuntime()
+      if (runtimeProc === proc) runtimeProc = null
+      if (!settled) {
+        settled = true
+        reject(new Error(`runtime exited with ${code}`))
+      } else if (!isQuitting) {
+        void restartRuntime()
+      }
     })
-
-    setTimeout(() => {
-      if (!resolved) reject(new Error('runtime 启动超时'))
-    }, 15000)
   })
 }
 
+let restartingRuntime = false
+
 /**
- * runtime 异常退出后自动重启（退避），并通知渲染进程重连。
+ * runtime 异常退出后自动重启（退避 + 单飞防重入），并通知渲染进程重连。
  * 主动退出（isQuitting）或超过重试上限时不再重启。
  */
 async function restartRuntime(): Promise<void> {
-  runtimeRestarts++
-  if (runtimeRestarts > MAX_RUNTIME_RESTARTS) {
-    console.error(`[mutark] runtime 连续退出 ${runtimeRestarts} 次，停止重启`)
-    mainWindow?.webContents.send('mutark:runtime-down')
-    return
-  }
-  const delay = runtimeRestarts * 1000
-  console.log(`[mutark] runtime 异常退出，${delay}ms 后重启（第 ${runtimeRestarts} 次）`)
-  await new Promise(r => setTimeout(r, delay))
-  if (isQuitting) return
+  if (restartingRuntime || isQuitting) return
+  restartingRuntime = true
   try {
-    runtimeBaseUrl = await startRuntime()
-    console.log('[mutark] runtime restarted at', runtimeBaseUrl)
-    mainWindow?.webContents.send('mutark:runtime-restarted', runtimeBaseUrl)
-  } catch (err) {
-    console.error('[mutark] runtime 重启失败:', err)
+    runtimeRestarts++
+    if (runtimeRestarts > MAX_RUNTIME_RESTARTS) {
+      console.error(`[mutark] runtime 连续退出 ${runtimeRestarts} 次，停止重启`)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mutark:runtime-down')
+      }
+      return
+    }
+    const delay = runtimeRestarts * 1000
+    console.log(`[mutark] runtime 异常退出，${delay}ms 后重启（第 ${runtimeRestarts} 次）`)
+    await new Promise(r => setTimeout(r, delay))
+    if (isQuitting) return
+    try {
+      runtimeBaseUrl = await startRuntime()
+      console.log('[mutark] runtime restarted at', runtimeBaseUrl)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mutark:runtime-restarted', runtimeBaseUrl)
+      }
+    } catch (err) {
+      console.error('[mutark] runtime 重启失败:', err)
+    }
+  } finally {
+    restartingRuntime = false
   }
 }
 
-/** 连同子进程树一起结束 runtime（Windows 上 proc.kill() 留不住 powershell 子进程） */
-function killRuntimeTree(): void {
-  const pid = runtimeProc?.pid
+/** 仅对仍在运行的子进程（exitCode === null）执行进程树回收，避免 PID 复用误杀 */
+function killProcessTree(proc: ChildProcess | null): void {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return
+  const pid = proc.pid
   if (!pid) return
   if (process.platform === 'win32') {
     try {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 3000,
+        windowsHide: true,
+      })
+      return
     } catch {
-      runtimeProc?.kill()
+      /* fallback */
     }
-  } else {
-    runtimeProc?.kill()
   }
+  try {
+    proc.kill()
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 连同子进程树一起结束当前 runtime（Windows 上 proc.kill() 留不住 powershell 子进程） */
+function killRuntimeTree(): void {
+  const proc = runtimeProc
+  runtimeProc = null
+  killProcessTree(proc)
 }
 
 /** 窗口状态文件（记住上次退出时的位置/大小/最大化） */
@@ -177,6 +288,55 @@ type CloseAction = 'tray' | 'quit'
 
 function closeActionPath(): string {
   return join(app.getPath('userData'), 'close-action.json')
+}
+
+function providerSecretsPath(): string {
+  return join(app.getPath('userData'), 'provider-secrets.enc.json')
+}
+
+/** 读取经系统钥匙串（Windows DPAPI / macOS Keychain / Linux libsecret）加密保存的供应商 API Key */
+function loadProviderSecretsVault(): Record<string, string> | null {
+  if (!safeStorage.isEncryptionAvailable()) return null
+  const file = providerSecretsPath()
+  if (!existsSync(file)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as { entries?: Record<string, string> }
+    const out: Record<string, string> = {}
+    if (raw?.entries && typeof raw.entries === 'object') {
+      for (const [k, enc] of Object.entries(raw.entries)) {
+        if (typeof enc !== 'string' || !enc) continue
+        try {
+          out[k] = safeStorage.decryptString(Buffer.from(enc, 'base64'))
+        } catch {
+          /* 单条损坏忽略 */
+        }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** 将供应商 API Key 用系统 safeStorage 加密落盘，避免明文保存在 localStorage */
+function saveProviderSecretsVault(secrets: unknown): boolean {
+  if (!safeStorage.isEncryptionAvailable()) return false
+  if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets)) return false
+  const entries: Record<string, string> = {}
+  for (const [k, v] of Object.entries(secrets as Record<string, unknown>)) {
+    if (typeof k !== 'string' || !k || typeof v !== 'string' || !v) continue
+    entries[k] = safeStorage.encryptString(v).toString('base64')
+  }
+  const file = providerSecretsPath()
+  const tmp = `${file}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify({ v: 1, entries }, null, 2) + '\n', { encoding: 'utf-8', mode: 0o600 })
+    renameSync(tmp, file)
+    return true
+  } catch {
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    return false
+  }
 }
 
 function loadCloseAction(): CloseAction {
@@ -259,15 +419,17 @@ async function createWindow(): Promise<void> {
   mainWindow.on('maximize', () => mainWindow?.webContents.send('mutark:win-maximized-changed', true))
   mainWindow.on('unmaximize', () => mainWindow?.webContents.send('mutark:win-maximized-changed', false))
 
-  // 开发者工具快捷键：F12 或 Ctrl+Shift+I 打开/关闭（无菜单栏时用）
-  mainWindow.webContents.on('before-input-event', (_e, input) => {
-    if (input.type !== 'keyDown') return
-    const isF12 = input.key === 'F12'
-    const isInspect = (input.control || input.meta) && input.shift && input.key.toLowerCase() === 'i'
-    if (isF12 || isInspect) {
-      mainWindow?.webContents.toggleDevTools()
-    }
-  })
+  // 开发者工具快捷键：仅开发态允许 F12 或 Ctrl+Shift+I 打开/关闭
+  if (!app.isPackaged) {
+    mainWindow.webContents.on('before-input-event', (_e, input) => {
+      if (input.type !== 'keyDown') return
+      const isF12 = input.key === 'F12'
+      const isInspect = (input.control || input.meta) && input.shift && input.key.toLowerCase() === 'i'
+      if (isF12 || isInspect) {
+        mainWindow?.webContents.toggleDevTools()
+      }
+    })
+  }
 
   // 关闭前保存窗口状态；按设置决定「最小化到托盘」还是「退出」
   const win = mainWindow
@@ -277,6 +439,9 @@ async function createWindow(): Promise<void> {
       e.preventDefault()
       win.hide() // 隐藏到托盘，进程与 runtime 继续运行
     }
+  })
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
   })
 
   // 捕获渲染进程的加载失败与 console，便于排查白屏
@@ -291,11 +456,51 @@ async function createWindow(): Promise<void> {
   if (devUrl) {
     await mainWindow.loadURL(devUrl)
   } else {
-    const indexPath = join(app.getAppPath(), 'desktop', 'dist', 'index.html')
-    await mainWindow.loadFile(indexPath)
-    console.log('[mutark] loaded', indexPath)
+    const appUrl = `${MUTARK_APP_ORIGIN}/index.html`
+    await mainWindow.loadURL(appUrl)
+    console.log('[mutark] loaded', appUrl)
   }
 }
+
+// 全局 WebContents 安全加固：拦截不受控弹窗、加固 <webview> 附加配置并约束导航协议
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  contents.on('will-attach-webview', (event, webPreferences, params) => {
+    // 仅允许主窗口挂载内置浏览器 <webview>，禁止嵌套或越权提权
+    if (!mainWindow || mainWindow.isDestroyed() || contents !== mainWindow.webContents) {
+      event.preventDefault()
+      return
+    }
+    delete webPreferences.preload
+    webPreferences.nodeIntegration = false
+    webPreferences.contextIsolation = true
+    webPreferences.sandbox = true
+    webPreferences.webSecurity = true
+    webPreferences.allowRunningInsecureContent = false
+
+    const src = typeof params.src === 'string' ? params.src.trim() : ''
+    if (src && src !== 'about:blank' && !isSafeExternalHttpUrl(src)) {
+      event.preventDefault()
+    }
+  })
+
+  contents.on('will-navigate', (event, navUrl) => {
+    if (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents) {
+      try {
+        if (new URL(navUrl).origin !== getTrustedAppOrigin()) event.preventDefault()
+      } catch {
+        event.preventDefault()
+      }
+      return
+    }
+    if (contents.getType() === 'webview') {
+      if (navUrl !== 'about:blank' && !isSafeExternalHttpUrl(navUrl)) {
+        event.preventDefault()
+      }
+    }
+  })
+})
 
 app.whenReady().then(async () => {
   // 非主实例（二次启动）：不初始化窗口/runtime，直接退出
@@ -303,58 +508,113 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
+
+  // 收紧默认 session 与内置浏览器 session 权限：默认全部拒绝，仅允许主窗口自身源的麦克风语音输入
+  const trustedOrigin = getTrustedAppOrigin()
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const isMainApp =
+      !!mainWindow &&
+      !mainWindow.isDestroyed() &&
+      webContents === mainWindow.webContents
+    let originOk = false
+    try {
+      originOk = new URL(details.requestingUrl || webContents.getURL()).origin === trustedOrigin
+    } catch {
+      originOk = false
+    }
+    const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
+    const audioOnly = !mediaTypes || (mediaTypes.length > 0 && mediaTypes.every(t => t === 'audio'))
+    if (isMainApp && originOk && permission === 'media' && audioOnly) {
+      callback(true)
+      return
+    }
+    callback(false)
+  })
+  session.fromPartition('persist:mutark-browser').setPermissionRequestHandler((_wc, _perm, callback) => {
+    callback(false)
+  })
+  // 注册受信任自定义协议 mutark://app 仅提供 desktop/dist 静态资源，防止路径穿越
+  const distDir = resolve(app.getAppPath(), 'desktop', 'dist')
+  protocol.handle('mutark', request => {
+    try {
+      const u = new URL(request.url)
+      if (u.hostname !== 'app') return new Response('Forbidden', { status: 403 })
+      let relPath = decodeURIComponent(u.pathname)
+      if (!relPath || relPath === '/') relPath = '/index.html'
+      const abs = resolve(distDir, relPath.replace(/^\/+/, ''))
+      if (abs !== distDir && !abs.startsWith(distDir + sep)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+      return net.fetch(pathToFileURL(abs).toString())
+    } catch {
+      return new Response('Bad Request', { status: 400 })
+    }
+  })
+
   // 移除顶部默认菜单栏（File/Edit/View/Window）
   Menu.setApplicationMenu(null)
-  // 暴露 runtime 基址与鉴权 token 给 renderer
-  ipcMain.handle('mutark:runtime-url', () => runtimeBaseUrl)
-  ipcMain.handle('mutark:runtime-token', () => runtimeToken)
+  // 暴露 runtime 基址与鉴权 token 给 renderer（仅限受信任主窗口帧）
+  ipcMain.handle('mutark:runtime-url', e => (isTrustedSenderFrame(e.senderFrame) ? runtimeBaseUrl : ''))
+  ipcMain.handle('mutark:runtime-token', e => (isTrustedSenderFrame(e.senderFrame) ? runtimeToken : ''))
   // 主目录（默认工作目录）
-  ipcMain.handle('mutark:home', () => homedir())
+  ipcMain.handle('mutark:home', e => (isTrustedSenderFrame(e.senderFrame) ? homedir() : ''))
   // 弹出目录选择对话框，返回选中的绝对路径
-  ipcMain.handle('mutark:pick-dir', async () => {
-    const r = await dialog.showOpenDialog(mainWindow!, { properties: ['openDirectory'] })
+  ipcMain.handle('mutark:pick-dir', async e => {
+    if (!isTrustedSenderFrame(e.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return null
+    const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
-  // 在系统文件管理器中打开目录
-  ipcMain.handle('mutark:open-dir', async (_e, dir: string) => {
-    if (!dir) return false
-    const err = await shell.openPath(dir)
+  // 在系统文件管理器中打开目录（强校验仅允许本机真实目录，防止 Windows 下执行任意文件或 UNC）
+  ipcMain.handle('mutark:open-dir', async (e, dir: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame) || !isSafeLocalDirectory(dir)) return false
+    const err = await shell.openPath(dir.trim())
     return err === '' // 空字符串表示成功
   })
   // 用系统默认浏览器打开外部链接（仅 http/https，防止任意协议）
-  ipcMain.handle('mutark:open-external', async (_e, url: string) => {
-    if (!/^https?:\/\//i.test(url)) return false
+  ipcMain.handle('mutark:open-external', async (e, url: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame) || !isSafeExternalHttpUrl(url)) return false
     await shell.openExternal(url)
     return true
   })
-  // 写系统剪贴板。打包态 renderer 是 file://(origin "null")，navigator.clipboard
-  // 会被 Permissions API 拒绝，所以复制统一走主进程 Electron clipboard。
-  ipcMain.handle('mutark:copy-text', (_e, text: unknown) => {
-    if (typeof text !== 'string' || text.length === 0) return false
+  // 写系统剪贴板
+  ipcMain.handle('mutark:copy-text', (e, text: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame) || typeof text !== 'string' || text.length === 0) return false
     clipboard.writeText(text)
     return true
   })
   // 应用版本号（侧栏底部展示）
-  ipcMain.handle('mutark:version', () => app.getVersion())
+  ipcMain.handle('mutark:version', e => (isTrustedSenderFrame(e.senderFrame) ? app.getVersion() : ''))
   // 自绘窗口控制（顶栏的 — ▢ ✕）
-  ipcMain.handle('mutark:win-minimize', () => mainWindow?.minimize())
-  ipcMain.handle('mutark:win-toggle-maximize', () => {
-    if (!mainWindow) return false
+  ipcMain.handle('mutark:win-minimize', e => {
+    if (isTrustedSenderFrame(e.senderFrame)) mainWindow?.minimize()
+  })
+  ipcMain.handle('mutark:win-toggle-maximize', e => {
+    if (!isTrustedSenderFrame(e.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return false
     if (mainWindow.isMaximized()) mainWindow.unmaximize()
     else mainWindow.maximize()
     return mainWindow.isMaximized()
   })
-  ipcMain.handle('mutark:win-close', () => mainWindow?.close())
-  ipcMain.handle('mutark:win-is-maximized', () => mainWindow?.isMaximized() ?? false)
+  ipcMain.handle('mutark:win-close', e => {
+    if (isTrustedSenderFrame(e.senderFrame)) mainWindow?.close()
+  })
+  ipcMain.handle('mutark:win-is-maximized', e => (isTrustedSenderFrame(e.senderFrame) ? (mainWindow?.isMaximized() ?? false) : false))
   // 读取/设置「关闭窗口时」的行为
-  ipcMain.handle('mutark:get-close-action', () => loadCloseAction())
-  ipcMain.handle('mutark:set-close-action', (_e, action: string) => {
+  ipcMain.handle('mutark:get-close-action', e => (isTrustedSenderFrame(e.senderFrame) ? loadCloseAction() : 'tray'))
+  ipcMain.handle('mutark:set-close-action', (e, action: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) return false
     if (action === 'tray' || action === 'quit') {
       saveCloseAction(action)
       return true
     }
     return false
   })
+  // 系统级安全存储（safeStorage）读写供应商 API Key，避免明文落盘在 localStorage
+  ipcMain.handle('mutark:load-provider-secrets', e =>
+    isTrustedSenderFrame(e.senderFrame) ? loadProviderSecretsVault() : null,
+  )
+  ipcMain.handle('mutark:save-provider-secrets', (e, secrets: unknown) =>
+    isTrustedSenderFrame(e.senderFrame) ? saveProviderSecretsVault(secrets) : false,
+  )
 
   try {
     runtimeToken = randomBytes(32).toString('hex')

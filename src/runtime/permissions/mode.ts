@@ -15,6 +15,11 @@
 export const PERMISSION_MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions', 'dontAsk'] as const
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** 运行时白名单校验，防止非法字符串通过 TS 断言绕过权限分支 */
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
+}
+
 export const PERMISSION_MODE_LABEL: Record<PermissionMode, string> = {
   default: '默认（写/执行需确认）',
   plan: '计划（只读，所有改动需审批）',

@@ -55,7 +55,13 @@ export async function handleComputerUseHttp(
   if (url.pathname === '/api/computer-use/test-screenshot' && req.method === 'POST') {
     try {
       const cfg = loadComputerUseConfig()
-      const shot = await takeScreenshot(cfg.maxScreenshotWidth)
+      if (!cfg.enabled) {
+        return json({ ok: false, error: '操作电脑功能当前未启用，请先开启后再测试截屏。' }, 403, corsHeaders)
+      }
+      if (!cfg.allowScreenshot) {
+        return json({ ok: false, error: '截屏权限已在配置中关闭。' }, 403, corsHeaders)
+      }
+      const shot = await takeScreenshot(cfg.maxScreenshotWidth, cfg)
       return json(
         {
           ok: true,

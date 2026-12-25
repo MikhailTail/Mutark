@@ -17,6 +17,8 @@ export type ToolCategory = 'read' | 'write' | 'shell'
 /** 工具执行上下文：只暴露工具真正需要的东西 */
 export interface ToolContext {
   toolUseId?: string
+  /** 本次调用已在调度层通过用户显式审批（避免 ComputerUse/BrowserUse 等工具二次重复弹窗） */
+  alreadyApproved?: boolean
   previewOutput?: (snapshot: string) => void
   /** 当前 agent 的工作目录（worktree 隔离时为 worktree 路径） */
   cwd: string

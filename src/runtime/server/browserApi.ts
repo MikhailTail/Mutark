@@ -13,6 +13,7 @@ import {
   closeManagedBrowser,
   ensureBrowserReady,
   getBrowserStatus,
+  validateBrowserExecutablePath,
 } from '../browser/controller.js'
 
 function json(data: unknown, status = 200, cors: Record<string, string> = {}): Response {
@@ -47,6 +48,13 @@ export async function handleBrowserUseHttp(
     const patch = await readJson<Partial<BrowserUseConfig>>(req)
     if (!patch || typeof patch !== 'object') {
       return json({ error: '无效的配置内容' }, 400, corsHeaders)
+    }
+    if (typeof patch.executablePath === 'string' && patch.executablePath.trim()) {
+      try {
+        patch.executablePath = validateBrowserExecutablePath(patch.executablePath)
+      } catch (err) {
+        return json({ error: (err as Error).message }, 400, corsHeaders)
+      }
     }
     const config = saveBrowserUseConfig(patch)
     const status = await getBrowserStatus(config)

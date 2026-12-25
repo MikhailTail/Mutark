@@ -7,6 +7,25 @@ export const MCP_APP_MIN_HEIGHT = 200
 export const MCP_APP_DEFAULT_HEIGHT = 480
 export const MCP_APP_MAX_INLINE_HEIGHT = 760
 
+/** 宿主强制注入到 MCP App srcDoc 的最小权限 CSP（与离线 CAD 视口一致，阻断外联/嵌套/表单外泄） */
+export const MCP_APP_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+
+/**
+ * 在 MCP App HTML 文档最前端注入宿主 CSP，防止未声明或放宽 CSP 的第三方 MCP App
+ * 继承宿主页面宽松策略，也防止通过 HTML 注释伪造 <head> 绕过注入。
+ */
+export function injectMcpAppCsp(html: string): string {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`
+  const body = html.replace(/^\uFEFF?\s*(?:<!doctype\b[^>]*>\s*)?/i, '')
+  return `<!DOCTYPE html>${meta}\n${body}`
+}
+
+/** 沙箱 srcDoc iframe（无 allow-same-origin）的合法消息来源恒为不透明源 "null"；自导航至外部站点后必须拒绝 */
+export function isAllowedMcpAppMessageOrigin(origin: string): boolean {
+  return origin === 'null'
+}
+
 export interface McpToolResultMeta {
   _meta?: Record<string, unknown>
   structuredContent?: Record<string, unknown>

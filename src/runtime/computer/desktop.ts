@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import type { ComputerUseConfig } from './config.js'
+import { sanitizedChildEnv } from '../shared/childEnv.js'
 
 export interface ComputerScreenshotResult {
   width: number
@@ -33,7 +34,7 @@ function runPowerShell(script: string, timeoutMs = 15_000): Promise<string> {
     const proc = spawn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { windowsHide: true },
+      { windowsHide: true, env: sanitizedChildEnv() },
     )
     let stdout = ''
     let stderr = ''
@@ -65,6 +66,7 @@ function runPowerShell(script: string, timeoutMs = 15_000): Promise<string> {
 }
 
 const WIN32_PREAMBLE = `
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $sig = @'
@@ -88,9 +90,22 @@ public static class MutarkDesktop {
   [StructLayout(LayoutKind.Sequential)]
   public struct INPUT { public uint type; public InputUnion U; }
 
+  // 必须包含 MOUSEINPUT（64 位下 32 字节），否则 Marshal.SizeOf(typeof(INPUT)) 为 32 而非 Win32 要求的 40 字节，SendInput 会静默失败
   [StructLayout(LayoutKind.Explicit)]
   public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
     [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public uint mouseData;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
   }
 
   [StructLayout(LayoutKind.Sequential)]
@@ -100,6 +115,13 @@ public static class MutarkDesktop {
     public uint dwFlags;
     public uint time;
     public IntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct HARDWAREINPUT {
+    public uint uMsg;
+    public ushort wParamL;
+    public ushort wParamH;
   }
 
   [DllImport("user32.dll", SetLastError = true)]
@@ -118,11 +140,14 @@ public static class MutarkDesktop {
       inputs[i * 2 + 1].U.ki.wScan = ch;
       inputs[i * 2 + 1].U.ki.dwFlags = 0x0004 | 0x0002; // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
     }
-    SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+    uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+    if (sent == 0) {
+      throw new InvalidOperationException("SendInput failed with Win32 error " + Marshal.GetLastWin32Error());
+    }
   }
 
   public static void PressVkCombo(byte[] modifiers, byte key) {
-    const KEYUP = 0x0002;
+    const uint KEYUP = 0x0002;
     foreach (byte m in modifiers) { keybd_event(m, 0, 0, UIntPtr.Zero); }
     keybd_event(key, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(35);
@@ -152,7 +177,9 @@ function ensureSupported(): void {
 
 async function assertForegroundAllowed(config: ComputerUseConfig): Promise<void> {
   if (!config.blockedTitlePatterns.length) return
-  const title = await runPowerShell(`${WIN32_PREAMBLE}\n[MutarkDesktop]::ForegroundTitle()`)
+  const title = await runPowerShell(
+    `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${WIN32_PREAMBLE}\n[MutarkDesktop]::ForegroundTitle()`,
+  )
   const lower = title.toLowerCase()
   for (const pat of config.blockedTitlePatterns) {
     if (lower.includes(pat.toLowerCase())) {
@@ -162,8 +189,9 @@ async function assertForegroundAllowed(config: ComputerUseConfig): Promise<void>
 }
 
 /** 截取主屏幕并按 maxWidth 等比缩放为 PNG base64 */
-export async function takeScreenshot(maxWidth = 1440): Promise<ComputerScreenshotResult> {
+export async function takeScreenshot(maxWidth = 1440, config?: ComputerUseConfig): Promise<ComputerScreenshotResult> {
   ensureSupported()
+  if (config) await assertForegroundAllowed(config)
   const safeMaxW = Math.min(3840, Math.max(640, Math.round(maxWidth)))
   const ps = `
 Add-Type -AssemblyName System.Windows.Forms
@@ -330,8 +358,19 @@ function keyToVk(k: string): number | null {
   return null
 }
 
-function mapKeyToSendKeys(key: string): string {
+const SENDKEYS_META_RE = /[+^%~(){}[\]]/
+
+/** 将单个非特殊按键转义为 SendKeys 语法，仅接受单个可打印 ASCII 字符 */
+function mapSinglePrintableAsciiToSendKeys(main: string): string {
+  if (!/^[\x21-\x7e]$/.test(main)) {
+    throw new Error(`不支持的按键: ${main}`)
+  }
+  return SENDKEYS_META_RE.test(main) ? `{${main}}` : main
+}
+
+export function mapKeyToSendKeys(key: string): string {
   const k = key.trim().toLowerCase()
+  if (!k) throw new Error('按键不能为空')
   const specials: Record<string, string> = {
     enter: '{ENTER}',
     return: '{ENTER}',
@@ -342,6 +381,8 @@ function mapKeyToSendKeys(key: string): string {
     bs: '{BACKSPACE}',
     delete: '{DELETE}',
     del: '{DELETE}',
+    insert: '{INSERT}',
+    ins: '{INSERT}',
     up: '{UP}',
     down: '{DOWN}',
     left: '{LEFT}',
@@ -351,12 +392,16 @@ function mapKeyToSendKeys(key: string): string {
     pageup: '{PGUP}',
     pagedown: '{PGDN}',
     space: ' ',
+    plus: '{+}',
     f1: '{F1}', f2: '{F2}', f3: '{F3}', f4: '{F4}', f5: '{F5}', f6: '{F6}',
     f7: '{F7}', f8: '{F8}', f9: '{F9}', f10: '{F10}', f11: '{F11}', f12: '{F12}',
   }
+  if (k === '+') return '{+}'
   const parts = k.split('+').map(s => s.trim()).filter(Boolean)
+  if (parts.length === 0) throw new Error('按键不能为空')
   if (parts.length === 1) {
-    return specials[parts[0]!] ?? parts[0]!
+    const only = parts[0]!
+    return specials[only] ?? mapSinglePrintableAsciiToSendKeys(only)
   }
   let prefix = ''
   const main = parts[parts.length - 1]!
@@ -366,7 +411,20 @@ function mapKeyToSendKeys(key: string): string {
     else if (mod === 'shift') prefix += '+'
     else throw new Error(`不支持的修饰键: ${mod}`)
   }
-  return prefix + (specials[main] ?? main)
+  return prefix + (specials[main] ?? mapSinglePrintableAsciiToSendKeys(main))
+}
+
+/**
+ * 构造按键执行的 PowerShell 脚本：使用 Base64 传参避免 PowerShell 5.1 Unicode 弯引号（’/‘ 等）
+ * 逃逸单引号字面量导致命令注入。
+ */
+export function buildSendKeysPowerShell(key: string): string {
+  const sendKey = mapKeyToSendKeys(key)
+  const b64 = Buffer.from(sendKey, 'utf8').toString('base64')
+  return `${WIN32_PREAMBLE}
+$keyBytes = [Convert]::FromBase64String('${b64}')
+$sendKey = [System.Text.Encoding]::UTF8.GetString($keyBytes)
+[System.Windows.Forms.SendKeys]::SendWait($sendKey)`
 }
 
 export async function pressKey(key: string, config: ComputerUseConfig): Promise<void> {
@@ -389,7 +447,6 @@ export async function pressKey(key: string, config: ComputerUseConfig): Promise<
     await runPowerShell(ps)
     return
   }
-  const sendKey = mapKeyToSendKeys(key).replace(/'/g, "''")
-  const ps = `${WIN32_PREAMBLE}\n[System.Windows.Forms.SendKeys]::SendWait('${sendKey}')`
+  const ps = buildSendKeysPowerShell(key)
   await runPowerShell(ps)
 }

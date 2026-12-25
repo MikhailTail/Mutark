@@ -6,9 +6,9 @@
  *   - project：绑定到指定 cwd（项目架构、命令、业务约定）
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
+import { readJsonSafeSync, writeJsonAtomicSync } from '../persist/atomic.js'
 
 export type MemoryScope = 'global' | 'project'
 
@@ -48,26 +48,21 @@ function normCwd(cwd?: string): string {
 
 function readMemoryFile(homeDir = homedir()): MemoryFile {
   const path = getMemoryPath(homeDir)
-  try {
-    if (!existsSync(path)) return { items: [], settings: { ...DEFAULT_MEMORY_SETTINGS } }
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<MemoryFile>
-    const items = Array.isArray(parsed.items)
-      ? parsed.items.filter(x => x && typeof x.id === 'string' && typeof x.content === 'string')
-      : []
-    const autoSave =
-      typeof parsed.settings?.autoSave === 'boolean'
-        ? parsed.settings.autoSave
-        : DEFAULT_MEMORY_SETTINGS.autoSave
-    return { items, settings: { autoSave } }
-  } catch {
-    return { items: [], settings: { ...DEFAULT_MEMORY_SETTINGS } }
-  }
+  const res = readJsonSafeSync<Partial<MemoryFile>>(path)
+  if (!res.ok) return { items: [], settings: { ...DEFAULT_MEMORY_SETTINGS } }
+  const parsed = res.data ?? {}
+  const items = Array.isArray(parsed.items)
+    ? parsed.items.filter(x => x && typeof x.id === 'string' && typeof x.content === 'string')
+    : []
+  const autoSave =
+    typeof parsed.settings?.autoSave === 'boolean'
+      ? parsed.settings.autoSave
+      : DEFAULT_MEMORY_SETTINGS.autoSave
+  return { items, settings: { autoSave } }
 }
 
 function writeMemoryFile(file: MemoryFile, homeDir = homedir()): void {
-  const path = getMemoryPath(homeDir)
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(file, null, 2), 'utf8')
+  writeJsonAtomicSync(getMemoryPath(homeDir), file)
 }
 
 export function loadMemorySettings(homeDir = homedir()): MemorySettings {

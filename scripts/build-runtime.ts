@@ -19,6 +19,9 @@ const result = await Bun.build({
   compile: {
     outfile,
   },
+  define: {
+    __MUTARK_COMPILED_RUNTIME__: 'true',
+  },
   minify: true,
 })
 

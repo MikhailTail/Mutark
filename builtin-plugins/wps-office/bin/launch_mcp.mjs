@@ -94,6 +94,8 @@ function runPowerShellAction(payload, timeoutMs = 120_000) {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       })
+      activeChildren.add(child)
+      child.once('exit', () => activeChildren.delete(child))
 
       let stderr = ''
       let stdout = ''
@@ -608,7 +610,37 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n')
 }
 
+const activeChildren = new Set()
+
+function killActiveChildren() {
+  for (const child of activeChildren) {
+    try {
+      if (process.platform === 'win32' && child.pid) {
+        const tk = spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+        tk.unref()
+      } else {
+        child.kill()
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  activeChildren.clear()
+}
+
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('close', () => {
+  killActiveChildren()
+  process.exit(0)
+})
+process.on('SIGINT', () => {
+  killActiveChildren()
+  process.exit(0)
+})
+process.on('SIGTERM', () => {
+  killActiveChildren()
+  process.exit(0)
+})
 
 rl.on('line', async line => {
   const trimmed = line.trim()

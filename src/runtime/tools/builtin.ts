@@ -7,11 +7,37 @@
  */
 
 import { z } from 'zod'
-import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises'
 import { dirname, resolve, isAbsolute, relative, sep } from 'node:path'
 import { lookup } from 'node:dns/promises'
+import { spawn } from 'node:child_process'
 import { Glob } from 'bun'
 import type { Tool, ToolResult } from './Tool.js'
+import { sanitizedChildEnv } from '../shared/childEnv.js'
+
+const MAX_READ_FILE_BYTES = 10 * 1024 * 1024
+const MAX_GREP_BYTES = 2 * 1024 * 1024
+
+function killProcTree(proc: { pid?: number; kill: () => void }): void {
+  // Windows 下先异步触发 taskkill /F /T 清理整个子进程树（不阻塞事件循环，避免与管道满缓冲死锁），
+  // 同时立即调用 proc.kill() 保证 Bun 的 proc.exited 迅速收敛
+  if (process.platform === 'win32' && proc.pid) {
+    try {
+      const tk = spawn('taskkill', ['/F', '/T', '/PID', String(proc.pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      tk.unref()
+    } catch {
+      /* fallback to proc.kill */
+    }
+  }
+  try {
+    proc.kill()
+  } catch {
+    /* ignore */
+  }
+}
 
 function toAbs(cwd: string, p: string): string {
   return isAbsolute(p) ? p : resolve(cwd, p)
@@ -102,6 +128,13 @@ export const ReadTool: Tool<{ path: string; offset?: number; limit?: number }> =
   displayName: i => `Read ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
     const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    const info = await stat(abs)
+    if (info.size > MAX_READ_FILE_BYTES) {
+      return {
+        content: `文件过大（${(info.size / (1024 * 1024)).toFixed(1)} MB，上限 ${Math.round(MAX_READ_FILE_BYTES / (1024 * 1024))} MB），请使用 Grep 搜索片段或拆解读取。`,
+        isError: true,
+      }
+    }
     const raw = await readFile(abs, 'utf-8')
     const lines = raw.split('\n')
     const start = input.offset ?? 0
@@ -154,6 +187,13 @@ export const EditTool: Tool<{ path: string; oldString: string; newString: string
   displayName: i => `Edit ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
     const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    const info = await stat(abs)
+    if (info.size > MAX_READ_FILE_BYTES) {
+      return {
+        content: `文件过大（${(info.size / (1024 * 1024)).toFixed(1)} MB，上限 ${Math.round(MAX_READ_FILE_BYTES / (1024 * 1024))} MB），请使用 Grep 搜索片段或拆解读取。`,
+        isError: true,
+      }
+    }
     const raw = await readFile(abs, 'utf-8')
     const count = raw.split(input.oldString).length - 1
     if (count === 0) {
@@ -216,22 +256,73 @@ export const GrepTool: Tool<{ pattern: string; path?: string }> = {
   displayName: i => `Grep ${i.pattern}`,
   async execute(input, ctx): Promise<ToolResult> {
     const target = await assertInsideReal(ctx.cwd, input.path ? toAbs(ctx.cwd, input.path) : ctx.cwd, ctx.allowedRoots)
+    if (ctx.signal.aborted) return { content: '已中止', isError: true }
     try {
-      // 优先用系统 rg
+      // 优先用系统 rg；响应 AbortSignal 并对输出施加流式字节上限防止 OOM
       const proc = Bun.spawn(['rg', '--line-number', '--no-heading', '-e', input.pattern, target], {
         cwd: ctx.cwd,
+        env: sanitizedChildEnv(),
         stdout: 'pipe',
         stderr: 'pipe',
       })
-      const out = await new Response(proc.stdout).text()
-      const code = await proc.exited
-      if (code === 1) return { content: '（无匹配）', isError: false }
-      if (code !== 0) {
-        const err = await new Response(proc.stderr).text()
+      const outReader = proc.stdout.getReader()
+      const errReader = proc.stderr.getReader()
+      let aborted = false
+      let capped = false
+      const stop = () => {
+        aborted = true
+        killProcTree(proc)
+        void outReader.cancel().catch(() => {})
+        void errReader.cancel().catch(() => {})
+      }
+      ctx.signal.addEventListener('abort', stop, { once: true })
+
+      const readBounded = async (reader: ReadableStreamDefaultReader<Uint8Array>, maxBytes: number): Promise<string> => {
+        const decoder = new TextDecoder()
+        let total = 0
+        let text = ''
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value) continue
+            total += value.byteLength
+            if (total > maxBytes) {
+              const keep = Math.max(0, maxBytes - (total - value.byteLength))
+              if (keep > 0) text += decoder.decode(value.subarray(0, keep), { stream: true })
+              capped = true
+              killProcTree(proc)
+              await reader.cancel().catch(() => {})
+              break
+            }
+            text += decoder.decode(value, { stream: true })
+          }
+          text += decoder.decode()
+          return text
+        } finally {
+          try { reader.releaseLock() } catch { /* ignore */ }
+        }
+      }
+
+      let out = ''
+      let err = ''
+      let code = 0
+      try {
+        ;[out, err, code] = await Promise.all([
+          readBounded(outReader, MAX_GREP_BYTES),
+          readBounded(errReader, 64 * 1024),
+          proc.exited,
+        ])
+      } finally {
+        ctx.signal.removeEventListener('abort', stop)
+      }
+      if (aborted || ctx.signal.aborted) return { content: '已中止', isError: true }
+      if (code === 1 && !capped) return { content: '（无匹配）', isError: false }
+      if (code !== 0 && !capped) {
         return { content: `rg 失败: ${err}`, isError: true }
       }
-      // 与 Bash 一致的输出上限，防止一次搜索撑爆上下文
-      return { content: truncateOutput(out.trim() || '（无匹配）'), isError: false }
+      const suffix = capped ? '\n\n... [搜索结果超过 2MB 上限已提前截断] ...' : ''
+      return { content: truncateOutput((out.trim() || '（无匹配）') + suffix), isError: false }
     } catch {
       return { content: 'grep 不可用（未找到 rg）', isError: true }
     }
@@ -253,20 +344,129 @@ export const GrepTool: Tool<{ pattern: string; path?: string }> = {
  * 说明：这只是静态检查，**不构成安全边界**——任意 shell 都能构造绕过。
  * 真正的路径约束依赖平台级沙箱；读写越界路径请使用 Read/Write（它们有 realpath 校验）。
  */
+/** 按未加引号的 shell 分隔符（&& / || / ; / | / 换行）拆分命令段 */
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = []
+  let cur = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!
+    if (quote) {
+      cur += ch
+      // 仅对转义引号 \" 做特殊处理，避免吞掉 Windows 路径分隔符 \（如 "C:\Users\..."）
+      if (ch === '\\' && quote === '"' && command[i + 1] === '"') {
+        cur += command[++i]!
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      segments.push(cur)
+      cur = ''
+      i++
+      continue
+    }
+    if (ch === '|' && command[i + 1] === '|') {
+      segments.push(cur)
+      cur = ''
+      i++
+      continue
+    }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
+      segments.push(cur)
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  if (cur) segments.push(cur)
+  return segments
+}
+
+interface ShellToken {
+  value: string
+  quoted: boolean
+}
+
+/** 将单个命令段按空白分词（保留引号内容并去除外层引号） */
+function tokenizeShellSegment(segment: string): ShellToken[] {
+  const tokens: ShellToken[] = []
+  let cur = ''
+  let quoted = false
+  let inToken = false
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!
+    if (quote) {
+      // 仅对转义引号 \" 做特殊处理，完整保留 Windows 路径中的反斜杠分隔符
+      if (ch === '\\' && quote === '"' && segment[i + 1] === '"') {
+        cur += segment[++i]!
+      } else if (ch === quote) {
+        quote = null
+      } else {
+        cur += ch
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      quoted = true
+      inToken = true
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push({ value: cur, quoted })
+        cur = ''
+        quoted = false
+        inToken = false
+      }
+      continue
+    }
+    inToken = true
+    cur += ch
+  }
+  if (inToken) tokens.push({ value: cur, quoted })
+  return tokens
+}
+
+function isAbsolutePathOutsideCwd(rawPath: string, cwd: string): boolean {
+  const p = rawPath.trim()
+  if (!p) return false
+  if (p.startsWith('\\\\') || p.startsWith('//')) return true // UNC 路径一律判为越界
+  if (process.platform === 'win32') {
+    if (!/^[A-Za-z]:[\\/]/.test(p)) return false
+  } else {
+    if (!p.startsWith('/') || p === '/') return false
+  }
+  const rel = relative(resolve(cwd), resolve(p))
+  return isRelativeEscape(rel)
+}
+
 export function detectCwdEscape(command: string, cwd: string): string | null {
-  // 粗切命令段（不处理引号内的分隔符——但 cd 只在段首才认，引号内 cd 不会在段首）
-  const segments = command.split(/&&|\|\||[;|\n]/)
-  for (const seg of segments) {
-    const trimmed = seg.trim()
-    // 段首必须是 cd 命令（允许前置 cd 后接参数）
-    const m = trimmed.match(/^cd\s+("([^"]+)"|'([^']+)'|(\S+))/i)
-    if (!m) continue
-    const target = (m[2] ?? m[3] ?? m[4] ?? '').trim()
+  for (const seg of splitShellSegments(command)) {
+    const tokens = tokenizeShellSegment(seg)
+    if (tokens.length === 0) continue
+    // 跳过前置 PowerShell 调用符 `&`
+    const idx = tokens[0]!.value === '&' ? 1 : 0
+    const cmd = (tokens[idx]?.value ?? '').toLowerCase()
+    const isDirCmd = cmd === 'cd' || cmd === 'set-location' || cmd === 'sl' || cmd === 'chdir'
+    if (!isDirCmd) continue
+    // 跳过 PowerShell 参数名（如 -Path / -LiteralPath）
+    let argIdx = idx + 1
+    if (argIdx < tokens.length && /^-(?:literal)?path$/i.test(tokens[argIdx]!.value)) argIdx++
+    const target = (tokens[argIdx]?.value ?? '').trim()
     if (!target) continue
-    if (target === '-' || target === '~' || /^~[\\/]/.test(target)) return `cd ${target}`
+    if (target === '-' || target === '~' || /^~[\\/]/.test(target)) return `${cmd} ${target}`
     const abs = isAbsolute(target) ? target : resolve(cwd, target)
     const rel = relative(cwd, abs)
-    if (rel.startsWith('..') || isAbsolute(rel)) return `cd 到工作目录之外：${target}`
+    if (isRelativeEscape(rel)) return `${cmd} 到工作目录之外：${target}`
   }
   return null
 }
@@ -274,21 +474,91 @@ export function detectCwdEscape(command: string, cwd: string): string | null {
 /**
  * 检测「虽不是 cd 越界、但可能读写 cwd 之外」的迹象。
  * 命中时权限层应强制弹确认（即使在 bypassPermissions 下也一样）。
- * 引号内的内容先剥离，避免 `git commit -m "fix .. bug"` 这类误报。
+ * 通过分词逐个检查（含带引号参数），仅对 git commit/tag -m 等消息参数豁免，防止引号绕过。
  */
 export function detectCwdEscapeRisk(command: string, cwd: string): string | null {
   if (detectCwdEscape(command, cwd)) return null // 已被硬拦截，无需重复标记
-  const stripped = command.replace(/"[^"]*"|'[^']*'/g, ' ')
-  if (/(^|[\s\\/=])\.\.([\\/\s]|$)/.test(stripped)) return '命令包含 .. 路径'
-  if (/\s-[Cc]\s+\S/.test(stripped)) return '命令使用了 -C 切换目录'
-  if (/\b(Set-Location|Push-Location|pushd|popd)\b/i.test(stripped)) return '命令包含目录切换（Set-Location/pushd）'
-  if (/\bcmd(\.exe)?\s+\/c\b/i.test(stripped)) return '命令经由 cmd /c 间接执行'
-  // 绝对路径：落在 cwd 之外才算风险
-  const absRe = process.platform === 'win32' ? /\b[A-Za-z]:[\\/][^\s"'|;]*/g : /(?:^|\s)(\/[^\s"'|;]*)/g
-  for (const m of stripped.matchAll(absRe)) {
-    const p = (m[1] ?? m[0]).trim()
-    const rel = relative(resolve(cwd), resolve(p))
-    if (rel.startsWith('..') || isAbsolute(rel)) return `命令引用了工作目录之外的绝对路径：${p}`
+
+  for (const seg of splitShellSegments(command)) {
+    const tokens = tokenizeShellSegment(seg)
+    if (tokens.length === 0) continue
+
+    const idx = tokens[0]!.value === '&' ? 1 : 0
+    const first = (tokens[idx]?.value ?? '').toLowerCase()
+    const second = (tokens[idx + 1]?.value ?? '').toLowerCase()
+
+    // 目录切换命令与别名
+    if (
+      first === 'set-location' ||
+      first === 'push-location' ||
+      first === 'pushd' ||
+      first === 'popd' ||
+      first === 'sl' ||
+      first === 'chdir'
+    ) {
+      return `命令包含目录切换（${tokens[idx]!.value}）`
+    }
+
+    // 间接命令执行（cmd /c、PowerShell iex / Invoke-Expression / -EncodedCommand）
+    if ((first === 'cmd' || first === 'cmd.exe') && tokens.some(t => /^\/[ck]$/i.test(t.value))) {
+      return '命令经由 cmd /c 间接执行'
+    }
+    if (first === 'iex' || first === 'invoke-expression') {
+      return `命令包含间接执行（${tokens[idx]!.value}）`
+    }
+    if (
+      (first === 'powershell' || first === 'powershell.exe' || first === 'pwsh' || first === 'pwsh.exe') &&
+      tokens.some(t => /^-(?:enc|encodedcommand|e)$/i.test(t.value))
+    ) {
+      return '命令包含 PowerShell 编码执行参数（-EncodedCommand）'
+    }
+
+    const isGitMsgCmd = first === 'git' && (second === 'commit' || second === 'tag' || second === 'notes')
+    const isSearchCmd = first === 'rg' || first === 'grep' || first === 'egrep' || first === 'fgrep' || first === 'findstr'
+    let skipNextAsText = false
+
+    for (let i = idx + 1; i < tokens.length; i++) {
+      const tok = tokens[i]!
+      const val = tok.value
+
+      if (skipNextAsText) {
+        skipNextAsText = false
+        continue
+      }
+      if (isGitMsgCmd && (val === '-m' || val === '--message' || val === '-F')) {
+        if (val !== '-F') skipNextAsText = true
+        continue
+      }
+      if (isGitMsgCmd && /^--message=/.test(val)) continue
+
+      // 未加引号的 -C / -c 目录切换选项
+      if (!tok.quoted && /^-[Cc]$/.test(val) && i + 1 < tokens.length) {
+        return '命令使用了 -C 切换目录'
+      }
+
+      // 子命令替换（未加单引号的 $(...) 或反引号）
+      if (!tok.quoted && (val.includes('$(') || val.includes('`'))) {
+        return '命令包含子表达式替换'
+      }
+
+      // 对 rg/grep 的第一个非选项正则模式跳过 `..` 误报，但仍检查后续路径参数
+      if (isSearchCmd && !val.startsWith('-') && i === idx + 1 && !isAbsolutePathOutsideCwd(val, cwd)) {
+        continue
+      }
+
+      // 拆出 `--flag=value` / `-Path:value` 的值部分一并检查
+      const eqIdx = val.indexOf('=')
+      const candidates = eqIdx > 0 ? [val, val.slice(eqIdx + 1)] : [val]
+      for (const cand of candidates) {
+        const clean = cand.replace(/^["']|["']$/g, '')
+        if (!clean) continue
+        if (/(^|[\\/])\.\.([\\/]|$)/.test(clean)) return '命令包含 .. 路径'
+        if (clean === '~' || /^~[\\/]/.test(clean)) return '命令引用了家目录路径'
+        if (isAbsolutePathOutsideCwd(clean, cwd)) {
+          return `命令引用了工作目录之外的绝对路径：${clean}`
+        }
+      }
+    }
   }
   return null
 }
@@ -405,6 +675,7 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
     if (ctx.signal.aborted) return { content: '已中止', isError: true }
     const proc = Bun.spawn(argv, {
       cwd: ctx.cwd,
+      env: sanitizedChildEnv(),
       stdout: 'pipe',
       stderr: 'pipe',
     })
@@ -415,11 +686,8 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
     const errReader = proc.stderr.getReader()
     let timedOut = false
     const stop = () => {
-      try {
-        proc.kill()
-      } catch {
-        /* 进程可能已退出 */
-      }
+      // Windows 上连同 PowerShell 子进程树一并回收，避免孤儿进程残留
+      killProcTree(proc)
       // 子进程可能仍持有管道，不能一直等 EOF。
       void outReader.cancel().catch(() => {})
       void errReader.cancel().catch(() => {})
@@ -503,8 +771,15 @@ async function readTodos(cwd: string): Promise<TodoItem[]> {
   }
 }
 
-async function writeTodos(cwd: string, todos: TodoItem[]): Promise<void> {
-  await writeFile(resolve(cwd, TODO_FILE), JSON.stringify(todos, null, 2) + '\n', 'utf-8')
+async function writeTodos(
+  cwd: string,
+  todos: TodoItem[],
+  allowedRoots?: string[],
+  permissionMode?: import('../permissions/mode.js').PermissionMode,
+): Promise<void> {
+  // 校验真实路径，阻止工作区内的符号链接 .mutark-todos.json 指向目录外覆写任意文件
+  const abs = await assertInsideReal(cwd, resolve(cwd, TODO_FILE), allowedRoots, permissionMode)
+  await writeFile(abs, JSON.stringify(todos, null, 2) + '\n', 'utf-8')
 }
 
 type TodoInput = { todos: TodoItem[] }
@@ -527,7 +802,7 @@ export const TodoWriteTool: Tool<TodoInput> = {
   }),
   displayName: i => `TodoWrite (${i.todos.length} 项)`,
   async execute(input, ctx): Promise<ToolResult> {
-    await writeTodos(ctx.cwd, input.todos)
+    await writeTodos(ctx.cwd, input.todos, ctx.allowedRoots, ctx.permissionMode)
     // 推给 UI 活动面板（最佳努力，失败不影响工具结果）
     try {
       ctx.emitTodo?.(input.todos)
@@ -572,8 +847,11 @@ function htmlToText(html: string): string {
 
 type WebFetchInput = { url: string; maxChars?: number }
 
+const WEBFETCH_TIMEOUT_MS = 30_000
+const WEBFETCH_MAX_BYTES = 5 * 1024 * 1024
+
 /** IPv4 是否为回环/私网/链路本地/保留地址（SSRF 防护） */
-function isBlockedIPv4(ip: string): boolean {
+export function isBlockedIPv4(ip: string): boolean {
   const p = ip.split('.').map(Number)
   if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
   const [a, b] = p as [number, number, number, number]
@@ -586,14 +864,101 @@ function isBlockedIPv4(ip: string): boolean {
   return false
 }
 
-/** IPv6 是否为回环/链路本地/唯一本地地址 */
-function isBlockedIPv6(ip: string): boolean {
-  const n = ip.toLowerCase()
-  if (n === '::1' || n === '::') return true
-  if (n.startsWith('fe80:') || n.startsWith('fc') || n.startsWith('fd')) return true
-  // IPv4 映射地址（::ffff:127.0.0.1）按内嵌的 IPv4 判定
-  const mapped = n.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-  if (mapped) return isBlockedIPv4(mapped[1]!)
+/** 将 IPv6 文本解析为 8 个 16-bit 段（支持 :: 压缩与尾部 IPv4 混合格式）；非法返回 null */
+function parseIPv6Hextets(raw: string): number[] | null {
+  const s = raw.trim().toLowerCase()
+  if (!s || s.includes('%')) return null // 含 zone id（链路本地接口作用域）直接拒绝
+  let headStr = s
+  let v4Tail: [number, number] | null = null
+  const lastColon = s.lastIndexOf(':')
+  if (lastColon !== -1 && s.slice(lastColon + 1).includes('.')) {
+    const v4Part = s.slice(lastColon + 1)
+    const octets = v4Part.split('.').map(Number)
+    if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null
+    v4Tail = [(octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!]
+    headStr = s.slice(0, lastColon)
+    if (headStr.endsWith(':')) headStr += '' // 保留 ::
+    else if (!headStr) return null
+  }
+
+  const targetLen = v4Tail ? 6 : 8
+  const dbl = headStr.split('::')
+  if (dbl.length > 2) return null
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return []
+    const segs = part.split(':')
+    const nums: number[] = []
+    for (const seg of segs) {
+      if (!/^[0-9a-f]{1,4}$/.test(seg)) return null
+      nums.push(parseInt(seg, 16))
+    }
+    return nums
+  }
+
+  let hextets: number[]
+  if (dbl.length === 2) {
+    const left = parsePart(dbl[0]!)
+    const right = parsePart(dbl[1]!)
+    if (!left || !right) return null
+    const missing = targetLen - (left.length + right.length)
+    if (missing < 1) return null
+    hextets = [...left, ...new Array<number>(missing).fill(0), ...right]
+  } else {
+    const all = parsePart(dbl[0]!)
+    if (!all || all.length !== targetLen) return null
+    hextets = all
+  }
+  if (v4Tail) hextets.push(v4Tail[0], v4Tail[1])
+  return hextets.length === 8 ? hextets : null
+}
+
+function hextetsToIPv4(hi: number, lo: number): string {
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`
+}
+
+/** IPv6 是否为回环/链路本地/唯一本地/映射内网/组播/保留地址（兼容 WHATWG 十六进制规范化） */
+export function isBlockedIPv6(ip: string): boolean {
+  const h = parseIPv6Hextets(ip)
+  if (!h) return true // 无法解析一律 fail-closed
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number]
+
+  // ::/128 未指定 与 ::1/128 回环
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0 && h6 === 0 && (h7 === 0 || h7 === 1)) {
+    return true
+  }
+  // ::ffff:0:0/96（IPv4 映射，同时覆盖 ::ffff:127.0.0.1 与 WHATWG 十六进制 ::ffff:7f00:1）
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff) {
+    return isBlockedIPv4(hextetsToIPv4(h6, h7))
+  }
+  // ::ffff:0:0:0/96（IPv4 翻译）
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+    return isBlockedIPv4(hextetsToIPv4(h6, h7))
+  }
+  // ::/96（旧 IPv4 兼容）
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return isBlockedIPv4(hextetsToIPv4(h6, h7))
+  }
+  // 64:ff9b::/96 与 64:ff9b:1::/48（NAT64）
+  if (h0 === 0x0064 && h1 === 0xff9b) {
+    if (h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) return isBlockedIPv4(hextetsToIPv4(h6, h7))
+    if (h2 === 0x0001) return true
+  }
+  // 2002::/16（6to4 隧道内嵌 IPv4）
+  if (h0 === 0x2002) {
+    return isBlockedIPv4(hextetsToIPv4(h1, h2))
+  }
+  // 100::/64（丢弃前缀）
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true
+  // fc00::/7（唯一本地 ULA）
+  if ((h0 & 0xfe00) === 0xfc00) return true
+  // fe80::/10（链路本地，覆盖 fe80:..febf:）与 fec0::/10（旧站点本地）
+  if ((h0 & 0xffc0) === 0xfe80 || (h0 & 0xffc0) === 0xfec0) return true
+  // ff00::/8（组播）
+  if ((h0 & 0xff00) === 0xff00) return true
+  // 2001:db8::/32（文档保留）与 2001:0::/32（Teredo 隧道）
+  if (h0 === 0x2001 && (h1 === 0x0db8 || h1 === 0x0000)) return true
+
   return false
 }
 
@@ -611,8 +976,13 @@ export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new Error(`仅允许 http/https，拒绝 ${u.protocol} 协议`)
   }
-  const host = u.hostname.replace(/^\[|\]$/g, '')
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
     throw new Error(`拒绝访问本地域名: ${host}`)
   }
   const numeric = host.includes(':') ? [{ address: host }] : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? [{ address: host }] : null
@@ -623,6 +993,46 @@ export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
     if (blocked) throw new Error(`拒绝访问内网/保留地址: ${host} (${a.address})`)
   }
   return u
+}
+
+/** 流式读取响应文本并强制限制最大字节数，防止超大响应导致 OOM */
+async function readBoundedText(resp: Response, maxBytes: number): Promise<{ text: string; truncatedBytes: boolean }> {
+  const declared = Number(resp.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes * 4) {
+    await resp.body?.cancel().catch(() => {})
+    throw new Error(`响应体过大（${Math.round(declared / (1024 * 1024))} MB，上限 ${Math.round(maxBytes / (1024 * 1024))} MB）`)
+  }
+  if (!resp.body) return { text: '', truncatedBytes: false }
+  const reader = resp.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  let truncatedBytes = false
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      if (total + value.byteLength > maxBytes) {
+        const remain = maxBytes - total
+        if (remain > 0) chunks.push(value.subarray(0, remain))
+        total = maxBytes
+        truncatedBytes = true
+        await reader.cancel().catch(() => {})
+        break
+      }
+      chunks.push(value)
+      total += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return { text: new TextDecoder('utf-8', { fatal: false }).decode(merged), truncatedBytes }
 }
 
 export const WebFetchTool: Tool<WebFetchInput> = {
@@ -638,19 +1048,21 @@ export const WebFetchTool: Tool<WebFetchInput> = {
   displayName: i => `WebFetch ${i.url}`,
   async execute(input, ctx): Promise<ToolResult> {
     const maxChars = Math.min(input.maxChars ?? 20_000, 100_000)
-    // 手动跟随重定向（最多 5 跳），每一跳都重新做 SSRF 校验
+    // 手动跟随重定向（最多 5 跳），每一跳都重新做 SSRF 校验并施加单跳超时
     let current = input.url
     let resp: Response | null = null
     try {
       for (let hop = 0; hop <= 5; hop++) {
         await assertPublicHttpUrl(current)
+        const hopSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(WEBFETCH_TIMEOUT_MS)])
         const r = await fetch(current, {
-          signal: ctx.signal,
+          signal: hopSignal,
           headers: { 'User-Agent': 'Mutark/1.0 (+https://github.com/mutark/mutark)' },
           redirect: 'manual',
         })
         if (r.status >= 300 && r.status < 400) {
           const loc = r.headers.get('location')
+          await r.body?.cancel().catch(() => {})
           if (!loc) return { content: `HTTP ${r.status} 重定向但缺少 Location`, isError: true }
           if (hop === 5) return { content: '重定向次数过多（>5）', isError: true }
           current = new URL(loc, current).href
@@ -663,18 +1075,24 @@ export const WebFetchTool: Tool<WebFetchInput> = {
       return { content: `请求失败: ${err?.message ?? err}`, isError: true }
     }
     if (!resp || !resp.ok) {
+      await resp?.body?.cancel().catch(() => {})
       return { content: `HTTP ${resp?.status ?? '?'} ${resp?.statusText ?? ''}`.trim(), isError: true }
     }
     const contentType = resp.headers.get('content-type') ?? ''
-    let body: string
-    if (contentType.includes('text/html')) {
-      const html = await resp.text()
-      body = htmlToText(html)
-    } else {
-      body = await resp.text()
+    let rawText: string
+    let truncatedBytes = false
+    try {
+      const read = await readBoundedText(resp, WEBFETCH_MAX_BYTES)
+      rawText = read.text
+      truncatedBytes = read.truncatedBytes
+    } catch (err: any) {
+      return { content: `读取响应失败: ${err?.message ?? err}`, isError: true }
     }
+    let body = contentType.includes('text/html') ? htmlToText(rawText) : rawText
     if (body.length > maxChars) {
       body = body.slice(0, maxChars) + `\n\n... [内容过长，已截断 ${body.length - maxChars} 字符]`
+    } else if (truncatedBytes) {
+      body += `\n\n... [原始响应超过 ${Math.round(WEBFETCH_MAX_BYTES / (1024 * 1024))} MB 上限，已截断]`
     }
     return { content: `URL: ${input.url}\n\n${body}`, isError: false }
   },

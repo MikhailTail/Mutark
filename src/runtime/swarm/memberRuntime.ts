@@ -74,6 +74,10 @@ export class MemberRuntime {
     this.permissionMode = mode
   }
 
+  setModelClient(client: ModelClient): void {
+    this.deps.modelClient = client
+  }
+
   setContextLimit(contextWindow: number): void {
     if (contextWindow > 0) this.contextWindow = contextWindow
   }
@@ -132,6 +136,7 @@ export class MemberRuntime {
           : undefined,
         requestPermission: req => deps.requestPermission({ ...req, agentId }),
         permissionMode: this.permissionMode,
+        getPermissionMode: () => this.permissionMode,
         emit: e => {
           if (e.type === 'status') {
             if (e.status === 'failed' || e.status === 'interrupted') {

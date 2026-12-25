@@ -51,7 +51,8 @@ export const MemoryTool: Tool<MemoryInput> = {
         }
       }
       case 'list': {
-        const items = loadMemories()
+        // 按当前 cwd 作用域隔离（仅返回全局记忆 + 当前项目记忆，防止跨项目泄露）
+        const items = searchMemories('', ctx.cwd)
         return {
           isError: false,
           content: items.length ? JSON.stringify(items, null, 2) : '当前没有保存任何记忆。',

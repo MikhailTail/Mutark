@@ -13,9 +13,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, extname, join } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { UserInputQueue, type QueuedUserInput } from './UserInputQueue.js'
 import type { QueueSnapshot, UserMessagePayload } from '../shared/events.js'
 import type { ChatMessage, ContentBlock, ModelClient } from '../proxy/types.js'
@@ -68,6 +68,26 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | nul
  */
 const TEXT_EXT_RE = /\.(txt|md|markdown|json|jsonc|ya?ml|toml|ini|conf|cfg|xml|csv|tsv|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|py|go|rs|java|kt|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|log|svg|env|gitignore|editorconfig)$/i
 const MAX_INLINE_TEXT_CHARS = 120_000
+const MAX_ATTACHMENT_DATA_URL_BYTES = 20 * 1024 * 1024
+
+/** 校验客户端传入的 att.path 经 realpath 解析后严格位于受控 uploadDir 内且为普通文件，防任意文件读 */
+function resolveSafeUploadedAttachment(attPath: string, uploadDir?: string): { realPath: string; size: number } | null {
+  if (!uploadDir || !attPath || attPath.includes('\0')) return null
+  try {
+    if (!existsSync(uploadDir) || !existsSync(attPath)) return null
+    const rootReal = realpathSync(uploadDir)
+    const fileReal = realpathSync(attPath)
+    const rel = relative(rootReal, fileReal)
+    if (!rel || rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+      return null
+    }
+    const st = statSync(fileReal)
+    if (!st.isFile()) return null
+    return { realPath: fileReal, size: st.size }
+  } catch {
+    return null
+  }
+}
 
 function isLikelyBinary(buf: Buffer): boolean {
   const sample = buf.subarray(0, Math.min(buf.length, 4096))
@@ -108,17 +128,20 @@ export function buildUserContentBlocks(
       const name = att.name ?? '未命名'
       const ext = extname(name).replace(/^\./, '').toUpperCase() || 'FILE'
 
-      // 已通过 /api/uploads 流式落盘的大文件/非图片附件（避免 base64 撑爆内存与 events.jsonl）
+      // 已通过 /api/uploads 流式落盘的大文件/非图片附件（强校验必须落在当前会话 uploadDir 内，且不信客户端 att.size）
       if (typeof att.path === 'string' && att.path.length > 0) {
+        const verified = resolveSafeUploadedAttachment(att.path, uploadDir)
+        if (!verified) {
+          textParts.push(`【已忽略非法或不可访问的附件路径：${name}】`)
+          continue
+        }
         const mt = (att.mimeType || '').toLowerCase()
-        const fileSize = typeof att.size === 'number'
-          ? att.size
-          : (() => { try { return statSync(att.path!).size } catch { return 0 } })()
+        const fileSize = verified.size
         const extLooksText = TEXT_EXT_RE.test(name)
         const mimeLooksText = mt.startsWith('text/') || /json|xml|javascript|typescript|yaml|csv|markdown|x-sh|svg/.test(mt)
-        if ((extLooksText || mimeLooksText) && fileSize > 0 && fileSize <= 2 * 1024 * 1024 && existsSync(att.path)) {
+        if ((extLooksText || mimeLooksText) && fileSize > 0 && fileSize <= 2 * 1024 * 1024) {
           try {
-            const buf = readFileSync(att.path)
+            const buf = readFileSync(verified.realPath)
             if (!isLikelyBinary(buf)) {
               const raw = buf.toString('utf-8')
               const body =
@@ -134,7 +157,7 @@ export function buildUserContentBlocks(
         }
         textParts.push([
           `【已附加文件：${name}（${ext}${fileSize > 0 ? ` · ${fmtByteSize(fileSize)}` : ''}）】`,
-          `已保存到：${att.path}`,
+          `已保存到：${verified.realPath}`,
           '此文件为二进制或大文件，未直接展开原始内容以避免乱码或内存溢出；如需查看或处理请使用相应工具读取。',
         ].join('\n'))
         continue
@@ -143,6 +166,11 @@ export function buildUserContentBlocks(
       if (typeof att.dataUrl !== 'string') continue
       const parsed = parseDataUrl(att.dataUrl)
       if (!parsed) continue
+      const decodedBytes = Math.floor((parsed.data.length * 3) / 4)
+      if (decodedBytes > MAX_ATTACHMENT_DATA_URL_BYTES) {
+        textParts.push(`【已跳过过大附件：${name}（超过 20 MB 上限）】`)
+        continue
+      }
       const mt = (att.mimeType || parsed.mimeType || '').toLowerCase()
 
       if (mt.startsWith('image/')) {
@@ -210,6 +238,8 @@ export function buildUserContentBlocks(
 
 export interface SessionRunnerOptions {
   sessionId: string
+  /** 可选数据根目录（缺省自动从 eventLog.path 推导或回退 ~/.mutark） */
+  baseDir?: string
   cwd: string
   modelClient: ModelClient
   tools: Tool<any>[]
@@ -266,8 +296,6 @@ export class SessionRunner {
       request: PermissionRequestPayload
     }
   >()
-  /** 用户在上下文恢复前点"拒绝"时，记录已拒绝的 requestId（避免恢复逻辑复活它） */
-  private declinedRequests = new Set<string>()
   /** 挂起的用户提问（AskUserQuestion） */
   private pendingQuestions = new Map<
     string,
@@ -316,7 +344,15 @@ export class SessionRunner {
 
   constructor(private opts: SessionRunnerOptions) {
     const queuePath = typeof opts.eventLog.path === 'string' ? join(dirname(opts.eventLog.path), 'pending-inputs.json') : undefined
-    this.users = new UserInputQueue(queuePath)
+    let queue: UserInputQueue
+    try {
+      queue = new UserInputQueue(queuePath)
+    } catch (err) {
+      // 损坏队列文件时保留原文件并降级为内存队列，绝不阻断历史会话打开与恢复
+      console.warn('[mutark] 待发输入队列文件损坏，已保留原文件并降级为空队列:', (err as Error).message)
+      queue = new UserInputQueue()
+    }
+    this.users = queue
     if (this.users.size) this.users.paused = true
     this.permissionMode = opts.permissionMode ?? 'default'
     this.model = opts.model
@@ -415,7 +451,7 @@ export class SessionRunner {
         flushToolResults()
         const p = e.payload as { text?: string; attachments?: UserAttachment[] }
         if (typeof p.text === 'string') {
-          this.messages.push({ role: 'user', content: buildUserContentBlocks(p.text, p.attachments) })
+          this.messages.push({ role: 'user', content: buildUserContentBlocks(p.text, p.attachments, this.getUploadDir()) })
         }
       } else if (e.type === 'assistant_message') {
         flushToolResults()
@@ -439,6 +475,11 @@ export class SessionRunner {
     return this.running
   }
 
+  /** 读取当前会话的权限模式 */
+  getPermissionMode(): import('../permissions/mode.js').PermissionMode {
+    return this.permissionMode
+  }
+
   /** 注册回合结束钩子（Swarm 协调者状态同步） */
   onTurnEnd(fn: (outcome: AgentTurnOutcome) => void): () => void {
     this.turnEndHooks.add(fn)
@@ -447,6 +488,21 @@ export class SessionRunner {
 
   async sendUserMessage(text: string, attachments?: UserAttachment[], skill?: { name: string }, displayText?: string, id: string = randomUUID()): Promise<void> {
     if (this.closed) throw new Error('会话已关闭')
+    // 空闲且无排队/暂停时直消，免去每次对话两次同步 fsync
+    if (!this.running && !this.pumping && !this.users.paused && this.users.size === 0) {
+      const direct: QueuedUserInput = { id, text, attachments, skill, displayText }
+      if (!this.users.consumeDirect(direct)) return
+      this.pumping = true
+      try {
+        await this.runTurnTracked(direct)
+      } finally {
+        this.pumping = false
+      }
+      if (!this.closed && (this.users.size > 0 || this.inputQueue.length > 0)) {
+        await this.pumpQueue()
+      }
+      return
+    }
     if (!this.users.add({ id, text, attachments, skill, displayText })) {
       this.publishQueue()
       return
@@ -575,10 +631,20 @@ export class SessionRunner {
     return turn
   }
 
+  private getUploadDir(): string {
+    const safeSid = this.opts.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
+    const resolvedBase =
+      this.opts.baseDir ||
+      (typeof this.opts.eventLog.path === 'string'
+        ? dirname(dirname(dirname(this.opts.eventLog.path)))
+        : join(homedir(), '.mutark'))
+    return join(resolvedBase, 'uploads', safeSid)
+  }
+
   /** 追加并展示用户输入；预输入队列与 Swarm 内部消息都走这一入口。 */
   private appendInput(input: TurnInput): void {
     const { text } = input
-    const uploadDir = join(homedir(), '.mutark', 'uploads', this.opts.sessionId)
+    const uploadDir = this.getUploadDir()
     this.messages.push({ role: 'user', content: buildUserContentBlocks(text, input.attachments, uploadDir) })
     const payload: UserMessagePayload = {
       ...(input.id ? { queueId: input.id } : {}),
@@ -672,15 +738,17 @@ export class SessionRunner {
         signal: this.abortController.signal,
       })
     } catch (err) {
-      turnOutcome = { kind: 'failed', detail: (err as Error).message }
+      const detail = (err as Error).message || String(err)
+      turnOutcome = { kind: 'failed', detail }
       console.error('[mutark] 回合执行异常:', err)
+      this.enqueueEmit('status', { status: 'failed', detail })
     } finally {
       this.opts.externalSignal?.removeEventListener('abort', onExternalAbort)
-      // 等待所有排队的事件落盘完成，保证 sendUserMessage 返回时事件已写全
-      await this.emitChain
+      // 先复位运行态，再等待排队的事件落盘，避免 emitChain 异常导致会话永久卡死在 busy
       this.running = false
       this.interruptedEmittedThisTurn = false
       this.abortController = null
+      await this.emitChain.catch(() => {})
       for (const fn of this.turnEndHooks) {
         try {
           fn(turnOutcome)
@@ -706,17 +774,19 @@ export class SessionRunner {
       this.pendingPermissions.delete(id)
       this.enqueueEmit('permission_resolved', { requestId: id, allowed: false })
     }
-    // 释放挂起的用户提问
+    // 释放挂起的用户提问（补发 ask_user_resolved 避免前端残留僵尸弹窗）
     for (const [id, pending] of this.pendingQuestions) {
       clearTimeout(pending.timer)
       pending.resolve({ answers: [], cancelled: true })
       this.pendingQuestions.delete(id)
+      this.enqueueEmit('ask_user_resolved', { requestId: id })
     }
-    // 释放挂起的计划审批
+    // 释放挂起的计划审批（补发 plan_approval_resolved 避免前端残留僵尸弹窗）
     for (const [id, pending] of this.pendingPlans) {
       clearTimeout(pending.timer)
       pending.resolve({ approved: false, feedback: '用户中止' })
       this.pendingPlans.delete(id)
+      this.enqueueEmit('plan_approval_resolved', { requestId: id, approved: false })
     }
     // 兜底：若 loop 未能及时上报 interrupted，立即补发一次让 UI 复位（并用标志去重）
     if (!this.interruptedEmittedThisTurn) {
@@ -728,8 +798,7 @@ export class SessionRunner {
   /** UI 回传权限响应 */
   resolvePermission(resp: PermissionResponsePayload): void {
     // 非本 runner 当前等待的请求（如重放出的历史请求、或已超时被清理）：
-    // 记录用户的拒绝决定，并照常落一条 resolved，避免再次出现。
-    if (resp.allowed === false) this.declinedRequests.add(resp.requestId)
+    // 照常落一条 resolved，避免重放再次出现。
     const pending = this.pendingPermissions.get(resp.requestId)
     if (!pending) {
       this.enqueueEmit('permission_resolved', { requestId: resp.requestId, allowed: resp.allowed })
@@ -782,6 +851,9 @@ export class SessionRunner {
     input: Record<string, unknown>
     agentId?: string
   }): Promise<{ allowed: boolean; updatedInput?: Record<string, unknown>; denyMessage?: string }> {
+    if (this.closed) {
+      return Promise.resolve({ allowed: false, denyMessage: '会话已关闭' })
+    }
     const requestId = randomUUID()
     const timeout = this.opts.permissionTimeoutMs ?? 5 * 60_000
     const deadline = Date.now() + timeout
@@ -814,12 +886,16 @@ export class SessionRunner {
   requestAskUser(req: {
     questions: Array<{ question: string; header?: string; options?: Array<{ label: string; description?: string }>; multiSelect?: boolean }>
   }): Promise<{ answers: Array<{ question: string; answer: string }>; cancelled?: boolean; images?: AskImage[] }> {
+    if (this.closed) {
+      return Promise.resolve({ answers: [], cancelled: true })
+    }
     const requestId = randomUUID()
     const timeout = 10 * 60_000
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         this.pendingQuestions.delete(requestId)
         resolve({ answers: [], cancelled: true })
+        this.enqueueEmit('ask_user_resolved', { requestId })
       }, timeout)
       const payload: AskUserRequestPayload = { requestId, questions: req.questions }
       this.pendingQuestions.set(requestId, { resolve, timer, request: payload })
@@ -879,12 +955,16 @@ export class SessionRunner {
 
   /** 提交计划待审批（ExitPlanMode）：挂起等待用户批复 */
   private requestPlanApproval(plan: string): Promise<{ approved: boolean; feedback?: string }> {
+    if (this.closed) {
+      return Promise.resolve({ approved: false, feedback: '会话已关闭' })
+    }
     const requestId = randomUUID()
     const timeout = 30 * 60_000
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         this.pendingPlans.delete(requestId)
         resolve({ approved: false, feedback: '计划审批超时' })
+        this.enqueueEmit('plan_approval_resolved', { requestId, approved: false })
       }, timeout)
       this.pendingPlans.set(requestId, { resolve, timer })
       this.enqueueEmit('plan_approval_request', { requestId, plan })
@@ -943,9 +1023,13 @@ export class SessionRunner {
         })
         break
       case 'model_request': {
-        if (e.usage?.inputTokens) {
-          // 以真实输入 token 作为上下文用量基准（含历史 + 系统 + 工具 schema）
-          this.lastInputTokens = e.usage.inputTokens
+        const totalInput =
+          (e.usage?.inputTokens ?? 0) +
+          (e.usage?.cacheReadTokens ?? 0) +
+          (e.usage?.cacheWriteTokens ?? 0)
+        if (totalInput > 0) {
+          // 以真实总输入 token（含 Anthropic prompt caching 的 cacheRead/cacheWrite）作为上下文用量基准
+          this.lastInputTokens = totalInput
           this.lastEstimateAtRequest = this.estimateUsedTokens()
         }
         this.enqueueEmit('model_request', {
@@ -955,7 +1039,7 @@ export class SessionRunner {
           usage: e.usage,
           error: e.error,
         })
-        if (e.usage?.inputTokens) this.emitContextUsage()
+        if (totalInput > 0) this.emitContextUsage()
         break
       }
       case 'context_compacted':
@@ -968,11 +1052,21 @@ export class SessionRunner {
     }
   }
 
-  /** 把一次事件发射追加到串行链，保证 seq 顺序与落盘完成 */
+  /** 把一次事件发射追加到串行链，保证 seq 顺序与落盘完成；内部隔离异常防止毒化整条链 */
   private enqueueEmit(type: MutarkEvent['type'], payload: unknown): void {
-    this.emitChain = this.emitChain.then(async () => {
-      const event = await this.opts.eventLog.append(type, payload)
-      this.opts.onEvent(event)
-    })
+    this.emitChain = this.emitChain
+      .then(async () => {
+        try {
+          const event = await this.opts.eventLog.append(type, payload)
+          try {
+            this.opts.onEvent(event)
+          } catch (err) {
+            console.error('[mutark] onEvent 回调异常:', err)
+          }
+        } catch (err) {
+          console.error('[mutark] 事件落盘失败:', err)
+        }
+      })
+      .catch(() => {})
   }
 }

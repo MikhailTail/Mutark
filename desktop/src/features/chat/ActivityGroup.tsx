@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import type { ChatItem } from '../../stores/sessionStore'
 import { activityStatus, activityTiming, activityTitle } from './activityGroupModel'
 import { ElapsedTime, ToolCallRow, ToolDetails } from './ToolCallRow'
+import { McpAppFrame } from './McpAppFrame'
 import { formatDuration } from './toolPresentation'
 import './activity.css'
 
@@ -15,6 +16,9 @@ export function ActivityGroup({ items, live }: { items: ChatItem[]; live: boolea
   const expanded = choice && choice.id === firstId ? choice.expanded : live
   if (!items.length) return null
   const title = activityTitle(items)
+  // 将 MCP App 交互视图（如 CAD 3D 视口）提升至折叠区外常驻展示，
+  // 避免单工具分支（items.length === 1）跳过 ToolCallRow 不渲染，也避免回合结束后折叠卸载视口。
+  const mcpAppItems = items.filter(it => it.result && (it.toolName ?? '').startsWith('mcp__'))
   return (
     <section className="activity-group" aria-label="工具活动">
       <button
@@ -33,10 +37,18 @@ export function ActivityGroup({ items, live }: { items: ChatItem[]; live: boolea
         {timing.durationMs != null && <span className="activity-duration">{formatDuration(timing.durationMs)}</span>}
         <span className={`activity-chevron${expanded ? ' open' : ''}`} aria-hidden>›</span>
       </button>
+      {mcpAppItems.map(item => (
+        <McpAppFrame
+          key={`app-${item.id}`}
+          toolName={item.toolName!}
+          input={(item.input ?? {}) as Record<string, unknown>}
+          result={item.result!}
+        />
+      ))}
       {expanded && (
         <div id={detailsId} className="activity-details">
           {items.length === 1 ? <ToolDetails item={items[0]!} /> : items.map(item => (
-            <ToolCallRow key={item.id} item={item} live={live} />
+            <ToolCallRow key={item.id} item={item} live={live} hideMcpApp />
           ))}
         </div>
       )}

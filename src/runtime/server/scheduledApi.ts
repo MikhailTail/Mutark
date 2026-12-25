@@ -10,7 +10,15 @@
 
 import type { ScheduledTaskService } from '../scheduled/store.js'
 import type { ProviderConfig } from '../proxy/provider.js'
-import type { PermissionMode } from '../permissions/mode.js'
+import { isPermissionMode, type PermissionMode } from '../permissions/mode.js'
+
+function safeDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return null
+  }
+}
 
 function json(data: unknown, status = 200, cors: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -38,6 +46,9 @@ export async function handleScheduledTasksHttp(
     } catch {
       return json({ error: '无效 JSON' }, 400, corsHeaders)
     }
+    if (body.permissionMode !== undefined && !isPermissionMode(body.permissionMode)) {
+      return json({ error: `无效的权限模式: ${String(body.permissionMode)}` }, 400, corsHeaders)
+    }
     try {
       const task = service.create({
         name: String(body.name ?? ''),
@@ -57,7 +68,8 @@ export async function handleScheduledTasksHttp(
 
   const runMatch = url.pathname.match(/^\/api\/scheduled-tasks\/([^/]+)\/run$/)
   if (runMatch && req.method === 'POST') {
-    const id = decodeURIComponent(runMatch[1]!)
+    const id = safeDecode(runMatch[1]!)
+    if (!id) return json({ error: '无效的任务 ID' }, 400, corsHeaders)
     let body: { provider?: ProviderConfig } = {}
     try {
       body = (await req.json()) as { provider?: ProviderConfig }
@@ -70,13 +82,17 @@ export async function handleScheduledTasksHttp(
 
   const itemMatch = url.pathname.match(/^\/api\/scheduled-tasks\/([^/]+)$/)
   if (itemMatch) {
-    const id = decodeURIComponent(itemMatch[1]!)
+    const id = safeDecode(itemMatch[1]!)
+    if (!id) return json({ error: '无效的任务 ID' }, 400, corsHeaders)
     if (req.method === 'PATCH') {
       let body: Record<string, unknown>
       try {
         body = (await req.json()) as Record<string, unknown>
       } catch {
         return json({ error: '无效 JSON' }, 400, corsHeaders)
+      }
+      if (body.permissionMode !== undefined && !isPermissionMode(body.permissionMode)) {
+        return json({ error: `无效的权限模式: ${String(body.permissionMode)}` }, 400, corsHeaders)
       }
       try {
         const task = service.update(id, {

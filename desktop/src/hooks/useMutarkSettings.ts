@@ -122,6 +122,58 @@ export function useMutarkSettings(baseUrl: string) {
   const [modelOptions, setModelOptions] = useState<string[]>([])
   const [busy, setBusy] = useState<'models' | 'test' | null>(null)
   const [probeMsg, setProbeMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  // Electron 环境使用主进程 safeStorage 加密保存 apiKey，绝不明文落盘在 localStorage
+  const hasHostVault =
+    typeof window !== 'undefined' &&
+    typeof window.mutarkHost?.loadProviderSecrets === 'function' &&
+    typeof window.mutarkHost?.saveProviderSecrets === 'function'
+  const [vaultReady, setVaultReady] = useState(!hasHostVault)
+  const [vaultEnabled, setVaultEnabled] = useState(false)
+
+  useEffect(() => {
+    if (!hasHostVault) return
+    let cancelled = false
+    void window.mutarkHost!.loadProviderSecrets!()
+      .then(vault => {
+        if (cancelled) return
+        if (vault === null) {
+          // 系统钥匙串不可用，退回本地存储
+          setVaultEnabled(false)
+          setVaultReady(true)
+          return
+        }
+        setVaultEnabled(true)
+        setProvidersStore(prev => {
+          let changed = false
+          const nextProviders = prev.providers.map(p => {
+            if (!p.apiKey && vault[p.id]) {
+              changed = true
+              return { ...p, apiKey: vault[p.id]! }
+            }
+            return p
+          })
+          return changed ? { ...prev, providers: nextProviders } : prev
+        })
+        setProvider(prev => {
+          if (prev.apiKey) return prev
+          const defId = providersStore.defaultId ?? providersStore.providers[0]?.id
+          const restored = (defId && vault[defId]) || vault.__active__
+          return restored ? { ...prev, apiKey: restored } : prev
+        })
+        setVaultReady(true)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVaultEnabled(false)
+          setVaultReady(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+    // 仅挂载时加载一次系统加密存储
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 自动探测当前默认模型的上下文窗口（填充真实值，失败则保留已知表/兜底）
   const autoProbed = useRef<Set<string>>(new Set())
@@ -148,14 +200,26 @@ export function useMutarkSettings(baseUrl: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [baseUrl, provider.defaultModel, provider.apiFormat, provider.apiKey])
 
-  // 持久化 provider 列表
+  // 持久化 provider 列表（Electron safeStorage 可用时剥离 localStorage 中的明文 apiKey）
   useEffect(() => {
+    if (!vaultReady) return
     try {
-      localStorage.setItem(PROVIDERS_KEY, JSON.stringify(providersStore))
+      const sanitized: ProvidersStore = vaultEnabled
+        ? { ...providersStore, providers: providersStore.providers.map(p => ({ ...p, apiKey: '' })) }
+        : providersStore
+      localStorage.setItem(PROVIDERS_KEY, JSON.stringify(sanitized))
     } catch {
       /* ignore */
     }
-  }, [providersStore])
+    if (vaultEnabled && window.mutarkHost?.saveProviderSecrets) {
+      const secrets: Record<string, string> = {}
+      for (const p of providersStore.providers) {
+        if (p.apiKey) secrets[p.id] = p.apiKey
+      }
+      if (provider.apiKey) secrets.__active__ = provider.apiKey
+      void window.mutarkHost.saveProviderSecrets(secrets)
+    }
+  }, [providersStore, provider.apiKey, vaultReady, vaultEnabled])
 
   // 供应商卡片缺模型清单时，后台静默拉取一次（让输入栏「供应商 → 模型」分组自动完整）。
   // 每个卡片每次运行只尝试一次；失败不提示（可在设置页手动点「获取模型」重试）。
@@ -226,6 +290,10 @@ export function useMutarkSettings(baseUrl: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, baseURL])
 
+  // 同步镜像最新 providersStore，确保同一次点击内 addProvider + setDefaultProvider 不读到陈旧闭包
+  const providersStoreRef = useRef<ProvidersStore>(providersStore)
+  providersStoreRef.current = providersStore
+
   /** 某供应商 → 会话用的 ProviderInput */
   const toProviderInput = (p: SavedProvider): ProviderInput => ({
     providerId: p.providerId,
@@ -238,9 +306,12 @@ export function useMutarkSettings(baseUrl: string) {
 
   /** 把某个供应商设为默认（新会话使用），并同步编辑态 */
   const setDefaultProvider = (id: string) => {
-    const p = providersStore.providers.find(x => x.id === id)
+    const p = providersStoreRef.current.providers.find(x => x.id === id)
     if (!p) return
-    setProvidersStore(s => ({ ...s, defaultId: id }))
+    const nextStore: ProvidersStore = { ...providersStoreRef.current, defaultId: id }
+    providersStoreRef.current = nextStore
+    syncedFromDefault.current = id
+    setProvidersStore(nextStore)
     setProvider(toProviderInput(p))
     setProviderBaseURL(p.baseURL ?? '')
     setPresetId(p.providerId)
@@ -248,35 +319,65 @@ export function useMutarkSettings(baseUrl: string) {
   }
 
   const addProvider = (p: Omit<SavedProvider, 'id'>) => {
-    const id = `prov-${Date.now()}`
+    const id = `prov-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     const item: SavedProvider = { ...p, id }
-    setProvidersStore(s => ({
-      providers: [...s.providers, item],
-      defaultId: s.defaultId ?? id,
-    }))
+    const cur = providersStoreRef.current
+    const nextStore: ProvidersStore = {
+      providers: [...cur.providers, item],
+      defaultId: cur.defaultId ?? id,
+    }
+    providersStoreRef.current = nextStore
+    setProvidersStore(nextStore)
+    if (!cur.defaultId) {
+      syncedFromDefault.current = id
+      setProvider(toProviderInput(item))
+      setProviderBaseURL(item.baseURL ?? '')
+      setPresetId(item.providerId)
+    }
     return id
   }
 
   const updateProvider = (id: string, patch: Partial<Omit<SavedProvider, 'id'>>) => {
-    setProvidersStore(s => ({
-      ...s,
-      providers: s.providers.map(x => (x.id === id ? { ...x, ...patch } : x)),
-    }))
+    const cur = providersStoreRef.current
+    const existing = cur.providers.find(x => x.id === id)
+    if (!existing) return
+    const merged: SavedProvider = { ...existing, ...patch }
+    const nextStore: ProvidersStore = {
+      ...cur,
+      providers: cur.providers.map(x => (x.id === id ? merged : x)),
+    }
+    providersStoreRef.current = nextStore
+    setProvidersStore(nextStore)
     // 若更新的是默认供应商，同步到会话编辑态
-    if (providersStore.defaultId === id) {
-      const merged = { ...providersStore.providers.find(x => x.id === id)!, ...patch } as SavedProvider
+    if (cur.defaultId === id) {
+      syncedFromDefault.current = id
       setProvider(toProviderInput(merged))
       if (patch.baseURL !== undefined) setProviderBaseURL(patch.baseURL)
     }
   }
 
   const deleteProvider = (id: string) => {
-    setProvidersStore(s => {
-      const providers = s.providers.filter(x => x.id !== id)
-      let defaultId = s.defaultId
-      if (defaultId === id) defaultId = providers[0]?.id ?? null
-      return { providers, defaultId }
-    })
+    const cur = providersStoreRef.current
+    const providers = cur.providers.filter(x => x.id !== id)
+    const wasDefault = cur.defaultId === id
+    const defaultId = wasDefault ? (providers[0]?.id ?? null) : cur.defaultId
+    const nextStore: ProvidersStore = { providers, defaultId }
+    providersStoreRef.current = nextStore
+    setProvidersStore(nextStore)
+    if (wasDefault) {
+      const fallback = providers[0]
+      if (fallback) {
+        syncedFromDefault.current = fallback.id
+        setProvider(toProviderInput(fallback))
+        setProviderBaseURL(fallback.baseURL ?? '')
+        setPresetId(fallback.providerId)
+      } else {
+        syncedFromDefault.current = null
+        setProvider({ providerId: 'anthropic', apiFormat: 'anthropic', apiKey: '', defaultModel: '' })
+        setProviderBaseURL('')
+        setPresetId('anthropic')
+      }
+    }
   }
 
   /** 拖拽排序：把 fromId 移到 toId 的位置 */
@@ -294,15 +395,17 @@ export function useMutarkSettings(baseUrl: string) {
   }
 
   useEffect(() => {
+    if (!vaultReady) return
     try {
+      const safeProvider: ProviderInput = vaultEnabled ? { ...provider, apiKey: '' } : provider
       localStorage.setItem(
         SETTINGS_KEY,
-        JSON.stringify({ provider, baseURL, cwd, presetId, permissionMode, contextWindow } satisfies SavedSettings),
+        JSON.stringify({ provider: safeProvider, baseURL, cwd, presetId, permissionMode, contextWindow } satisfies SavedSettings),
       )
     } catch {
       /* 隐私模式等场景忽略 */
     }
-  }, [provider, baseURL, cwd, presetId, permissionMode, contextWindow])
+  }, [provider, baseURL, cwd, presetId, permissionMode, contextWindow, vaultReady, vaultEnabled])
 
   useEffect(() => {
     if (!baseUrl) return

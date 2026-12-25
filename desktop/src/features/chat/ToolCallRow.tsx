@@ -62,7 +62,15 @@ export function ElapsedTime({ startedAt }: { startedAt: number }) {
   return <span className="activity-duration" role="timer">{formatDuration(now - startedAt)}</span>
 }
 
-export function ToolCallRow({ item, live = true }: { item: ChatItem; live?: boolean }) {
+export function ToolCallRow({
+  item,
+  live = true,
+  hideMcpApp = false,
+}: {
+  item: ChatItem
+  live?: boolean
+  hideMcpApp?: boolean
+}) {
   const [manual, setManual] = useState<boolean>()
   const detailsId = useId()
   const name = item.toolName ?? ''
@@ -117,7 +125,7 @@ export function ToolCallRow({ item, live = true }: { item: ChatItem; live?: bool
         {timing.durationMs != null && <span className="tool-meta">{formatDuration(timing.durationMs)}</span>}
         <span className={`tool-chevron ${expanded ? 'open' : ''}`} aria-hidden>›</span>
       </button>
-      {item.result && name.startsWith('mcp__') && (
+      {!hideMcpApp && item.result && name.startsWith('mcp__') && (
         <McpAppFrame toolName={name} input={input} result={item.result} />
       )}
       {expanded && <div id={detailsId} className="tool-details"><ToolDetails item={item} /></div>}

@@ -28,10 +28,30 @@ export function withToken(url: string): string {
 }
 
 /** 带鉴权头的 fetch 包装（token 为空时退化为普通 fetch） */
-function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (runtimeToken && !headers.has('authorization')) headers.set('authorization', `Bearer ${runtimeToken}`)
   return fetch(input, { ...init, headers })
+}
+
+/** 统一 JSON REST 封装：严格校验 res.ok，避免 401/500 错误对象被误当业务数组写入 React state */
+export async function authJson<T>(input: string, init: RequestInit = {}, fallbackErr = '请求失败'): Promise<T> {
+  const res = await authFetch(input, init)
+  const text = await res.text().catch(() => '')
+  let data: unknown = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = null
+    }
+  }
+  if (!res.ok) {
+    const obj = data && typeof data === 'object' ? (data as { message?: string; error?: string }) : null
+    const msg = obj?.message || obj?.error || text.trim() || `${fallbackErr} (${res.status})`
+    throw new Error(msg)
+  }
+  return data as T
 }
 
 export interface ProviderInput {
@@ -59,8 +79,9 @@ export interface SessionRow {
 /** 恢复历史会话（后端按 sqlite 里保存的配置重建 runner） */
 export async function restoreSession(baseUrl: string, sessionId: string): Promise<boolean> {
   const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/restore`, { method: 'POST' })
-  const data = (await res.json()) as { ok: boolean }
-  return !!data.ok
+  if (!res.ok) return false
+  const data = (await res.json().catch(() => null)) as { ok?: boolean } | null
+  return !!data?.ok
 }
 
 /** 更新会话元信息（标题/消息数） */
@@ -83,28 +104,34 @@ export async function deleteSession(baseUrl: string, sessionId: string): Promise
 
 /** 导出会话为 Markdown 文本 */
 export async function exportSessionMarkdown(baseUrl: string, sessionId: string): Promise<string> {
-  const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/export`)
-  const data = (await res.json()) as { markdown: string }
-  return data.markdown ?? ''
+  const data = await authJson<{ markdown?: string }>(
+    `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/export`,
+    {},
+    '导出会话失败',
+  )
+  return typeof data?.markdown === 'string' ? data.markdown : ''
 }
 
 export async function createSession(
   baseUrl: string,
   body: { cwd: string; provider: ProviderInput; systemPrompt?: string; model?: string; permissionMode?: string },
 ): Promise<string> {
-  const res = await authFetch(`${baseUrl}/api/sessions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) throw new Error(await res.text())
-  const data = (await res.json()) as { sessionId: string }
+  const data = await authJson<{ sessionId?: string }>(
+    `${baseUrl}/api/sessions`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    '创建会话失败',
+  )
+  if (!data?.sessionId) throw new Error('创建会话失败：响应缺少 sessionId')
   return data.sessionId
 }
 
 export async function listSessions(baseUrl: string): Promise<SessionRow[]> {
-  const res = await authFetch(`${baseUrl}/api/sessions`)
-  return (await res.json()) as SessionRow[]
+  const data = await authJson<unknown>(`${baseUrl}/api/sessions`, {}, '获取会话列表失败')
+  return Array.isArray(data) ? (data as SessionRow[]) : []
 }
 
 // ---------------------------------------------------------------------------
@@ -137,7 +164,7 @@ export async function mcpReadAppResource(
 
 export async function mcpCallAppTool(
   baseUrl: string,
-  params: { serverName: string; name: string; arguments?: Record<string, unknown> },
+  params: { serverName: string; name: string; arguments?: Record<string, unknown>; sessionId?: string },
 ): Promise<Record<string, unknown>> {
   const res = await authFetch(`${baseUrl}/api/mcp/apps/call-tool`, {
     method: 'POST',
@@ -308,6 +335,17 @@ export function swarmViewHtmlUrl(baseUrl: string, sessionId: string): string {
   return withToken(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/view.html`)
 }
 
+/** 使用 Authorization 头拉取 narrator view.html（避免在 URL 查询参数中传递令牌） */
+export async function fetchSwarmViewHtml(
+  baseUrl: string,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const res = await authFetch(`${baseUrl}/api/swarm/${encodeURIComponent(sessionId)}/view.html`, { signal })
+  if (!res.ok) return null
+  return res.text()
+}
+
 // ---------------------------------------------------------------------------
 // Provider 探测
 // ---------------------------------------------------------------------------
@@ -333,8 +371,8 @@ export interface ProbeBody {
 }
 
 export async function fetchPresets(baseUrl: string): Promise<ProviderPreset[]> {
-  const res = await authFetch(`${baseUrl}/api/providers/presets`)
-  return (await res.json()) as ProviderPreset[]
+  const data = await authJson<unknown>(`${baseUrl}/api/providers/presets`, {}, '获取供应商预设失败')
+  return Array.isArray(data) ? (data as ProviderPreset[]) : []
 }
 
 export async function fetchModels(
@@ -346,7 +384,16 @@ export async function fetchModels(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
-  return (await res.json()) as any
+  const data = (await res.json().catch(() => null)) as { ok?: boolean; models?: unknown; error?: string; contextWindows?: Record<string, number> } | null
+  if (!res.ok || !data) {
+    return { ok: false, models: [], error: data?.error || `获取模型失败 (${res.status})` }
+  }
+  return {
+    ok: !!data.ok,
+    models: Array.isArray(data.models) ? (data.models as string[]) : [],
+    ...(data.error ? { error: data.error } : {}),
+    ...(data.contextWindows ? { contextWindows: data.contextWindows } : {}),
+  }
 }
 
 export async function testProvider(
@@ -358,7 +405,16 @@ export async function testProvider(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   })
-  return (await res.json()) as any
+  const data = (await res.json().catch(() => null)) as { ok?: boolean; latencyMs?: number; error?: string; sample?: string } | null
+  if (!res.ok || !data) {
+    return { ok: false, error: data?.error || `连通性测试失败 (${res.status})` }
+  }
+  return {
+    ok: !!data.ok,
+    latencyMs: data.latencyMs,
+    error: data.error,
+    sample: data.sample,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,18 +438,37 @@ export interface FileContent {
   isBinary: boolean
 }
 
-export async function fetchTree(baseUrl: string, sessionId: string, path = '.', depth = 2): Promise<TreeNode[]> {
-  const res = await authFetch(`${baseUrl}/api/fs/tree?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}&depth=${depth}`)
-  const data = await res.json()
-  if (data.error) throw new Error(data.error)
-  return data.tree as TreeNode[]
+export async function fetchTree(baseUrl: string, sessionId: string, path = '.', depth = 2, signal?: AbortSignal): Promise<TreeNode[]> {
+  const data = await authJson<{ tree?: unknown; error?: string }>(
+    `${baseUrl}/api/fs/tree?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}&depth=${depth}`,
+    { signal },
+    '读取文件树失败',
+  )
+  if (data?.error) throw new Error(data.error)
+  return Array.isArray(data?.tree) ? (data.tree as TreeNode[]) : []
 }
 
-export async function fetchFile(baseUrl: string, sessionId: string, path: string): Promise<FileContent> {
-  const res = await authFetch(`${baseUrl}/api/fs/file?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`)
-  const data = await res.json()
-  if (data.error) throw new Error(data.error)
+export async function fetchFile(baseUrl: string, sessionId: string, path: string, signal?: AbortSignal): Promise<FileContent> {
+  const data = await authJson<FileContent & { error?: string }>(
+    `${baseUrl}/api/fs/file?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`,
+    { signal },
+    '读取文件内容失败',
+  )
+  if (data?.error) throw new Error(data.error)
   return data as FileContent
+}
+
+/** 签发单会话只读 /api/fs/raw 短时预览子令牌（供 HTML 预览加载相对资源，绝不暴露主 runtimeToken） */
+export async function createPreviewToken(baseUrl: string, sessionId: string, signal?: AbortSignal): Promise<string> {
+  const res = await authFetch(`${baseUrl}/api/fs/preview-token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+    signal,
+  })
+  if (!res.ok) return ''
+  const data = (await res.json().catch(() => null)) as { token?: string } | null
+  return typeof data?.token === 'string' ? data.token : ''
 }
 
 export interface TrajectoryRow {
@@ -1017,12 +1092,15 @@ export interface ScheduledTaskLogItem {
 export async function fetchScheduledTasks(
   baseUrl: string,
 ): Promise<{ tasks: ScheduledTaskItem[]; logs: ScheduledTaskLogItem[] }> {
-  const res = await authFetch(`${baseUrl}/api/scheduled-tasks`)
-  const data = await res.json()
-  if (data.error) throw new Error(data.error)
+  const data = await authJson<{ tasks?: unknown; logs?: unknown; error?: string }>(
+    `${baseUrl}/api/scheduled-tasks`,
+    {},
+    '读取定时任务失败',
+  )
+  if (data?.error) throw new Error(data.error)
   return {
-    tasks: (data.tasks ?? []) as ScheduledTaskItem[],
-    logs: (data.logs ?? []) as ScheduledTaskLogItem[],
+    tasks: Array.isArray(data?.tasks) ? (data.tasks as ScheduledTaskItem[]) : [],
+    logs: Array.isArray(data?.logs) ? (data.logs as ScheduledTaskLogItem[]) : [],
   }
 }
 

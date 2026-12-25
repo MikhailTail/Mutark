@@ -9,9 +9,43 @@
  * kill 时删除 workspace（有未提交改动需 force；有未 land 的 commit 也会丢，需先 land）。
  */
 
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { sanitizedChildEnv } from '../shared/childEnv.js'
+
+/** 按主仓库粒度串行化 land()，防止并发 cherry-pick 冲突或覆盖临时 ref */
+const landMutexByRepo = new Map<string, Promise<unknown>>()
+
+async function withRepoLandLock<T>(baseRepo: string, fn: () => Promise<T>): Promise<T> {
+  const key = process.platform === 'win32' ? resolve(baseRepo).toLowerCase() : resolve(baseRepo)
+  const prev = landMutexByRepo.get(key) ?? Promise.resolve()
+  const next = prev.then(fn, fn)
+  const tail = next.then(() => {}, () => {})
+  landMutexByRepo.set(key, tail)
+  try {
+    return await next
+  } finally {
+    if (landMutexByRepo.get(key) === tail) landMutexByRepo.delete(key)
+  }
+}
+
+async function rmWithRetry(target: string): Promise<void> {
+  for (let i = 0; i < 4; i++) {
+    try {
+      await rm(target, { recursive: true, force: true })
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (i < 3 && (code === 'EBUSY' || code === 'EPERM' || code === 'ENOTEMPTY')) {
+        await new Promise(r => setTimeout(r, 150 * (i + 1)))
+        continue
+      }
+      throw err
+    }
+  }
+}
 
 export interface WorkspaceResult {
   mode: 'share' | 'branch'
@@ -29,7 +63,7 @@ interface RunResult {
 
 async function run(cmd: string[], cwd: string): Promise<RunResult> {
   try {
-    const proc = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' })
+    const proc = Bun.spawn(cmd, { cwd, env: sanitizedChildEnv(), stdout: 'pipe', stderr: 'pipe' })
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
@@ -86,11 +120,19 @@ export class SwarmWorkspaceManager {
     return res.ok && res.stdout.length > 0
   }
 
-  /** 是否存在尚未 land 的提交（HEAD..branch） */
-  async hasUnlanded(ws: { mode: string; path?: string; branch?: string }): Promise<boolean> {
+  /** 是否存在尚未 land 的提交（以 baseSha 为基准，同时准确覆盖 share 与 branch 模式） */
+  async hasUnlanded(ws: { mode: string; path?: string; branch?: string; baseSha?: string }): Promise<boolean> {
     if (!ws.path || !ws.branch || !existsSync(ws.path)) return false
-    const cwd = ws.mode === 'share' ? this.baseRepo : ws.path
-    const res = await run(['git', 'rev-list', '--count', `HEAD..${ws.branch}`], cwd)
+    if (ws.baseSha) {
+      const res = await run(['git', 'rev-list', '--count', `${ws.baseSha}..${ws.branch}`], ws.path)
+      return res.ok && Number(res.stdout) > 0
+    }
+    if (ws.mode === 'share') {
+      const res = await run(['git', 'rev-list', '--count', `HEAD..${ws.branch}`], this.baseRepo)
+      return res.ok && Number(res.stdout) > 0
+    }
+    // branch 模式缺少 baseSha 时，与 origin/HEAD 对比兜底
+    const res = await run(['git', 'rev-list', '--count', `origin/HEAD..${ws.branch}`], ws.path)
     return res.ok && Number(res.stdout) > 0
   }
 
@@ -102,7 +144,7 @@ export class SwarmWorkspaceManager {
         const res = await run(args, this.baseRepo)
         if (!res.ok) {
           if (!force) return { ok: false, reason: res.stderr || '工作区有改动，需要 force' }
-          await rm(ws.path, { recursive: true, force: true }).catch(() => {})
+          await rmWithRetry(ws.path).catch(() => {})
           await run(['git', 'worktree', 'prune'], this.baseRepo)
         }
       }
@@ -116,53 +158,63 @@ export class SwarmWorkspaceManager {
       const dirty = await this.isDirty(ws)
       if (dirty) return { ok: false, reason: '工作区有未提交改动，需要 force' }
     }
-    await rm(ws.path, { recursive: true, force: true })
+    await rmWithRetry(ws.path)
     return { ok: true }
   }
 
-  /** 把成员 workspace 的提交（baseSha..branch）land 回主工作区（cherry-pick） */
+  /** 把成员 workspace 的提交（baseSha..branch）land 回主工作区（cherry-pick，按主仓加锁串行化） */
   async land(ws: WorkspaceResult): Promise<{ ok: boolean; sha?: string; conflicts?: string[]; reason?: string }> {
-    if (!existsSync(ws.path)) return { ok: false, reason: '工作区目录不存在' }
-    const dirty = await this.isDirty(ws)
-    if (dirty) return { ok: false, reason: '工作区有未提交改动，请先在 workspace 内 commit' }
+    return withRepoLandLock(this.baseRepo, async () => {
+      if (!existsSync(ws.path)) return { ok: false, reason: '工作区目录不存在' }
+      const dirty = await this.isDirty(ws)
+      if (dirty) return { ok: false, reason: '工作区有未提交改动，请先在 workspace 内 commit' }
 
-    // 只检查已跟踪文件的改动：workspace 目录本身位于 .wt/ 下，不应把主仓库判脏
-    const baseDirty = await run(['git', 'status', '--porcelain', '--untracked-files=no'], this.baseRepo)
-    if (baseDirty.ok && baseDirty.stdout.length > 0) {
-      return { ok: false, reason: '主工作区有未提交改动，请先提交/暂存后再 land' }
-    }
-
-    const head = await run(['git', 'rev-parse', '--verify', ws.branch], ws.mode === 'share' ? this.baseRepo : ws.path)
-    if (!head.ok) return { ok: false, reason: `分支 ${ws.branch} 还没有提交` }
-
-    let targetRef = ws.branch
-    let sha = head.stdout
-    if (ws.mode === 'branch') {
-      // 独立 clone：先把分支 fetch 进主仓库
-      const fetched = await run(['git', 'fetch', ws.path, ws.branch], this.baseRepo)
-      if (!fetched.ok) return { ok: false, reason: `fetch 失败: ${fetched.stderr}` }
-      targetRef = 'FETCH_HEAD'
-      sha = (await run(['git', 'rev-parse', 'FETCH_HEAD'], this.baseRepo)).stdout
-    }
-
-    const rangeBase = ws.baseSha ?? 'HEAD'
-    const count = await run(['git', 'rev-list', '--count', `${rangeBase}..${targetRef}`], this.baseRepo)
-    if (count.ok && Number(count.stdout) === 0) {
-      return { ok: false, reason: '该工作区没有待 land 的提交' }
-    }
-
-    const pick = await run(['git', 'cherry-pick', `${rangeBase}..${targetRef}`], this.baseRepo)
-    if (!pick.ok) {
-      const diffU = await run(['git', 'diff', '--name-only', '--diff-filter=U'], this.baseRepo)
-      const conflicts = diffU.ok && diffU.stdout ? diffU.stdout.split(/\r?\n/).filter(Boolean) : []
-      await run(['git', 'cherry-pick', '--abort'], this.baseRepo)
-      const detail = conflicts.length > 0 ? `冲突文件: ${conflicts.join(', ')}` : pick.stderr || pick.stdout
-      return {
-        ok: false,
-        conflicts,
-        reason: `cherry-pick 冲突（已自动 abort），${detail}`,
+      // 只检查已跟踪文件的改动：workspace 目录本身位于 .wt/ 下，不应把主仓库判脏
+      const baseDirty = await run(['git', 'status', '--porcelain', '--untracked-files=no'], this.baseRepo)
+      if (baseDirty.ok && baseDirty.stdout.length > 0) {
+        return { ok: false, reason: '主工作区有未提交改动，请先提交/暂存后再 land' }
       }
-    }
-    return { ok: true, sha }
+
+      const head = await run(['git', 'rev-parse', '--verify', ws.branch], ws.mode === 'share' ? this.baseRepo : ws.path)
+      if (!head.ok) return { ok: false, reason: `分支 ${ws.branch} 还没有提交` }
+
+      let targetRef = ws.branch
+      let tempRef: string | null = null
+      let sha = head.stdout
+      try {
+        if (ws.mode === 'branch') {
+          // 独立 clone：拉取到独立临时 ref，避免覆盖全局 FETCH_HEAD
+          tempRef = `refs/mutark/land-${randomUUID().slice(0, 8)}`
+          const fetched = await run(['git', 'fetch', ws.path, `${ws.branch}:${tempRef}`], this.baseRepo)
+          if (!fetched.ok) return { ok: false, reason: `fetch 失败: ${fetched.stderr}` }
+          targetRef = tempRef
+          sha = (await run(['git', 'rev-parse', tempRef], this.baseRepo)).stdout || head.stdout
+        }
+
+        const rangeBase = ws.baseSha ?? 'HEAD'
+        const count = await run(['git', 'rev-list', '--count', `${rangeBase}..${targetRef}`], this.baseRepo)
+        if (count.ok && Number(count.stdout) === 0) {
+          return { ok: false, reason: '该工作区没有待 land 的提交' }
+        }
+
+        const pick = await run(['git', 'cherry-pick', `${rangeBase}..${targetRef}`], this.baseRepo)
+        if (!pick.ok) {
+          const diffU = await run(['git', 'diff', '--name-only', '--diff-filter=U'], this.baseRepo)
+          const conflicts = diffU.ok && diffU.stdout ? diffU.stdout.split(/\r?\n/).filter(Boolean) : []
+          await run(['git', 'cherry-pick', '--abort'], this.baseRepo)
+          const detail = conflicts.length > 0 ? `冲突文件: ${conflicts.join(', ')}` : pick.stderr || pick.stdout
+          return {
+            ok: false,
+            conflicts,
+            reason: `cherry-pick 冲突（已自动 abort），${detail}`,
+          }
+        }
+        return { ok: true, sha }
+      } finally {
+        if (tempRef) {
+          await run(['git', 'update-ref', '-d', tempRef], this.baseRepo).catch(() => {})
+        }
+      }
+    })
   }
 }

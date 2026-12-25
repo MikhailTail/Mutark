@@ -8,9 +8,10 @@
  *   any → (remove) → available（清理插件目录、marketplace entry 与 mcp.json 对应项）
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, resolve, relative, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
+import { writeJsonAtomicSync } from '../persist/atomic.js'
 import {
   pluginsRoot,
   installFromDir,
@@ -22,7 +23,7 @@ import {
 } from './registry.js'
 import { readMarketplaceFile } from './manifest.js'
 import { FULL_CONNECTOR_CATALOG, type FullConnectorEntry, type RemoteAuthSpec } from './catalog.js'
-import { loadMcpServers, removeMcpServer, upsertMcpServer } from '../mcp/config.js'
+import { loadMcpServers, patchMcpServer, removeMcpServer, upsertMcpServer } from '../mcp/config.js'
 import type { MarketplaceFile } from './types.js'
 
 export type ConnectorRuntimeState = 'available' | 'needs_config' | 'needs_auth' | 'enabled' | 'disabled'
@@ -65,10 +66,7 @@ export function ensureMarketplace(homeDir?: string): string {
 }
 
 function writeMarketplace(root: string, file: MarketplaceFile): void {
-  const target = marketplaceFilePath(root)
-  const tmp = `${target}.tmp`
-  writeFileSync(tmp, JSON.stringify(file, null, 2) + '\n', 'utf-8')
-  renameSync(tmp, target)
+  writeJsonAtomicSync(marketplaceFilePath(root), file)
 }
 
 function pickApiKeySpec(entry: FullConnectorEntry): Extract<RemoteAuthSpec, { type: 'api-key' }> | null {
@@ -269,13 +267,27 @@ export function configureConnector(
 
 export function authenticateConnector(id: string, opts: { homeDir?: string } = {}): void {
   assertSafeId(id)
+  const entry = getConnectorEntry(id)
   const home = opts.homeDir ?? homedir()
   const root = pluginsRoot(home)
   const installed = readInstalled(root)
   const rec = installed.plugins[id]
   if (!rec || rec.connectorId !== id) throw new Error(`连接器未安装: ${id}`)
+  if (entry?.transport === 'mcp' && entry.auth?.type === 'oauth' && !pickApiKeySpec(entry)) {
+    const mcpExists = loadMcpServers(home).some(s => s.id === mcpServerIdFor(id))
+    if (!mcpExists) {
+      throw new Error(
+        `连接器「${entry.name}」仅支持 OAuth 认证，当前桌面端暂未内置交互式 OAuth 流程；请在「设置 → MCP」手动配置其远程端点与凭据后再启用。`,
+      )
+    }
+  }
   rec.enabled = true
   writeInstalled(root, installed)
+  try {
+    patchMcpServer(mcpServerIdFor(id), { enabled: true }, home)
+  } catch {
+    /* 非 MCP 连接器忽略 */
+  }
 }
 
 export function removeConnector(id: string, opts: { homeDir?: string } = {}): void {

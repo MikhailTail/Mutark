@@ -9,6 +9,7 @@
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'thinking'; thinking: string; signature?: string }
+  | { type: 'redacted_thinking'; data: string }
   | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error?: boolean }
   /**
@@ -55,6 +56,7 @@ export type ModelStreamEvent =
   | { type: 'text_delta'; blockIndex: number; delta: string }
   | { type: 'thinking_delta'; blockIndex: number; delta: string }
   | { type: 'signature_delta'; blockIndex: number; signature: string }
+  | { type: 'redacted_thinking'; blockIndex: number; data: string }
   | { type: 'tool_use_start'; blockIndex: number; id: string; name: string }
   | { type: 'tool_input_delta'; blockIndex: number; partialJson: string }
   | { type: 'tool_use_complete'; blockIndex: number; id: string; name: string; input: Record<string, unknown> }

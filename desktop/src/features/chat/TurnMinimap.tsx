@@ -7,7 +7,7 @@
  * 每个轮次起点元素带 data-turn-index 属性（由消息渲染处写入），minimap 据此定位。
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type { ChatItem } from '../../stores/sessionStore'
 
 export interface TurnInfo {
@@ -30,7 +30,7 @@ export function computeTurns(items: ChatItem[]): TurnInfo[] {
   return turns
 }
 
-export function TurnMinimap({ items }: { items: ChatItem[] }) {
+export const TurnMinimap = memo(function TurnMinimap({ items }: { items: ChatItem[] }) {
   const turns = useMemo(() => computeTurns(items), [items])
   const [hover, setHover] = useState<{ turn: TurnInfo; top: number } | null>(null)
   const [active, setActive] = useState<number>(-1)
@@ -42,11 +42,13 @@ export function TurnMinimap({ items }: { items: ChatItem[] }) {
     setActive(turn.index)
   }
 
-  // 滚动时高亮最近的轮次
+  // 滚动时按 rAF 节流计算最近轮次，避免高频触发 DOM 同步回流
   useEffect(() => {
     const container = document.querySelector('.messages')
     if (!container) return
-    const onScroll = () => {
+    let rafId: number | null = null
+    const measure = () => {
+      rafId = null
       const cRect = container.getBoundingClientRect()
       let best = -1
       for (const t of turns) {
@@ -55,10 +57,17 @@ export function TurnMinimap({ items }: { items: ChatItem[] }) {
         const r = el.getBoundingClientRect()
         if (r.top - cRect.top <= 40) best = t.index
       }
-      setActive(best)
+      setActive(prev => (prev === best ? prev : best))
+    }
+    const onScroll = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(measure)
     }
     container.addEventListener('scroll', onScroll, { passive: true })
-    return () => container.removeEventListener('scroll', onScroll)
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
   }, [turns])
 
   if (turns.length <= 1) return null
@@ -102,4 +111,4 @@ export function TurnMinimap({ items }: { items: ChatItem[] }) {
       )}
     </div>
   )
-}
+})

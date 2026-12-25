@@ -7,7 +7,7 @@
  *   右列：多 Agent 可视化（画布 / 通信流 / 任务看板）
  */
 
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { memo, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   createSession,
   forkSessionApi,
@@ -19,7 +19,7 @@ import {
   setRuntimeToken,
 } from './api/client'
 import { SessionSocket } from './api/websocket'
-import { createWsHandler } from './api/wsDispatcher'
+import { createWsHandler, type WsHandler } from './api/wsDispatcher'
 import { useMutarkSettings } from './hooks/useMutarkSettings'
 import { useTheme } from './hooks/useTheme'
 import { useSessionStore, useActiveBucket } from './stores/sessionStore'
@@ -79,11 +79,15 @@ declare global {
       getVersion?: () => Promise<string>
       getCloseAction?: () => Promise<'tray' | 'quit'>
       setCloseAction?: (action: 'tray' | 'quit') => Promise<boolean>
+      loadProviderSecrets?: () => Promise<Record<string, string> | null>
+      saveProviderSecrets?: (secrets: Record<string, string>) => Promise<boolean>
       winMinimize?: () => Promise<void>
       winToggleMaximize?: () => Promise<boolean>
       winClose?: () => Promise<void>
       winIsMaximized?: () => Promise<boolean>
       onMaximizeChange?: (cb: (maximized: boolean) => void) => () => void
+      onRuntimeRestarted?: (cb: (baseUrl: string) => void) => () => void
+      onRuntimeDown?: (cb: () => void) => () => void
     }
   }
 }
@@ -321,8 +325,19 @@ export function App() {
   const [previewPath, setPreviewPath] = useState<string | null>(null)
   /** 内置浏览器当前地址（点击回复里的外链会切到浏览器 tab 并打开它） */
   const [browserUrl, setBrowserUrl] = useState<string>('')
+  /** 一旦打开过内置浏览器就保持挂载，避免切换右侧标签时销毁已开网页 */
+  const [browserMounted, setBrowserMounted] = useState(false)
+  /** 欢迎页临时选择的模型（不反写污染默认供应商卡片；建会话时自动匹配归属供应商） */
+  const [welcomeModel, setWelcomeModel] = useState<string | null>(null)
+  useEffect(() => {
+    setWelcomeModel(null)
+  }, [defaultProviderId])
+  useEffect(() => {
+    if (rightTab === 'browser' || browserUrl) setBrowserMounted(true)
+  }, [rightTab, browserUrl])
   const openInBrowser = (url: string) => {
     setBrowserUrl(url)
+    setBrowserMounted(true)
     setRightTab('browser')
     setRightCollapsed(false) // 折叠时点击链接也自动展开右侧栏
   }
@@ -330,6 +345,8 @@ export function App() {
   const [sessions, setSessions] = useState<import('./api/client').SessionRow[]>([])
   /** 每个会话一个 socket */
   const socketsRef = useRef<Map<string, SessionSocket>>(new Map())
+  /** 每个会话一个事件分发器（含 dispose，关闭/重连时清理未执行的 rAF 并阻断迟到帧） */
+  const handlersRef = useRef<Map<string, WsHandler>>(new Map())
 
   // 当前激活会话的数据（均已按 activeId 隔离，后台 Tab 变更不触发前台重渲染）
   const session = useActiveBucket()
@@ -454,6 +471,33 @@ export function App() {
     if (baseUrl) setRuntimeBaseUrl(baseUrl)
   }, [baseUrl])
 
+  // 接入主进程 runtime 崩溃自动重启/彻底宕机通知，端口变更后自动切换全部活跃连接
+  useEffect(() => {
+    const unsubRestart = window.mutarkHost?.onRuntimeRestarted?.(newUrl => {
+      if (!newUrl) return
+      setBaseUrl(newUrl)
+      setRuntimeBaseUrl(newUrl)
+      useSessionStore.getState().setBaseUrl(newUrl)
+      for (const sock of socketsRef.current.values()) {
+        sock.updateBaseUrl(newUrl)
+      }
+      const curId = useSessionStore.getState().activeId
+      if (curId) {
+        useSessionStore.getState().addNotice(curId, '后台运行时已自动重启并重新连接。')
+      }
+    })
+    const unsubDown = window.mutarkHost?.onRuntimeDown?.(() => {
+      const curId = useSessionStore.getState().activeId
+      if (curId) {
+        useSessionStore.getState().addSystem(curId, '后台运行时多次异常退出已停止自动重启，请重启 Mutark 应用。')
+      }
+    })
+    return () => {
+      unsubRestart?.()
+      unsubDown?.()
+    }
+  }, [])
+
   useEffect(() => {
     const onAttach = (e: Event) => {
       const detail = (e as CustomEvent<McpAppAttachDetail>).detail
@@ -516,6 +560,8 @@ export function App() {
   /** 为某个 sessionId 建立 WS（从头全量回放一次）并激活其 tab */
   const attachSocket = (sessionId: string, title?: string, model?: string) => {
     useSessionStore.getState().setBaseUrl(baseUrl)
+    handlersRef.current.get(sessionId)?.dispose()
+    handlersRef.current.delete(sessionId)
     useSessionStore.getState().closeSession(sessionId)
     useSessionStore.getState().openSession(sessionId, title, model)
     const old = socketsRef.current.get(sessionId)
@@ -530,7 +576,9 @@ export function App() {
       status: 'running',
       color: '#61afef',
     })
-    const sock = new SessionSocket(baseUrl, sessionId, createWsHandler(sessionId), runtimeToken)
+    const handler = createWsHandler(sessionId)
+    handlersRef.current.set(sessionId, handler)
+    const sock = new SessionSocket(baseUrl, sessionId, handler, runtimeToken)
     sock.connect()
     socketsRef.current.set(sessionId, sock)
     // 按该会话记忆的推理强度恢复（新会话则用全局默认）
@@ -546,34 +594,31 @@ export function App() {
     // 作为 onClick 直接传入时会拿到 MouseEvent，忽略非字符串
     const workDir = typeof cwdOverride === 'string' ? cwdOverride : cwd
     try {
-      // 新建会话的 provider：优先用该会话选定的默认供应商卡片（含其 apiKey/模型/baseURL），
-      // 避免与 provider state 失步导致 apiKey 为空；无卡片时回退 provider state。
-      const card = providers.find(p => p.id === defaultProviderId) ?? providers[0]
+      // 新建会话的 provider：若欢迎页选了跨供应商模型，匹配其归属供应商卡片，不污染默认供应商卡片；
+      // 否则优先用默认供应商卡片，无卡片时回退 provider state。
+      const selectedModel = welcomeModel || provider.defaultModel
+      const defaultCard = providers.find(p => p.id === defaultProviderId) ?? providers[0]
+      const ownerCard =
+        welcomeModel
+          ? providers.find(p => p.defaultModel === welcomeModel || p.models?.includes(welcomeModel)) ?? defaultCard
+          : defaultCard
+      const card = ownerCard
       const base: ProviderInput = card
         ? {
             providerId: card.providerId,
             apiFormat: card.apiFormat,
             apiKey: card.apiKey,
             baseURL: card.baseURL,
-            defaultModel: card.defaultModel,
+            defaultModel: welcomeModel || card.defaultModel,
             ...(card.contextWindow ? { contextWindow: card.contextWindow } : {}),
           }
-        : provider
-      // 上下文一律用模型 API 返回的最大值（不传自定义窗口）
+        : { ...provider, defaultModel: selectedModel }
+      // 仅当沿用默认供应商卡片时叠加 baseURL 编辑态，避免跨供应商误用默认卡片的 baseURL
       const prov: ProviderInput = {
-        ...(baseURL.trim() ? { ...base, baseURL: baseURL.trim() } : base),
+        ...(!welcomeModel && baseURL.trim() ? { ...base, baseURL: baseURL.trim() } : base),
       }
-      console.error('[connect] provider →', JSON.stringify({
-        providerId: prov.providerId,
-        apiFormat: prov.apiFormat,
-        apiKeyLen: (prov.apiKey || '').length,
-        baseURL: prov.baseURL,
-        model: prov.defaultModel,
-        fromCard: !!card,
-        defaultProviderId,
-        providersCount: providers.length,
-      }))
       const sessionId = await createSession(baseUrl, { cwd: workDir, provider: prov, permissionMode })
+      setWelcomeModel(null)
       attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel)
       // 欢迎页发起的首条消息：连接完成后自动发送
       const first = pendingFirstMessage.current
@@ -742,6 +787,8 @@ export function App() {
 
   /** 关闭某个对话（tab） */
   const closeTab = (sessionId: string) => {
+    handlersRef.current.get(sessionId)?.dispose()
+    handlersRef.current.delete(sessionId)
     socketsRef.current.get(sessionId)?.close()
     socketsRef.current.delete(sessionId)
     useSessionStore.getState().closeSession(sessionId)
@@ -957,6 +1004,8 @@ export function App() {
   }, [forkSession])
 
   const disconnect = () => {
+    for (const h of handlersRef.current.values()) h.dispose()
+    handlersRef.current.clear()
     for (const s of socketsRef.current.values()) s.close()
     socketsRef.current.clear()
     setConnected(false)
@@ -969,58 +1018,72 @@ export function App() {
     setSelectedAgent(null)
   }
 
+  // 组件卸载时彻底释放全部 WS 连接与 rAF 事件处理器
+  useEffect(() => {
+    return () => {
+      for (const h of handlersRef.current.values()) h.dispose()
+      handlersRef.current.clear()
+      for (const s of socketsRef.current.values()) s.close()
+      socketsRef.current.clear()
+    }
+  }, [])
+
   // 运行中状态
   const RUNNING_STATUSES = ['building_context', 'model_streaming', 'dispatching_tools', 'compacting', 'awaiting_permission']
   const isRunning = RUNNING_STATUSES.includes(session.runStatus)
   const chatItems = useMemo(() => groupChatItems(session.items), [session.items])
   const liveGroup = isRunning && !session.streamingText && !session.contextCompacting ? chatItems.at(-1) : undefined
   const activeSock = () => (activeId ? socketsRef.current.get(activeId) : undefined)
+  const filesCountRef = useRef(0)
+  filesCountRef.current = files.length
 
-  /** 添加待发送附件：图片读 dataUrl 用于缩略图和视觉模型；非图片文件直接保留 File 对象走流式上传 */
+  /** 添加待发送附件：异步 FileReader 副作用移出 setFiles updater（兼容 React StrictMode，避免粘贴图片重复添加） */
   const addFiles = useCallback((list: FileList | File[] | null) => {
     if (!list || list.length === 0) return
     const MAX_FILES = 8
-    const incoming = Array.from(list)
-    setFiles(prev => {
-      const room = MAX_FILES - prev.length
-      if (room <= 0) return prev
-      const accepted = incoming.slice(0, room)
-      const direct: Array<{ name: string; mimeType: string; dataUrl?: string; file?: File; size?: number }> = []
-      const imgJobs: Array<Promise<{ name: string; mimeType: string; dataUrl: string; size: number } | null>> = []
-      for (const f of accepted) {
-        const isImg = f.type.startsWith('image/') && f.size <= 15 * 1024 * 1024
-        if (isImg) {
-          imgJobs.push(
-            new Promise(resolve => {
-              const reader = new FileReader()
-              reader.onload = () =>
-                resolve({
-                  name: f.name,
-                  mimeType: f.type || 'image/png',
-                  dataUrl: String(reader.result ?? ''),
-                  size: f.size,
-                })
-              reader.onerror = () => resolve(null)
-              reader.readAsDataURL(f)
-            }),
-          )
-        } else {
-          direct.push({
-            name: f.name,
-            mimeType: f.type || 'application/octet-stream',
-            file: f,
-            size: f.size,
-          })
-        }
-      }
-      if (imgJobs.length > 0) {
-        void Promise.all(imgJobs).then(loaded => {
-          const ok = loaded.filter((x): x is { name: string; mimeType: string; dataUrl: string; size: number } => !!x && x.dataUrl.startsWith('data:'))
-          if (ok.length > 0) setFiles(prev2 => [...prev2, ...ok].slice(0, MAX_FILES))
+    const room = Math.max(0, MAX_FILES - filesCountRef.current)
+    if (room <= 0) return
+    const accepted = Array.from(list).slice(0, room)
+    const direct: Array<{ name: string; mimeType: string; dataUrl?: string; file?: File; size?: number }> = []
+    const imgJobs: Array<Promise<{ name: string; mimeType: string; dataUrl: string; size: number } | null>> = []
+    for (const f of accepted) {
+      const isImg = f.type.startsWith('image/') && f.size <= 15 * 1024 * 1024
+      if (isImg) {
+        imgJobs.push(
+          new Promise(resolve => {
+            const reader = new FileReader()
+            reader.onload = () =>
+              resolve({
+                name: f.name,
+                mimeType: f.type || 'image/png',
+                dataUrl: String(reader.result ?? ''),
+                size: f.size,
+              })
+            reader.onerror = () => resolve(null)
+            reader.readAsDataURL(f)
+          }),
+        )
+      } else {
+        direct.push({
+          name: f.name,
+          mimeType: f.type || 'application/octet-stream',
+          file: f,
+          size: f.size,
         })
       }
-      return direct.length > 0 ? [...prev, ...direct].slice(0, MAX_FILES) : prev
-    })
+    }
+    if (direct.length > 0) {
+      setFiles(prev => [...prev, ...direct].slice(0, MAX_FILES))
+    }
+    if (imgJobs.length > 0) {
+      void Promise.all(imgJobs).then(loaded => {
+        const ok = loaded.filter(
+          (x): x is { name: string; mimeType: string; dataUrl: string; size: number } =>
+            !!x && x.dataUrl.startsWith('data:'),
+        )
+        if (ok.length > 0) setFiles(prev => [...prev, ...ok].slice(0, MAX_FILES))
+      })
+    }
   }, [])
 
   const send = () => {
@@ -1547,8 +1610,8 @@ export function App() {
                 void (baseUrl && provider.apiKey ? connect() : Promise.resolve(openSettings()))
               }}
               modelChoices={availableModels}
-              activeModel={provider.defaultModel}
-              onChangeModel={model => setProvider(prev => ({ ...prev, defaultModel: model }))}
+              activeModel={welcomeModel ?? provider.defaultModel}
+              onChangeModel={model => setWelcomeModel(model)}
               permissionMode={permissionMode}
               onChangePermissionMode={changePermissionMode}
               reasoning={reasoning}
@@ -1717,7 +1780,7 @@ export function App() {
               {/* 流式输出中的临时气泡（content_delta 累积，定稿后由 assistant_message 取代） */}
               {session.streamingText && (
                 <div className="msg msg-assistant_text streaming">
-                  <MarkdownContent content={session.streamingText} onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
+                  <MarkdownContent content={session.streamingText} streaming onLinkClick={href => { if (/^https?:\/\//i.test(href)) openInBrowser(href) }} />
                   <span className="stream-caret" />
                 </div>
               )}
@@ -2124,7 +2187,7 @@ export function App() {
               ))}
             </div>
           </div>
-          {rightTab === 'files' ? (
+          {rightTab === 'files' && (
             <FilesPanel
               baseUrl={baseUrl}
               sessionId={activeId}
@@ -2134,7 +2197,8 @@ export function App() {
                 setRightTab('preview')
               }}
             />
-          ) : rightTab === 'preview' ? (
+          )}
+          {rightTab === 'preview' && (
             <PreviewPanel
               baseUrl={baseUrl}
               sessionId={activeId}
@@ -2142,12 +2206,18 @@ export function App() {
               rootDir={sessions.find(s => s.id === activeId)?.cwd ?? cwd}
               onOpenFile={p => setPreviewPath(p)}
             />
-          ) : rightTab === 'browser' ? (
-            <BrowserPreview url={browserUrl} />
-          ) : activeId ? (
-            <RequestTrace baseUrl={baseUrl} sessionId={activeId} refreshKey={session.items.length} />
-          ) : (
-            <div className="empty">连接后查看请求</div>
+          )}
+          {browserMounted && (
+            <div style={{ display: rightTab === 'browser' ? 'contents' : 'none' }}>
+              <BrowserPreview url={browserUrl} />
+            </div>
+          )}
+          {rightTab === 'requests' && (
+            activeId ? (
+              <RequestTrace baseUrl={baseUrl} sessionId={activeId} refreshKey={session.items.length} />
+            ) : (
+              <div className="empty">连接后查看请求</div>
+            )
           )}
         </section>
           }
@@ -2180,7 +2250,7 @@ function formatMsgElapsed(ms?: number): string {
   return rem > 0 ? `耗时 ${min} 分 ${rem} 秒` : `耗时 ${min} 分`
 }
 
-function MessageMetaBar({
+const MessageMetaBar = memo(function MessageMetaBar({
   text,
   ts,
   elapsedMs,
@@ -2234,4 +2304,4 @@ function MessageMetaBar({
       )}
     </div>
   )
-}
+})

@@ -75,7 +75,9 @@ export interface SessionBucket {
   items: ChatItem[]
   runStatus: string
   pendingPermission: PermissionPrompt | null
+  pendingPermissions: PermissionPrompt[]
   pendingQuestion: AskPrompt | null
+  pendingQuestions: AskPrompt[]
   pendingPlan: PlanPrompt | null
   /** 本轮开始时间（用于"思考中 45 秒"计时） */
   turnStartedAt: number | null
@@ -159,9 +161,16 @@ interface SessionState {
   addToolCall: (sessionId: string, toolUseId: string, name: string, input: unknown) => void
   updateTool: (sessionId: string, toolUseId: string, patch: Partial<ChatItem>) => void
   setPermission: (sessionId: string, p: PermissionPrompt | null) => void
+  enqueuePermission: (sessionId: string, p: PermissionPrompt) => void
+  resolvePermission: (sessionId: string, requestId?: string) => void
+  replacePermissions: (sessionId: string, list: PermissionPrompt[]) => void
   setQuestion: (sessionId: string, q: AskPrompt | null) => void
+  enqueueQuestion: (sessionId: string, q: AskPrompt) => void
+  resolveQuestion: (sessionId: string, requestId?: string) => void
+  replaceQuestions: (sessionId: string, list: AskPrompt[]) => void
   setTodos: (sessionId: string, todos: TodoItem[]) => void
   setPlan: (sessionId: string, p: PlanPrompt | null) => void
+  resolvePlan: (sessionId: string, requestId?: string) => void
   /** 中止时把仍在运行（无结果）的工具标记为已取消 */
   cancelRunningTools: (sessionId: string) => void
 }
@@ -174,7 +183,9 @@ const EMPTY_BUCKET: SessionBucket = Object.freeze({
   items: [],
   runStatus: 'idle',
   pendingPermission: null,
+  pendingPermissions: [],
   pendingQuestion: null,
+  pendingQuestions: [],
   pendingPlan: null,
   turnStartedAt: null,
   lastOutputTokens: 0,
@@ -192,6 +203,8 @@ const EMPTY_BUCKET: SessionBucket = Object.freeze({
 const emptyBucket = (): SessionBucket => ({
   ...EMPTY_BUCKET,
   items: [],
+  pendingPermissions: [],
+  pendingQuestions: [],
 })
 
 /** 运行中的状态 */
@@ -199,8 +212,14 @@ const RUNNING = ['building_context', 'model_streaming', 'dispatching_tools', 'co
 
 export const useSessionStore = create<SessionState>((set, get) => {
   const updateBucket = (id: string, fn: (b: SessionBucket) => SessionBucket) => {
-    const b = get().buckets[id] ?? emptyBucket()
-    set(st => ({ buckets: { ...st.buckets, [id]: fn(b) } }))
+    const b = get().buckets[id]
+    // 忽略已关闭会话桶的延迟/rAF 写入，防止复活孤儿 bucket 造成内存泄漏或污染
+    if (!b) return
+    set(st => {
+      const cur = st.buckets[id]
+      if (!cur) return st
+      return { buckets: { ...st.buckets, [id]: fn(cur) } }
+    })
   }
 
   return {
@@ -363,10 +382,64 @@ export const useSessionStore = create<SessionState>((set, get) => {
         return b
       }),
 
-    setPermission: (id, p) => updateBucket(id, b => ({ ...b, pendingPermission: p })),
-    setQuestion: (id, q) => updateBucket(id, b => ({ ...b, pendingQuestion: q })),
+    setPermission: (id, p) =>
+      updateBucket(id, b => {
+        if (!p) {
+          const rest = b.pendingPermissions.slice(1)
+          return { ...b, pendingPermissions: rest, pendingPermission: rest[0] ?? null }
+        }
+        const filtered = b.pendingPermissions.filter(x => x.requestId !== p.requestId)
+        const next = [...filtered, p]
+        return { ...b, pendingPermissions: next, pendingPermission: next[0] ?? null }
+      }),
+    enqueuePermission: (id, p) =>
+      updateBucket(id, b => {
+        const filtered = b.pendingPermissions.filter(x => x.requestId !== p.requestId)
+        const next = [...filtered, p]
+        return { ...b, pendingPermissions: next, pendingPermission: next[0] ?? null }
+      }),
+    resolvePermission: (id, requestId) =>
+      updateBucket(id, b => {
+        const next = requestId
+          ? b.pendingPermissions.filter(x => x.requestId !== requestId)
+          : b.pendingPermissions.slice(1)
+        return { ...b, pendingPermissions: next, pendingPermission: next[0] ?? null }
+      }),
+    replacePermissions: (id, list) =>
+      updateBucket(id, b => ({ ...b, pendingPermissions: list, pendingPermission: list[0] ?? null })),
+    setQuestion: (id, q) =>
+      updateBucket(id, b => {
+        if (!q) {
+          const rest = b.pendingQuestions.slice(1)
+          return { ...b, pendingQuestions: rest, pendingQuestion: rest[0] ?? null }
+        }
+        const filtered = b.pendingQuestions.filter(x => x.requestId !== q.requestId)
+        const next = [...filtered, q]
+        return { ...b, pendingQuestions: next, pendingQuestion: next[0] ?? null }
+      }),
+    enqueueQuestion: (id, q) =>
+      updateBucket(id, b => {
+        const filtered = b.pendingQuestions.filter(x => x.requestId !== q.requestId)
+        const next = [...filtered, q]
+        return { ...b, pendingQuestions: next, pendingQuestion: next[0] ?? null }
+      }),
+    resolveQuestion: (id, requestId) =>
+      updateBucket(id, b => {
+        const next = requestId
+          ? b.pendingQuestions.filter(x => x.requestId !== requestId)
+          : b.pendingQuestions.slice(1)
+        return { ...b, pendingQuestions: next, pendingQuestion: next[0] ?? null }
+      }),
+    replaceQuestions: (id, list) =>
+      updateBucket(id, b => ({ ...b, pendingQuestions: list, pendingQuestion: list[0] ?? null })),
     setTodos: (id, todos) => updateBucket(id, b => ({ ...b, todos })),
     setPlan: (id, p) => updateBucket(id, b => ({ ...b, pendingPlan: p })),
+    resolvePlan: (id, requestId) =>
+      updateBucket(id, b => {
+        if (!b.pendingPlan) return b
+        if (requestId && b.pendingPlan.requestId !== requestId) return b
+        return { ...b, pendingPlan: null }
+      }),
     cancelRunningTools: id =>
       updateBucket(id, b => ({
         ...b,

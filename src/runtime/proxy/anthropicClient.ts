@@ -6,8 +6,37 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk'
-import type { ModelClient, ModelRequest, ModelStreamEvent, StreamUsage } from './types.js'
+import type { ChatMessage, ModelClient, ModelRequest, ModelStreamEvent, StreamUsage } from './types.js'
 import { getAiRequestTimeoutMs } from '../persist/runtimeSettings.js'
+
+/**
+ * 清洗历史消息以适配 Anthropic Messages API：
+ *   - 剔除跨供应商热切后遗留的无签名 thinking 块（Anthropic 强制校验 thinking.signature，缺失报 400）
+ *   - 完整保留带签名的 thinking 与 redacted_thinking 块
+ */
+export function sanitizeMessagesForAnthropic(messages: ChatMessage[]): Anthropic.MessageParam[] {
+  const out: Anthropic.MessageParam[] = []
+  for (const m of messages) {
+    if (m.role !== 'assistant') {
+      out.push(m as Anthropic.MessageParam)
+      continue
+    }
+    const filtered = m.content.filter(b => {
+      if (b.type === 'thinking') return typeof b.signature === 'string' && b.signature.length > 0
+      return true
+    })
+    if (filtered.length > 0) {
+      out.push({ role: 'assistant', content: filtered } as Anthropic.MessageParam)
+    } else if (m.content.length > 0) {
+      // 保留占位文本避免破坏严格 user/assistant 交替顺序
+      out.push({
+        role: 'assistant',
+        content: [{ type: 'text', text: '(reasoning omitted across provider switch)' }],
+      })
+    }
+  }
+  return out
+}
 
 export interface AnthropicClientOptions {
   apiKey: string
@@ -42,7 +71,7 @@ export class AnthropicModelClient implements ModelClient {
       {
         model: req.model,
         system: req.system,
-        messages: req.messages as Anthropic.MessageParam[],
+        messages: sanitizeMessagesForAnthropic(req.messages),
         tools: req.tools.map(t => ({
           name: t.name,
           description: t.description,
@@ -85,6 +114,8 @@ export class AnthropicModelClient implements ModelClient {
             yield { type: 'content_start', blockIndex: idx, blockType: 'text' }
           } else if (block.type === 'thinking') {
             yield { type: 'content_start', blockIndex: idx, blockType: 'thinking' }
+          } else if (block.type === 'redacted_thinking') {
+            yield { type: 'redacted_thinking', blockIndex: idx, data: (block as { data?: string }).data ?? '' }
           } else if (block.type === 'tool_use') {
             toolMeta.set(idx, { id: block.id, name: block.name })
             toolJsonAcc.set(idx, '')
@@ -113,9 +144,14 @@ export class AnthropicModelClient implements ModelClient {
             const json = toolJsonAcc.get(event.index) ?? '{}'
             let input: Record<string, unknown> = {}
             try {
-              input = json.trim() ? JSON.parse(json) : {}
+              const parsed = json.trim() ? JSON.parse(json) : {}
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                input = parsed as Record<string, unknown>
+              } else {
+                input = { __parseError: true, __raw: json.slice(0, 600) }
+              }
             } catch {
-              input = { __raw: json }
+              input = { __parseError: true, __raw: json.slice(0, 600) }
             }
             yield {
               type: 'tool_use_complete',
@@ -148,15 +184,17 @@ export class AnthropicModelClient implements ModelClient {
  * 其它模型返回 undefined（不传 thinking）。挡位 0..4 → 思考预算 token。
  */
 const THINKING_BUDGETS = [1024, 4096, 8192, 16384, 32768]
-function thinkingConfig(
+export function thinkingConfig(
   model: string,
   reasoning: number | undefined,
   maxTokens: number,
 ): { type: 'enabled'; budget_tokens: number } | undefined {
   if (reasoning == null) return undefined
   const m = (model || '').toLowerCase()
-  // 支持 thinking 的系列：claude-3-7 / claude-4 / claude-5 / fable / mythos 等
-  const supports = /claude-(3-7|4|5)|fable|mythos|opus|sonnet|haiku/.test(m)
+  // 排除不支持 extended thinking 的早期 Claude 2 / 3.0 / 3.5 系列
+  if (/claude-(?:instant|2|3[-.]0|3[-.]5|3-(?:opus|sonnet|haiku))/.test(m)) return undefined
+  // 支持 thinking 的系列：claude-3-7 / claude-3.7 / claude-4 / claude-5 / claude-(opus|sonnet|haiku)-4+ / fable / mythos
+  const supports = /claude-(?:3[-.]7|[45](?:[-.]|$)|(?:opus|sonnet|haiku)-[45])|fable|mythos/.test(m)
   if (!supports) return undefined
   const lvl = Math.min(4, Math.max(0, Math.round(reasoning)))
   let budget = THINKING_BUDGETS[lvl]!

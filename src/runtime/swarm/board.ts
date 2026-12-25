@@ -110,7 +110,7 @@ export class SwarmBoard {
     return () => this.listeners.delete(fn)
   }
 
-  /** 追加一条帖子；返回落盘完成的记录（按 seq 串行） */
+  /** 追加一条帖子；返回落盘完成的记录（按 seq 串行，单次 IO 失败不毒化写链也不污染内存） */
   async post(input: {
     agent: string
     text: string
@@ -125,29 +125,40 @@ export class SwarmBoard {
   }): Promise<BoardRecord> {
     const parsed = parseMentions(input.text)
     const channel = input.channel && input.channel !== '' ? input.channel : 'main'
-    const record: BoardRecord = {
-      seq: this.nextSeq++,
-      agent: input.agent,
-      text: input.text,
-      time: input.time ?? Date.now(),
-      kind: input.kind,
-      channel,
-      requestId: input.requestId,
-      control: input.control,
-      mentions: input.mentions ?? parsed.names,
-      mentionsAll: input.mentionsAll ?? parsed.mentionedAll,
-      mentionsChannels: input.mentionsChannels ?? parsed.channels,
-    }
-    this.records.push(record)
-    this.indexRecord(record, this.records.length - 1)
-    if (record.control) this.applyControl(record)
-    const line = JSON.stringify(record) + '\n'
-    this.writeChain = this.writeChain.then(async () => {
+    const run = async (): Promise<BoardRecord> => {
+      const seq = this.nextSeq
+      const record: BoardRecord = {
+        seq,
+        agent: input.agent,
+        text: input.text,
+        time: input.time ?? Date.now(),
+        kind: input.kind,
+        channel,
+        requestId: input.requestId,
+        control: input.control,
+        mentions: input.mentions ?? parsed.names,
+        mentionsAll: input.mentionsAll ?? parsed.mentionedAll,
+        mentionsChannels: input.mentionsChannels ?? parsed.channels,
+      }
+      const line = JSON.stringify(record) + '\n'
       mkdirSync(dirname(this.file), { recursive: true })
       await appendFile(this.file, line, 'utf-8')
-    })
-    await this.writeChain
-    for (const fn of this.listeners) fn(record)
+      this.nextSeq = seq + 1
+      this.records.push(record)
+      this.indexRecord(record, this.records.length - 1)
+      if (record.control) this.applyControl(record)
+      return record
+    }
+    const next = this.writeChain.then(run, run)
+    this.writeChain = next.then(() => {}, () => {})
+    const record = await next
+    for (const fn of this.listeners) {
+      try {
+        fn(record)
+      } catch (err) {
+        console.error('[mutark] SwarmBoard listener 异常:', err)
+      }
+    }
     return record
   }
 

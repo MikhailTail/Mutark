@@ -275,7 +275,10 @@ export async function discoverContextWindow(
     const body = JSON.stringify({ model, max_tokens: 2_000_000, messages: [{ role: 'user', content: 'hi' }] })
     const url = resolveChatEndpoint(cfg.baseURL, cfg.apiFormat)
     const res = await fetch(url, { method: 'POST', headers: authHeaders(cfg), signal, body })
-    if (res.ok) return undefined // 意外成功（宽松网关），拿不到信息
+    if (res.ok) {
+      await res.body?.cancel().catch(() => {})
+      return undefined // 意外成功（宽松网关），拿不到信息
+    }
     const text = await res.text()
     return parseContextWindowFromError(text)
   } catch {
@@ -288,20 +291,31 @@ export async function discoverContextWindow(
  * 严格限定为“上下文长度/输入窗口”语义，避免把 max_tokens（单次输出上限）误当成整个上下文窗口！
  */
 export function parseContextWindowFromError(text: string): number | undefined {
-  const patterns = [
+  const strictPatterns = [
     /(?:maximum\s+)?context\s+(?:length|window)(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
     /max(?:imum)?[_ ]?(?:context|model|prompt)[_ ]?(?:len(?:gth)?|window|tokens?)(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
     /input[_ ]?token[_ ]?limit(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
     /context\s+limit(?:\s+is|\s*[:=])?\s*(\d[\d,_]*)/i,
-    /(?:up to|at most|exceeds(?:\s+the)?\s+maximum\s+of)\s+(\d[\d,_]*)\s+tokens/i,
   ]
-  for (const re of patterns) {
-    const m = text.match(re)
-    if (m) {
-      const n = Number(m[1]!.replace(/[,_]/g, ''))
-      // 过滤过小数值及探测请求自身携带的 2,000,000 回显
-      if (Number.isFinite(n) && n >= 4096 && n !== 2_000_000) return n
+  const pick = (patterns: RegExp[]): number | undefined => {
+    for (const re of patterns) {
+      const m = text.match(re)
+      if (m) {
+        const n = Number(m[1]!.replace(/[,_]/g, ''))
+        // 过滤过小数值及探测请求自身携带的 2,000,000 回显
+        if (Number.isFinite(n) && n >= 4096 && n !== 2_000_000) return n
+      }
     }
+    return undefined
+  }
+  const strict = pick(strictPatterns)
+  if (strict !== undefined) return strict
+
+  // 宽泛模式仅在明确谈论 context/input/prompt 且未指向 max_tokens/output/completion 输出上限时启用
+  const mentionsOutputCap = /\b(?:max_tokens|max_output_tokens|max_completion_tokens|output\s+tokens?|completion\s+tokens?)\b/i.test(text)
+  const mentionsContext = /\b(?:context|input|prompt)\b/i.test(text)
+  if (!mentionsOutputCap && mentionsContext) {
+    return pick([/(?:up to|at most|exceeds(?:\s+the)?\s+maximum\s+of)\s+(\d[\d,_]*)\s+tokens/i])
   }
   return undefined
 }

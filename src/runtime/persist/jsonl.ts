@@ -41,7 +41,7 @@ export class EventLog {
    */
   append(type: MutarkEvent['type'], payload: unknown): Promise<MutarkEvent> {
     const run = async (): Promise<MutarkEvent> => {
-      const seq = ++this.lastSeq
+      const seq = this.lastSeq + 1
       const event = {
         v: 1,
         sessionId: this.sessionId,
@@ -50,7 +50,9 @@ export class EventLog {
         type,
         payload,
       } as MutarkEvent
-      await appendFile(this.path, JSON.stringify(event) + '\n', 'utf-8')
+      const serialized = JSON.stringify(event) + '\n'
+      await appendFile(this.path, serialized, 'utf-8')
+      this.lastSeq = seq
       return event
     }
     const next = this.writeChain.then(run, run)
@@ -59,14 +61,31 @@ export class EventLog {
     return next
   }
 
-  /** 读取全部事件 */
+  /** 读取全部事件（逐行容错：单行截断/损坏时记录告警并跳过，避免整条历史会话永久无法打开） */
   async readAll(): Promise<MutarkEvent[]> {
     try {
       const raw = await readFile(this.path, 'utf-8')
-      return raw
-        .split('\n')
-        .filter(line => line.trim())
-        .map(line => JSON.parse(line) as MutarkEvent)
+      const out: MutarkEvent[] = []
+      const lines = raw.split('\n')
+      let skipped = 0
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        try {
+          const parsed = JSON.parse(trimmed) as MutarkEvent
+          if (parsed && typeof parsed === 'object' && typeof parsed.seq === 'number') {
+            out.push(parsed)
+          } else {
+            skipped++
+          }
+        } catch {
+          skipped++
+        }
+      }
+      if (skipped > 0) {
+        console.warn(`[mutark] EventLog(${this.sessionId}) 跳过 ${skipped} 行损坏/截断事件记录`)
+      }
+      return out
     } catch (err: any) {
       if (err?.code === 'ENOENT') return []
       throw err

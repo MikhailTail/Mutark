@@ -14,16 +14,24 @@ import { usePlanStore } from '../stores/planStore'
 import { useSwarmStore } from '../stores/swarmStore'
 import { useSkillStore } from '../stores/skillStore'
 
-export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
+export type WsHandler = ((msg: WsIncoming) => void) & { dispose: () => void }
+
+export function createWsHandler(sessionId: string): WsHandler {
   let pendingText = ''
   let pendingThinking = 0
   let rafId: number | null = null
+  let disposed = false
 
   const flushDeltas = () => {
     if (rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(rafId)
     }
     rafId = null
+    if (disposed) {
+      pendingText = ''
+      pendingThinking = 0
+      return
+    }
     if (pendingText || pendingThinking) {
       const text = pendingText
       const thinking = pendingThinking
@@ -34,7 +42,7 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
   }
 
   const scheduleFlush = () => {
-    if (rafId !== null) return
+    if (disposed || rafId !== null) return
     if (typeof requestAnimationFrame === 'function') {
       rafId = requestAnimationFrame(flushDeltas)
     } else {
@@ -42,32 +50,35 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
     }
   }
 
-  return (msg: WsIncoming) => {
+  const handle = ((msg: WsIncoming) => {
+    if (disposed) return
     if (msg.kind === 'control') {
-      // 重连快照：补回只存在于 runner 内存里的未决权限/提问（否则重连后卡片消失）
+      // 重连快照：完整保留全部未决权限/提问队列，避免多子 Agent 并发审批互相覆盖
       const ss0 = useSessionStore.getState()
-      if (msg.type === 'permission_snapshot' && Array.isArray(msg.requests) && msg.requests.length > 0) {
-        const r = msg.requests[0] as any
-        if (r?.requestId) {
-          ss0.setPermission(sessionId, {
+      if (msg.type === 'permission_snapshot' && Array.isArray(msg.requests)) {
+        const list = (msg.requests as any[])
+          .filter(r => r?.requestId)
+          .map(r => ({
             requestId: r.requestId,
             toolName: r.toolName,
             displayName: r.displayName,
             input: r.input ?? {},
             agentId: r.agentId,
-          })
-        }
-      } else if (msg.type === 'ask_user_snapshot' && Array.isArray(msg.questions) && msg.questions.length > 0) {
-        const q = msg.questions[0] as any
-        if (q?.requestId) ss0.setQuestion(sessionId, { requestId: q.requestId, questions: q.questions ?? [] })
+          }))
+        ss0.replacePermissions(sessionId, list)
+      } else if (msg.type === 'ask_user_snapshot' && Array.isArray(msg.questions)) {
+        const list = (msg.questions as any[])
+          .filter(q => q?.requestId)
+          .map(q => ({ requestId: q.requestId, questions: q.questions ?? [] }))
+        ss0.replaceQuestions(sessionId, list)
       }
       return
     }
     if (msg.kind === 'error') {
-      // 后端拒绝类错误（如 swarm 启动冲突、成员不存在）需要让用户看到
+      // 使用非阻塞会话系统提示替代 window.alert，避免阻塞渲染线程/心跳或造成 Windows 输入框失焦
       const text = msg.message ?? '请求失败'
       console.warn('[mutark]', text)
-      if (typeof window !== 'undefined') window.alert(text)
+      useSessionStore.getState().addSystem(sessionId, `操作失败：${text}`)
       return
     }
     if (msg.kind !== 'event' || !msg.event) return
@@ -94,7 +105,9 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         if (p.status === 'done' || p.status === 'interrupted' || p.status === 'failed') {
           flushDeltas()
           ss.clearStreaming(sessionId)
-          window.dispatchEvent(new CustomEvent('mutark:refresh-sessions'))
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('mutark:refresh-sessions'))
+          }
         }
         break
       case 'model_request':
@@ -188,7 +201,7 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         })
         break
       case 'permission_request':
-        ss.setPermission(sessionId, {
+        ss.enqueuePermission(sessionId, {
           requestId: p.requestId,
           toolName: p.toolName,
           displayName: p.displayName,
@@ -197,25 +210,27 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         })
         break
       case 'permission_resolved':
-        ss.setPermission(sessionId, null)
+        ss.resolvePermission(sessionId, p.requestId)
         break
       case 'ask_user_request':
-        ss.setQuestion(sessionId, { requestId: p.requestId, questions: p.questions })
+        ss.enqueueQuestion(sessionId, { requestId: p.requestId, questions: p.questions })
         break
       case 'ask_user_resolved':
-        ss.setQuestion(sessionId, null)
+        ss.resolveQuestion(sessionId, p.requestId)
         break
       case 'plan_approval_request':
         ss.setPlan(sessionId, { requestId: p.requestId, plan: p.plan })
         break
       case 'plan_approval_resolved':
-        ss.setPlan(sessionId, null)
+        ss.resolvePlan(sessionId, p.requestId)
         break
       case 'permission_mode_changed':
         // 运行时自发的模式切换（如计划批准后退出 plan）同步到 UI 胶囊。
         // 仅当该会话是当前激活会话时更新全局设置，避免后台会话覆盖用户选择。
         if (p.mode && useSessionStore.getState().activeId === sessionId) {
-          window.dispatchEvent(new CustomEvent('mutark:permission-mode', { detail: p.mode }))
+          if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('mutark:permission-mode', { detail: p.mode }))
+          }
         }
         break
       case 'agent_spawned':
@@ -304,5 +319,17 @@ export function createWsHandler(sessionId: string): (msg: WsIncoming) => void {
         })
         break
     }
+  }) as WsHandler
+
+  handle.dispose = () => {
+    disposed = true
+    pendingText = ''
+    pendingThinking = 0
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId)
+    }
+    rafId = null
   }
+
+  return handle
 }

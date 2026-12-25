@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getRuntimeBaseUrl, mcpCallAppTool, mcpGetAppToolMeta, mcpReadAppResource } from '../../api/client'
+import { useSessionStore } from '../../stores/sessionStore'
 import {
   MCP_APP_ATTACH_EVENT,
   MCP_APP_DEFAULT_HEIGHT,
@@ -17,6 +18,8 @@ import {
   extractHtmlFromResourceContents,
   extractMcpAppResourceUri,
   extractPromptTextFromMcpAppParams,
+  injectMcpAppCsp,
+  isAllowedMcpAppMessageOrigin,
   isJsonRpcMessage,
   isSafeExternalUrl,
   parseMcpToolName,
@@ -69,7 +72,7 @@ function useResolvedMcpAppMeta(
         if (!cancelled) setFetched(entry)
       })
       .catch(() => {
-        toolMetaCache.set(cacheKey, null)
+        // 瞬态网络/启动失败不永久写入负缓存，允许后续渲染自动重试
         if (!cancelled) setFetched(null)
       })
     return () => {
@@ -107,6 +110,7 @@ export function McpAppFrame({
   const resolvedResourceUri = resolved?.resourceUri
 
   const [html, setHtml] = useState<string | null>(null)
+  const securedHtml = useMemo(() => (html ? injectMcpAppCsp(html) : null), [html])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
@@ -176,6 +180,8 @@ export function McpAppFrame({
     const handleMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow
       if (!frameWindow || event.source !== frameWindow) return
+      // 仅接受沙箱 srcDoc 的不透明源 "null"，阻止 iframe 自导航到外部源后接管 JSON-RPC 通道
+      if (!isAllowedMcpAppMessageOrigin(event.origin)) return
       if (!isJsonRpcMessage(event.data)) return
 
       const msg: JsonRpcIncomingMessage = event.data
@@ -205,7 +211,12 @@ export function McpAppFrame({
           postJsonRpc(frameWindow, { id, error: { code: -32602, message: 'Missing tool name' } })
           return
         }
-        mcpCallAppTool(baseUrl, { serverName: resolvedServerName, name: callName, arguments: callArgs })
+        mcpCallAppTool(baseUrl, {
+          serverName: resolvedServerName,
+          name: callName,
+          arguments: callArgs,
+          sessionId: useSessionStore.getState().activeId ?? undefined,
+        })
           .then(res => postJsonRpc(iframeRef.current?.contentWindow, { id, result: res }))
           .catch(err => postJsonRpc(iframeRef.current?.contentWindow, {
             id,
@@ -230,7 +241,11 @@ export function McpAppFrame({
       if (method === 'ui/open-link' && id !== undefined) {
         const url = params.url
         if (isSafeExternalUrl(url)) {
-          window.open(url, '_blank', 'noopener,noreferrer')
+          if (window.mutarkHost?.openExternal) {
+            void window.mutarkHost.openExternal(url)
+          } else {
+            window.open(url, '_blank', 'noopener,noreferrer')
+          }
           postJsonRpc(frameWindow, { id, result: {} })
         } else {
           postJsonRpc(frameWindow, { id, error: { code: -32602, message: 'Blocked unsafe URL scheme' } })
@@ -362,19 +377,20 @@ export function McpAppFrame({
         </div>
       )
     }
-    if (!html) return null
+    if (!securedHtml) return null
     return (
       <iframe
         ref={iframeRef}
         className="mcp-app-iframe"
         title={`MCP App: ${resolved.title}`}
-        srcDoc={html}
-        sandbox="allow-scripts allow-forms allow-downloads allow-popups"
+        srcDoc={securedHtml}
+        sandbox="allow-scripts allow-downloads"
         style={{ height: typeof height === 'number' ? `${height}px` : height }}
       />
     )
   }
 
+  // 全屏/收起仅通过 CSS 类与隐藏切换，保持单一持久化 <iframe> 实例不卸载（保留 WebGL/CAD/交互状态）
   return (
     <>
       {!fullscreen && collapsed && (
@@ -389,26 +405,22 @@ export function McpAppFrame({
           <span className="mcp-app-reopen-hint">展开视图</span>
         </button>
       )}
-      {!fullscreen && !collapsed && (
-        <div className="mcp-app-frame" data-testid="mcp-app-frame">
-          {header}
-          {renderBody(iframeHeight)}
-        </div>
-      )}
-      {fullscreen && (
+      <div
+        className={fullscreen ? 'mcp-app-modal-backdrop' : 'mcp-app-inline-host'}
+        style={!fullscreen && collapsed ? { display: 'none' } : undefined}
+        role={fullscreen ? 'dialog' : undefined}
+        aria-modal={fullscreen ? true : undefined}
+        aria-label={fullscreen ? resolved.title : undefined}
+        onClick={fullscreen ? e => { if (e.target === e.currentTarget) setFullscreen(false) } : undefined}
+      >
         <div
-          className="mcp-app-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={resolved.title}
-          onClick={e => { if (e.target === e.currentTarget) setFullscreen(false) }}
+          className={fullscreen ? 'mcp-app-modal' : 'mcp-app-frame'}
+          data-testid={fullscreen ? 'mcp-app-frame-fullscreen' : 'mcp-app-frame'}
         >
-          <div className="mcp-app-modal" data-testid="mcp-app-frame-fullscreen">
-            {header}
-            {renderBody('78vh')}
-          </div>
+          {header}
+          {renderBody(fullscreen ? '78vh' : iframeHeight)}
         </div>
-      )}
+      </div>
     </>
   )
 }

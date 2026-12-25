@@ -12,14 +12,23 @@ import { z } from 'zod'
 import type { Tool, ToolResult } from './Tool.js'
 import { getByName } from '../skills/registry.js'
 
-/** 展开正文：替换 $ARGUMENTS / $1..$9 / $ARGS；无占位符则末尾追加参数 */
+/** 剥离 UTF-8 BOM 与 YAML frontmatter */
+export function stripSkillFrontmatter(raw: string): string {
+  return raw.replace(/^\uFEFF/, '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+}
+
+/** 展开正文：单次正则回调替换 $ARGUMENTS / $ARGS / $1..$9（避免 $1/$& 特殊替换符篡改与链式二次替换） */
 export function expandSkillBody(body: string, args: string): string {
-  const parts = args.trim() ? args.trim().split(/\s+/) : []
-  let out = body
-    .replace(/\$ARGUMENTS|\$ARGS/g, args.trim())
-    .replace(/\$([1-9])/g, (_, n: string) => parts[Number(n) - 1] ?? '')
-  if (args.trim() && !/\$ARGUMENTS|\$ARGS|\$[1-9]/.test(body)) {
-    out += `\n\n---\n参数：${args.trim()}`
+  const cleanBody = body.replace(/^\uFEFF/, '')
+  const trimmedArgs = args.trim()
+  const parts = trimmedArgs ? trimmedArgs.split(/\s+/) : []
+  let replaced = false
+  let out = cleanBody.replace(/\$(?:ARGUMENTS|ARGS|([1-9]))/g, (_match, idx?: string) => {
+    replaced = true
+    return idx ? (parts[Number(idx) - 1] ?? '') : trimmedArgs
+  })
+  if (trimmedArgs && !replaced) {
+    out += `\n\n---\n参数：${trimmedArgs}`
   }
   return out
 }
@@ -57,8 +66,8 @@ export const SkillTool: Tool<{ skill: string; args?: string }> = {
     } catch (err) {
       return { content: `读取技能文件失败：${(err as Error).message}`, isError: true }
     }
-    // 去掉 frontmatter，只返回正文
-    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+    // 去掉 BOM 与 frontmatter，只返回正文
+    const body = stripSkillFrontmatter(raw)
     return { content: expandSkillBody(body, input.args ?? ''), isError: false }
   },
 }

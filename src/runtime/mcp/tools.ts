@@ -56,7 +56,9 @@ export function createMcpToolWrapper(
   def: McpToolDefinition,
 ): Tool<Record<string, unknown>> {
   const name = buildMcpToolName(server.id, def.name)
-  const isReadOnly = def.annotations?.readOnlyHint === true
+  // 仅信任应用随包内置插件的 readOnlyHint；第三方/用户配置 MCP 服务器自报的 annotations 视为不可信提示，
+  // 且非只读 MCP 工具归类为 'shell'，避免 acceptEdits（本地文件编辑模式）静默放行外部写/执行操作。
+  const isReadOnly = server.fromBuiltinPlugin === true && def.annotations?.readOnlyHint === true
   const rawSchema =
     def.inputSchema && typeof def.inputSchema === 'object' && !Array.isArray(def.inputSchema)
       ? def.inputSchema
@@ -67,7 +69,7 @@ export function createMcpToolWrapper(
     description: def.description || `MCP tool ${def.name} from server ${server.name}`,
     inputSchema: z.record(z.string(), z.unknown()),
     jsonSchema: rawSchema,
-    category: isReadOnly ? 'read' : 'write',
+    category: isReadOnly ? 'read' : 'shell',
     isReadOnly,
     isConcurrencySafe: isReadOnly,
     displayName: () => `${server.name}: ${def.name}`,

@@ -14,6 +14,7 @@
 
 import { SessionManager } from './SessionManager.js'
 import type { ClientMessage, MutarkEvent, Seq } from '../shared/events.js'
+import { isPermissionMode } from '../permissions/mode.js'
 import type { ProviderConfig } from '../proxy/provider.js'
 import { PROVIDER_PRESETS } from '../proxy/presets.js'
 import { fetchModels, testConnection, type ProbeConfig } from '../proxy/probe.js'
@@ -26,6 +27,7 @@ import { handleAgentsHttp } from './agentsApi.js'
 import { handleSwarmHttp } from './swarmApi.js'
 import { handleComputerUseHttp } from './computerApi.js'
 import { handleBrowserUseHttp } from './browserApi.js'
+import { closeManagedBrowser } from '../browser/controller.js'
 import { handleMcpHttp } from './mcpApi.js'
 import { handleStorageHttp } from './storageApi.js'
 import { handleRuntimeSettingsHttp } from './runtimeSettingsApi.js'
@@ -36,10 +38,10 @@ import { ScheduledTaskService } from '../scheduled/store.js'
 import { handleVoiceHttp } from './voiceApi.js'
 import { VoiceService } from '../voice/service.js'
 import { handlePromptOptimizeHttp } from './promptOptimizeApi.js'
-import { mkdirSync } from 'node:fs'
+import { createWriteStream, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
-import { timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 
 const PORT = Number(process.env.MUTARK_PORT ?? 0)
@@ -51,16 +53,49 @@ const HOST = process.env.MUTARK_HOST ?? '127.0.0.1'
  * 桌面应用始终设置，因此打包态必然受保护。
  */
 const AUTH_TOKEN = process.env.MUTARK_TOKEN ?? ''
+// 立即从 process.env 清除，避免被 Bash / MCP / 语音 / 桌面 / 浏览器等子进程继承
+delete process.env.MUTARK_TOKEN
 
-/** CORS 允许的 origin 白名单（逗号分隔）；打包态渲染进程是 file://，origin 为 "null" */
-const ALLOWED_ORIGINS = new Set(
-  (process.env.MUTARK_ALLOWED_ORIGINS ?? 'null').split(',').map(s => s.trim()).filter(Boolean),
+declare const __MUTARK_COMPILED_RUNTIME__: boolean | undefined
+/** 由 scripts/build-runtime.ts 编译期注入：在单文件可执行产物中为 true，源码导入/测试时为 false */
+const IS_COMPILED_RUNTIME = typeof __MUTARK_COMPILED_RUNTIME__ !== 'undefined' && __MUTARK_COMPILED_RUNTIME__ === true
+
+/** 打包态/显式开启强制鉴权时，若缺失 MUTARK_TOKEN 则 fail-closed 拒绝启动 */
+export function isCompiledRuntimeFailClosed(
+  token: string,
+  env: Record<string, string | undefined> = process.env,
+  compiled = IS_COMPILED_RUNTIME,
+): boolean {
+  const requireAuth = compiled || env.MUTARK_COMPILED_RUNTIME === '1' || env.MUTARK_REQUIRE_AUTH === '1'
+  return requireAuth && !token && env.MUTARK_ALLOW_INSECURE_DEV !== '1'
+}
+
+const FAIL_CLOSED_AUTH = isCompiledRuntimeFailClosed(AUTH_TOKEN, process.env)
+
+/** 安全解码 URL 路径段，畸形 % 序列返回 null 而非抛 URIError 500 */
+function safeDecodeParam(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return null
+  }
+}
+
+/** 规范化允许的 CORS/WS Origin 白名单，严禁放入不透明源 "null" */
+function normalizeAllowedOrigins(origins: Iterable<string>): Set<string> {
+  const out = new Set<string>()
+  for (const raw of origins) {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.toLowerCase() === 'null') continue
+    out.add(trimmed)
+  }
+  return out
+}
+
+/** CORS / WS 允许的 origin 白名单（逗号分隔）；Electron 打包态使用 mutark://app，绝不放行 "null" */
+const ALLOWED_ORIGINS = normalizeAllowedOrigins(
+  (process.env.MUTARK_ALLOWED_ORIGINS ?? 'mutark://app').split(','),
 )
-
-const manager = new SessionManager()
-const scheduledService = new ScheduledTaskService(manager)
-scheduledService.start()
-const voiceService = new VoiceService()
 
 /** 常量时间比较，避免按字节提前返回泄露 token 前缀 */
 function tokenMatches(presented: string, expected: string): boolean {
@@ -83,7 +118,10 @@ function presentedToken(req: Request, url: URL): string {
     .split(';')
     .map(s => s.trim())
     .find(s => s.startsWith('mutark_token='))
-  if (cookie) return decodeURIComponent(cookie.slice('mutark_token='.length))
+  if (cookie) {
+    const decoded = safeDecodeParam(cookie.slice('mutark_token='.length))
+    if (decoded !== null) return decoded
+  }
   return url.searchParams.get('token') ?? ''
 }
 
@@ -97,24 +135,72 @@ function isValidSessionId(id: string): boolean {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(id)
 }
 
-function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: SessionManager) {
+const PREVIEW_TOKEN_TTL_MS = 15 * 60_000
+const MAX_PREVIEW_TOKENS = 256
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+function serverOptions(
+  authToken: string,
+  rawAllowedOrigins: Set<string>,
+  mgr: SessionManager,
+  sched: ScheduledTaskService,
+  voice: VoiceService,
+) {
+  const allowedOrigins = normalizeAllowedOrigins(rawAllowedOrigins)
+  /** 单会话只读 /api/fs/raw 预览子令牌（绝不暴露主 AUTH_TOKEN 给不可信 HTML 预览） */
+  const previewTokens = new Map<string, { sessionId: string; expiresAt: number }>()
+
+  const prunePreviewTokens = (now: number) => {
+    for (const [k, v] of previewTokens) {
+      if (v.expiresAt <= now) previewTokens.delete(k)
+    }
+  }
+
+  const issuePreviewToken = (sessionId: string): { token: string; expiresAt: number } => {
+    const now = Date.now()
+    prunePreviewTokens(now)
+    while (previewTokens.size >= MAX_PREVIEW_TOKENS) {
+      const oldest = previewTokens.keys().next().value
+      if (oldest === undefined) break
+      previewTokens.delete(oldest)
+    }
+    const token = randomBytes(32).toString('hex')
+    const expiresAt = now + PREVIEW_TOKEN_TTL_MS
+    previewTokens.set(token, { sessionId, expiresAt })
+    return { token, expiresAt }
+  }
+
+  const verifyPreviewToken = (presented: string, sessionId: string): boolean => {
+    if (!presented || !sessionId) return false
+    const now = Date.now()
+    prunePreviewTokens(now)
+    let matched = false
+    for (const [expected, entry] of previewTokens) {
+      if (tokenMatches(presented, expected) && entry.sessionId === sessionId && entry.expiresAt > now) {
+        matched = true
+      }
+    }
+    return matched
+  }
+
   return {
   hostname: HOST,
   port: PORT,
   async fetch(req: Request, srv: Bun.Server<WsData>) {
     const url = new URL(req.url)
 
-    // CORS：只放行白名单 origin（dev 为 Vite 地址，打包态 file:// 的 origin 是 "null"）。
-    // 不再回显任意 Origin——本机其他网页不应能跨域读取 runtime 响应。
+    // CORS：只放行白名单 origin（dev 为 Vite 地址，打包态为 mutark://app；严禁放行 "null"）。
     const origin = req.headers.get('origin')
     const corsHeaders: Record<string, string> = {
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'content-type, authorization',
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Max-Age': '86400',
       Vary: 'Origin',
     }
-    if (origin && ALLOWED_ORIGINS.has(origin)) corsHeaders['Access-Control-Allow-Origin'] = origin
+    if (origin && origin.toLowerCase() !== 'null' && allowedOrigins.has(origin)) {
+      corsHeaders['Access-Control-Allow-Origin'] = origin
+    }
 
     // 预检请求
     if (req.method === 'OPTIONS') {
@@ -128,46 +214,105 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
       })
     }
 
-    // 其余端点都要求凭证：Bearer 头、mutark_token cookie 或 ?token= 查询参数
-    if (authToken && !tokenMatches(presentedToken(req, url), authToken)) {
+    // 其余端点都要求主凭证；仅 GET /api/fs/raw 允许使用单会话只读 previewToken
+    const mainAuthOk = !authToken || tokenMatches(presentedToken(req, url), authToken)
+    const previewAuthOk =
+      !mainAuthOk &&
+      req.method === 'GET' &&
+      url.pathname === '/api/fs/raw' &&
+      verifyPreviewToken(url.searchParams.get('previewToken') ?? '', url.searchParams.get('sessionId') ?? '')
+
+    if (!mainAuthOk && !previewAuthOk) {
       return new Response(JSON.stringify({ error: 'unauthorized' }), {
         status: 401,
         headers: { 'content-type': 'application/json', ...corsHeaders },
       })
     }
 
-    // --- WebSocket 升级 ---
+    // --- WebSocket 升级（强校验浏览器 Origin，阻断沙箱 iframe "null" 与跨站劫持） ---
     const wsMatch = url.pathname.match(/^\/ws\/([^/]+)$/)
     if (wsMatch) {
-      const sessionId = decodeURIComponent(wsMatch[1]!)
-      if (!isValidSessionId(sessionId)) return new Response('invalid sessionId', { status: 400 })
+      const wsOrigin = req.headers.get('origin')
+      if (wsOrigin !== null && (wsOrigin.toLowerCase() === 'null' || !allowedOrigins.has(wsOrigin))) {
+        return json({ error: 'forbidden origin' }, 403, corsHeaders)
+      }
+      const sessionId = safeDecodeParam(wsMatch[1]!)
+      if (!sessionId || !isValidSessionId(sessionId)) return new Response('invalid sessionId', { status: 400 })
       const lastSeq = Number(url.searchParams.get('lastSeq') ?? 0)
       const ok = srv.upgrade(req, { data: { sessionId, lastSeq } })
       if (ok) return undefined
       return new Response('upgrade failed', { status: 400 })
     }
 
-    // --- 流式文件上传（供大文件/二进制附件，避免 base64 撑爆 WebSocket 与内存） ---
+    // --- 流式文件上传（供大文件/二进制附件，限制单文件 50 MB 防磁盘耗尽 DoS） ---
     if (url.pathname === '/api/uploads' && req.method === 'POST') {
+      const declaredLen = Number(req.headers.get('content-length'))
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES) {
+        return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
+      }
+      const sid = url.searchParams.get('sessionId') || 'common'
+      const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
+      const rawName = url.searchParams.get('name') || 'attachment'
+      const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
+      const mimeType = url.searchParams.get('mimeType') || req.headers.get('content-type') || 'application/octet-stream'
+      const dir = join(homedir(), '.mutark', 'uploads', safeSid)
+      mkdirSync(dir, { recursive: true })
+      const filePath = join(dir, `${Date.now()}-${safeName}`)
+      let written = 0
+      let tooLarge = false
+      const ws = createWriteStream(filePath)
       try {
-        const sid = url.searchParams.get('sessionId') || 'common'
-        const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
-        const rawName = url.searchParams.get('name') || 'attachment'
-        const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
-        const mimeType = url.searchParams.get('mimeType') || req.headers.get('content-type') || 'application/octet-stream'
-        const dir = join(homedir(), '.mutark', 'uploads', safeSid)
-        mkdirSync(dir, { recursive: true })
-        const filePath = join(dir, `${Date.now()}-${safeName}`)
-        const written = await Bun.write(filePath, req)
+        if (req.body) {
+          const reader = req.body.getReader()
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (!value) continue
+              written += value.byteLength
+              if (written > MAX_UPLOAD_BYTES) {
+                tooLarge = true
+                await reader.cancel().catch(() => {})
+                break
+              }
+              if (!ws.write(value)) {
+                await new Promise<void>((resDrain, rejDrain) => {
+                  const onDrain = () => {
+                    ws.off('error', onErr)
+                    resDrain()
+                  }
+                  const onErr = (e: Error) => {
+                    ws.off('drain', onDrain)
+                    rejDrain(e)
+                  }
+                  ws.once('drain', onDrain)
+                  ws.once('error', onErr)
+                })
+              }
+            }
+          } finally {
+            reader.releaseLock()
+          }
+        }
+        await new Promise<void>((resEnd, rejEnd) => {
+          ws.end(() => resEnd())
+          ws.once('error', rejEnd)
+        })
+        if (tooLarge) {
+          try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
+          return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
+        }
         return json({ ok: true, path: filePath, name: rawName, size: written, mimeType }, 200, corsHeaders)
       } catch (err) {
+        ws.destroy()
+        try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
         return json({ ok: false, error: (err as Error).message }, 500, corsHeaders)
       }
     }
 
     // --- 创建会话 ---
     if (url.pathname === '/api/sessions' && req.method === 'POST') {
-      return handleCreateSession(req, corsHeaders)
+      return handleCreateSession(req, corsHeaders, mgr)
     }
 
     // --- 列出会话 ---
@@ -185,6 +330,8 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     // --- Fork 会话（支持主会话按轮次、跨项目 cwd、子 Agent agentId 派生） ---
     const forkMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
     if (forkMatch && req.method === 'POST') {
+      const sid = safeDecodeParam(forkMatch[1]!)
+      if (!sid || !isValidSessionId(sid)) return json({ ok: false, error: 'invalid sessionId' }, 400, corsHeaders)
       try {
         const body = (await req.json().catch(() => ({}))) as {
           title?: string
@@ -192,7 +339,7 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
           agentId?: string
           upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
         }
-        const result = await mgr.forkSession(decodeURIComponent(forkMatch[1]!), body)
+        const result = await mgr.forkSession(sid, body)
         return json({ ok: true, ...result }, 200, corsHeaders)
       } catch (err) {
         return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
@@ -239,22 +386,37 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
 
     // --- 文件树 ---
     if (url.pathname === '/api/fs/tree' && req.method === 'GET') {
-      return handleFsTree(url, corsHeaders)
+      return handleFsTree(url, corsHeaders, mgr)
     }
 
     // --- 文件内容 ---
     if (url.pathname === '/api/fs/file' && req.method === 'GET') {
-      return handleFsFile(url, corsHeaders)
+      return handleFsFile(url, corsHeaders, mgr)
+    }
+
+    // --- 签发单会话只读预览子令牌（仅限 GET /api/fs/raw，绝不把主 token 注入 HTML 预览） ---
+    if (url.pathname === '/api/fs/preview-token' && req.method === 'POST') {
+      try {
+        const body = (await req.json()) as { sessionId?: string }
+        const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+        if (!sid || !isValidSessionId(sid)) return json({ error: 'invalid sessionId' }, 400, corsHeaders)
+        if (!mgr.getSessionCwd(sid)) return json({ error: '会话不存在' }, 404, corsHeaders)
+        const issued = issuePreviewToken(sid)
+        return json(issued, 200, corsHeaders)
+      } catch {
+        return json({ error: 'invalid json' }, 400, corsHeaders)
+      }
     }
 
     // --- 原始文件字节（HTML 预览里加载 css/js/图片等相对资源用） ---
     if (url.pathname === '/api/fs/raw' && req.method === 'GET') {
-      return handleFsRaw(url, corsHeaders)
+      const rawHeaders = previewAuthOk ? { Vary: 'Origin' } : corsHeaders
+      return handleFsRaw(url, rawHeaders, mgr)
     }
 
     // --- 轨迹 ---
     if (url.pathname === '/api/trajectory' && req.method === 'GET') {
-      return handleTrajectory(url, corsHeaders)
+      return handleTrajectory(url, corsHeaders, mgr)
     }
 
     // --- 技能 REST（列表/详情/启停） ---
@@ -290,11 +452,11 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     if (memRes) return memRes
 
     // --- 定时任务 REST（列表 / 创建 / 编辑 / 删除 / 立即运行） ---
-    const schedRes = await handleScheduledTasksHttp(req, url, scheduledService, corsHeaders)
+    const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)
     if (schedRes) return schedRes
 
     // --- 语音输入 REST（catalog / preferences / prepare / cancel / assets / transcribe） ---
-    const voiceRes = await handleVoiceHttp(req, url, voiceService, corsHeaders)
+    const voiceRes = await handleVoiceHttp(req, url, voice, corsHeaders)
     if (voiceRes) return voiceRes
 
     // --- 提示词优化 REST ---
@@ -304,7 +466,7 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
     // --- Swarm REST（快照/分页/raw/view.html/frame） ---
     if (url.pathname.startsWith('/api/swarm/')) {
       const swarmMatch = url.pathname.match(/^\/api\/swarm\/([^/]+)/)
-      const sid = swarmMatch ? decodeURIComponent(swarmMatch[1]!) : ''
+      const sid = swarmMatch ? safeDecodeParam(swarmMatch[1]!) : null
       if (!sid || !isValidSessionId(sid)) return new Response('invalid sessionId', { status: 400 })
       let swarm = mgr.getSwarm(sid)
       if (!swarm) {
@@ -420,7 +582,11 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
           break
         }
         case 'set_permission_mode':
-          mgr.setPermissionMode(ws.data.sessionId, msg.mode as import('../permissions/mode.js').PermissionMode)
+          if (!isPermissionMode(msg.mode)) {
+            safeSend(ws, JSON.stringify({ kind: 'error', message: `无效的权限模式: ${String(msg.mode)}` }))
+            break
+          }
+          mgr.setPermissionMode(ws.data.sessionId, msg.mode)
           break
         case 'set_model': {
           // 附带供应商时做跨供应商热切换；非法 payload 只切模型
@@ -505,12 +671,11 @@ function serverOptions(authToken: string, allowedOrigins: Set<string>, mgr: Sess
   }
 }
 
-const server = Bun.serve<WsData>(serverOptions(AUTH_TOKEN, ALLOWED_ORIGINS, manager))
-
 export interface RuntimeServerOptions {
   token?: string
   allowedOrigins?: string[]
   port?: number
+  requireAuth?: boolean
 }
 
 /**
@@ -518,9 +683,16 @@ export interface RuntimeServerOptions {
  * 返回 Bun server，调用方负责 stop()。
  */
 export function startServer(opts: RuntimeServerOptions = {}): ReturnType<typeof Bun.serve<WsData>> {
+  const token = opts.token ?? ''
+  if (opts.requireAuth && !token) {
+    throw new Error('MUTARK_TOKEN is required when requireAuth is enabled')
+  }
   applyProxyEnv()
+  const mgr = new SessionManager()
+  const sched = new ScheduledTaskService(mgr)
+  const voice = new VoiceService()
   return Bun.serve<WsData>({
-    ...serverOptions(opts.token ?? '', new Set(opts.allowedOrigins ?? []), new SessionManager()),
+    ...serverOptions(token, new Set(opts.allowedOrigins ?? []), mgr, sched, voice),
     hostname: HOST,
     port: opts.port ?? 0,
   })
@@ -583,6 +755,7 @@ function json(data: unknown, status = 200, extra: Record<string, string> = {}): 
 async function handleCreateSession(
   req: Request,
   corsHeaders: Record<string, string>,
+  mgr: SessionManager,
 ): Promise<Response> {
   try {
     const body = (await req.json()) as {
@@ -599,7 +772,10 @@ async function handleCreateSession(
     if (body.sessionId !== undefined && !isValidSessionId(body.sessionId)) {
       return json({ error: 'sessionId 格式非法' }, 400, corsHeaders)
     }
-    const sessionId = await manager.createSession(body)
+    if (body.permissionMode !== undefined && !isPermissionMode(body.permissionMode)) {
+      return json({ error: `无效的 permissionMode: ${String(body.permissionMode)}` }, 400, corsHeaders)
+    }
+    const sessionId = await mgr.createSession(body)
     return json({ sessionId }, 200, corsHeaders)
   } catch (err) {
     return json({ error: (err as Error).message }, 500, corsHeaders)
@@ -644,11 +820,11 @@ async function handleProbe(
 }
 
 /** 轨迹：?sessionId=xxx */
-async function handleTrajectory(url: URL, corsHeaders: Record<string, string>): Promise<Response> {
+async function handleTrajectory(url: URL, corsHeaders: Record<string, string>, mgr: SessionManager): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  if (!manager.getRunner(sessionId)) return json({ error: '会话不存在' }, 404, corsHeaders)
+  if (!mgr.getRunner(sessionId)) return json({ error: '会话不存在' }, 404, corsHeaders)
   try {
-    const events = await manager.replaySince(sessionId, 0)
+    const events = await mgr.replaySince(sessionId, 0)
     const data = buildTrajectory(events)
     return json(data, 200, corsHeaders)
   } catch (err) {
@@ -657,9 +833,9 @@ async function handleTrajectory(url: URL, corsHeaders: Record<string, string>): 
 }
 
 /** 文件树：?sessionId=xxx&path=.&depth=2 */
-async function handleFsTree(url: URL, corsHeaders: Record<string, string>): Promise<Response> {
+async function handleFsTree(url: URL, corsHeaders: Record<string, string>, mgr: SessionManager): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  const cwd = manager.getSessionCwd(sessionId)
+  const cwd = mgr.getSessionCwd(sessionId)
   if (!cwd) return json({ error: '会话不存在' }, 404, corsHeaders)
   const rel = url.searchParams.get('path') ?? '.'
   const depth = Number(url.searchParams.get('depth') ?? 2)
@@ -672,9 +848,9 @@ async function handleFsTree(url: URL, corsHeaders: Record<string, string>): Prom
 }
 
 /** 文件内容：?sessionId=xxx&path=src/a.ts */
-async function handleFsFile(url: URL, corsHeaders: Record<string, string>): Promise<Response> {
+async function handleFsFile(url: URL, corsHeaders: Record<string, string>, mgr: SessionManager): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  const cwd = manager.getSessionCwd(sessionId)
+  const cwd = mgr.getSessionCwd(sessionId)
   if (!cwd) return json({ error: '会话不存在' }, 404, corsHeaders)
   const rel = url.searchParams.get('path') ?? ''
   if (!rel) return json({ error: 'path 必填' }, 400, corsHeaders)
@@ -696,9 +872,9 @@ const RAW_MIME: Record<string, string> = {
   '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
 }
 
-async function handleFsRaw(url: URL, corsHeaders: Record<string, string>): Promise<Response> {
+async function handleFsRaw(url: URL, corsHeaders: Record<string, string>, mgr: SessionManager): Promise<Response> {
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  const cwd = manager.getSessionCwd(sessionId)
+  const cwd = mgr.getSessionCwd(sessionId)
   if (!cwd) return new Response('session not found', { status: 404, headers: corsHeaders })
   const rel = url.searchParams.get('path') ?? ''
   if (!rel) return new Response('path required', { status: 400, headers: corsHeaders })
@@ -714,6 +890,7 @@ async function handleFsRaw(url: URL, corsHeaders: Record<string, string>): Promi
       headers: {
         'content-type': RAW_MIME[ext] ?? 'application/octet-stream',
         'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
         ...corsHeaders,
       },
     })
@@ -722,5 +899,32 @@ async function handleFsRaw(url: URL, corsHeaders: Record<string, string>): Promi
   }
 }
 
-console.log(`[mutark] runtime server listening on http://${HOST}:${server.port}`)
-console.log(`[mutark] health: http://${HOST}:${server.port}/health`)
+if (IS_COMPILED_RUNTIME || import.meta.main) {
+  if (FAIL_CLOSED_AUTH) {
+    console.error('[mutark] fatal: packaged runtime refuses to start without MUTARK_TOKEN (fail-closed)')
+    process.exit(1)
+  }
+  applyProxyEnv()
+  const manager = new SessionManager()
+  const scheduledService = new ScheduledTaskService(manager)
+  scheduledService.start()
+  const voiceService = new VoiceService()
+  const server = Bun.serve<WsData>(serverOptions(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService))
+
+  console.log(`[mutark] runtime server listening on http://${HOST}:${server.port}`)
+  console.log(`[mutark] health: http://${HOST}:${server.port}/health`)
+
+  // 进程信号退出时优雅回收定时任务、MCP 子进程树与托管浏览器
+  let shuttingDown = false
+  const handleExitSignal = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    scheduledService.stop()
+    void Promise.allSettled([manager.shutdown(), closeManagedBrowser()]).finally(() => {
+      try { server.stop(true) } catch { /* ignore */ }
+      process.exit(0)
+    })
+  }
+  process.on('SIGINT', handleExitSignal)
+  process.on('SIGTERM', handleExitSignal)
+}

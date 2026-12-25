@@ -78,6 +78,7 @@ export const BrowserUseTool: Tool<BrowserUseInput> = {
     }
 
     const needsApproval =
+      !ctx.alreadyApproved &&
       config.requireApproval &&
       ctx.requestPermission &&
       ['open_url', 'click', 'type', 'evaluate', 'close'].includes(input.action)

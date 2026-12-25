@@ -7,9 +7,11 @@
  *   - WebSearch 搜索设置（auto / anthropic / tavily / brave / deepseek / duckduckgo / disabled + 各供应商 API Key）
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { decryptSecret, encryptSecret } from './secret.js'
 
 export type ProxyMode = 'direct' | 'system' | 'manual'
 export type WebSearchMode =
@@ -99,15 +101,29 @@ export function loadRuntimeSettings(homeDir = homedir()): RuntimeSettings {
     ? (wsRaw.mode as WebSearchMode)
     : 'auto'
 
+  const secretDir = join(homeDir, '.mutark')
+  const readKey = (rawVal: unknown): string | undefined => {
+    const s = cleanStr(rawVal)
+    if (!s) return undefined
+    try {
+      return decryptSecret(s, secretDir)
+    } catch {
+      return undefined
+    }
+  }
+  const tavilyApiKey = readKey(wsRaw.tavilyApiKey)
+  const braveApiKey = readKey(wsRaw.braveApiKey)
+  const deepseekApiKey = readKey(wsRaw.deepseekApiKey)
+
   return {
     proxyMode,
     ...(cleanStr(raw.proxyUrl) ? { proxyUrl: cleanStr(raw.proxyUrl) } : {}),
     requestTimeoutSec: clampTimeout(raw.requestTimeoutSec),
     webSearch: {
       mode,
-      ...(cleanStr(wsRaw.tavilyApiKey) ? { tavilyApiKey: cleanStr(wsRaw.tavilyApiKey) } : {}),
-      ...(cleanStr(wsRaw.braveApiKey) ? { braveApiKey: cleanStr(wsRaw.braveApiKey) } : {}),
-      ...(cleanStr(wsRaw.deepseekApiKey) ? { deepseekApiKey: cleanStr(wsRaw.deepseekApiKey) } : {}),
+      ...(tavilyApiKey ? { tavilyApiKey } : {}),
+      ...(braveApiKey ? { braveApiKey } : {}),
+      ...(deepseekApiKey ? { deepseekApiKey } : {}),
     },
   }
 }
@@ -160,12 +176,32 @@ export function saveRuntimeSettings(patch: RuntimeSettingsPatch, homeDir = homed
   }
 
   const file = getRuntimeSettingsPath(homeDir)
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf-8')
-  renameSync(tmp, file)
+  const secretDir = dirname(file)
+  mkdirSync(secretDir, { recursive: true })
+  const onDisk: RuntimeSettings = {
+    ...next,
+    webSearch: {
+      mode: next.webSearch.mode,
+      ...(next.webSearch.tavilyApiKey
+        ? { tavilyApiKey: encryptSecret(next.webSearch.tavilyApiKey, secretDir) }
+        : {}),
+      ...(next.webSearch.braveApiKey
+        ? { braveApiKey: encryptSecret(next.webSearch.braveApiKey, secretDir) }
+        : {}),
+      ...(next.webSearch.deepseekApiKey
+        ? { deepseekApiKey: encryptSecret(next.webSearch.deepseekApiKey, secretDir) }
+        : {}),
+    },
+  }
+  const tmp = `${file}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(onDisk, null, 2) + '\n', { encoding: 'utf-8', mode: 0o600 })
+    renameSync(tmp, file)
+  } finally {
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+  }
 
-  applyProxyEnv(next)
+  if (homeDir === homedir()) applyProxyEnv(next)
   return next
 }
 

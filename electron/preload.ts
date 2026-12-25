@@ -19,6 +19,10 @@ contextBridge.exposeInMainWorld('mutarkHost', {
   getCloseAction: (): Promise<'tray' | 'quit'> => ipcRenderer.invoke('mutark:get-close-action'),
   setCloseAction: (action: 'tray' | 'quit'): Promise<boolean> =>
     ipcRenderer.invoke('mutark:set-close-action', action),
+  loadProviderSecrets: (): Promise<Record<string, string> | null> =>
+    ipcRenderer.invoke('mutark:load-provider-secrets'),
+  saveProviderSecrets: (secrets: Record<string, string>): Promise<boolean> =>
+    ipcRenderer.invoke('mutark:save-provider-secrets', secrets),
   // 自绘窗口控制
   winMinimize: (): Promise<void> => ipcRenderer.invoke('mutark:win-minimize'),
   winToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('mutark:win-toggle-maximize'),
@@ -28,5 +32,15 @@ contextBridge.exposeInMainWorld('mutarkHost', {
     const listener = (_e: unknown, maximized: boolean) => cb(maximized)
     ipcRenderer.on('mutark:win-maximized-changed', listener)
     return () => ipcRenderer.removeListener('mutark:win-maximized-changed', listener)
+  },
+  onRuntimeRestarted: (cb: (baseUrl: string) => void): (() => void) => {
+    const listener = (_e: unknown, baseUrl: string) => cb(baseUrl)
+    ipcRenderer.on('mutark:runtime-restarted', listener)
+    return () => ipcRenderer.removeListener('mutark:runtime-restarted', listener)
+  },
+  onRuntimeDown: (cb: () => void): (() => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('mutark:runtime-down', listener)
+    return () => ipcRenderer.removeListener('mutark:runtime-down', listener)
   },
 })

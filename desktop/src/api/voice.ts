@@ -2,7 +2,7 @@
  * 语音输入 REST 客户端（契约完全对齐 cc-haha desktop/src/api/voice.ts）
  */
 
-import { getRuntimeBaseUrl, withToken } from './client'
+import { authFetch, getRuntimeBaseUrl } from './client'
 
 export type VoiceLanguage = 'auto' | 'zh' | 'en' | 'ja' | 'ko' | 'yue'
 export type VoiceDownloadSource = 'auto' | 'official' | 'mirror'
@@ -87,11 +87,11 @@ export interface VoiceTranscript {
 
 function resolveUrl(baseUrl: string | undefined, path: string): string {
   const base = (baseUrl || getRuntimeBaseUrl()).replace(/\/+$/, '')
-  return withToken(`${base}${path}`)
+  return `${base}${path}`
 }
 
 async function reqJson<T>(baseUrl: string | undefined, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(resolveUrl(baseUrl, path), init)
+  const res = await authFetch(resolveUrl(baseUrl, path), init)
   const text = await res.text().catch(() => '')
   let data: any = {}
   try {
@@ -141,7 +141,7 @@ export const voiceApi = {
     options: { baseUrl?: string; providerId: string; language: VoiceLanguage; signal?: AbortSignal },
   ): Promise<VoiceTranscript> {
     const query = new URLSearchParams({ provider: options.providerId, language: options.language })
-    const res = await fetch(resolveUrl(options.baseUrl, `/api/voice/transcribe?${query}`), {
+    const res = await authFetch(resolveUrl(options.baseUrl, `/api/voice/transcribe?${query}`), {
       method: 'POST',
       headers: { 'content-type': 'audio/wav' },
       body: wav,

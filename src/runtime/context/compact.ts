@@ -72,6 +72,10 @@ export function estimateTokens(messages: ChatMessage[]): number {
       else if (block.type === 'tool_result') chars += block.content.length
       // 视觉模型通常将单张图片计为约 1K tokens，而非按 base64 字符串长度计算
       else if (block.type === 'image') chars += 3072
+      // PDF document 块按体积保守估算（至少 ~2K tokens，封顶避免过度高估）
+      else if (block.type === 'document') {
+        chars += Math.max(6_000, Math.min(60_000, Math.ceil((block.source.data?.length ?? 0) / 8)))
+      }
     }
   }
   return Math.ceil(chars / 3)
@@ -86,9 +90,13 @@ export async function compactHistory(
   summarize: (oldMessages: ChatMessage[]) => Promise<string>,
   opts: CompactOptions = {},
 ): Promise<CompactResult> {
+  // 先执行 L1 截断超大 tool_result，保证单轮或保留区内超大工具输出也能被有效瘦身
+  const l1 = truncateToolResults(messages, opts)
+  const working = l1.messages
+
   // 按 assistant 消息划分"轮"，每轮以一条 assistant 结束
   const turnEndIdx: number[] = []
-  messages.forEach((m, i) => {
+  working.forEach((m, i) => {
     if (m.role === 'assistant') turnEndIdx.push(i)
   })
 
@@ -97,35 +105,45 @@ export async function compactHistory(
   let keepTurns = opts.keepRecentTurns ?? 2
   if (turnEndIdx.length <= keepTurns) keepTurns = Math.max(1, turnEndIdx.length - 1)
   if (turnEndIdx.length < 2) {
-    return { messages, changed: false, savedChars: 0 }
+    return l1.changed
+      ? { messages: working, changed: true, savedChars: l1.savedChars }
+      : { messages, changed: false, savedChars: 0 }
   }
 
   let cutoff = turnEndIdx[turnEndIdx.length - keepTurns - 1]! + 1
   // 绝不能把 assistant(tool_use) 和紧随其后的 user(tool_result) 从中间切开！
   // 若 cutoff 落在带 tool_result 的 user 消息上，继续向后推进直到安全的非 tool_result 边界。
   while (
-    cutoff < messages.length &&
-    messages[cutoff]!.role === 'user' &&
-    messages[cutoff]!.content.some(b => b.type === 'tool_result')
+    cutoff < working.length &&
+    working[cutoff]!.role === 'user' &&
+    working[cutoff]!.content.some(b => b.type === 'tool_result')
   ) {
     cutoff++
   }
-  if (cutoff === 0 || cutoff >= messages.length) {
-    return { messages, changed: false, savedChars: 0 }
+  if (cutoff === 0 || cutoff >= working.length) {
+    return l1.changed
+      ? { messages: working, changed: true, savedChars: l1.savedChars }
+      : { messages, changed: false, savedChars: 0 }
   }
 
-  const oldMessages = messages.slice(0, cutoff)
-  const recent = messages.slice(cutoff)
+  const oldMessages = working.slice(0, cutoff)
+  const recent = working.slice(cutoff)
 
   let summary: string
   try {
     summary = await summarize(oldMessages)
   } catch {
-    return { messages, changed: false, savedChars: 0 }
+    return l1.changed
+      ? { messages: working, changed: true, savedChars: l1.savedChars }
+      : { messages, changed: false, savedChars: 0 }
   }
-  if (!summary.trim()) return { messages, changed: false, savedChars: 0 }
+  if (!summary.trim()) {
+    return l1.changed
+      ? { messages: working, changed: true, savedChars: l1.savedChars }
+      : { messages, changed: false, savedChars: 0 }
+  }
 
-  const savedChars = estimateChars(oldMessages) - summary.length
+  const savedChars = Math.max(0, estimateChars(oldMessages) - summary.length) + l1.savedChars
   const summaryText = `[历史对话摘要，早期的 ${oldMessages.length} 条消息已折叠]\n\n${summary}`
 
   // 若 recent[0] 是纯文本/图片 user 消息，直接合并到同一条 user 消息中，
@@ -138,7 +156,7 @@ export async function compactHistory(
     return {
       messages: [mergedFirst, ...recent.slice(1)],
       changed: true,
-      savedChars: Math.max(0, savedChars),
+      savedChars,
     }
   }
 
@@ -150,7 +168,7 @@ export async function compactHistory(
   return {
     messages: [summaryMsg, ...recent],
     changed: true,
-    savedChars: Math.max(0, savedChars),
+    savedChars,
   }
 }
 

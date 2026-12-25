@@ -31,6 +31,8 @@ function validInput(item: QueuedUserInput): boolean {
     && (item.text.trim().length > 0 || !!item.attachments?.length)
 }
 
+const MAX_RETIRED_IDS = 1000
+
 /** 每个会话独占一个可选的 JSON 文件。仅接受用户待发消息，不处理内部唤醒。 */
 export class UserInputQueue {
   private state: QueueState = { items: [], paused: false, retired: [] }
@@ -119,12 +121,35 @@ export class UserInputQueue {
     return this.paused ? undefined : this.extract(this.state.items.findIndex(item => item.id === id))
   }
 
+  /** 空闲直消消息：登记去重 ID（仅在已有队列文件或非空时按需落盘），避免每次普通对话都做两次同步 fsync */
+  consumeDirect(input: QueuedUserInput): boolean {
+    if (!validInput(input) || this.seen.has(input.id)) return false
+    const retired = this.appendRetired(this.state.retired, input.id)
+    this.seen.add(input.id)
+    this.state = { ...this.state, retired }
+    return true
+  }
+
+  get retiredCount(): number {
+    return this.state.retired.length
+  }
+
+  private appendRetired(prev: string[], id: string): string[] {
+    const next = [...prev, id]
+    while (next.length > MAX_RETIRED_IDS) {
+      const evicted = next.shift()
+      if (evicted) this.seen.delete(evicted)
+    }
+    return next
+  }
+
   private extract(index: number): QueuedUserInput | undefined {
     const item = this.state.items[index]
     if (!item) return undefined
     const items = this.state.items.slice()
     items.splice(index, 1)
-    this.commit({ ...this.state, items, retired: [...this.state.retired, item.id] })
+    const retired = this.appendRetired(this.state.retired, item.id)
+    this.commit({ ...this.state, items, retired })
     return item
   }
 

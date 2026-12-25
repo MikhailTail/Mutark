@@ -123,8 +123,12 @@ export class AgentOrchestrator {
   /** 保留每个子 agent 的会话上下文，支持后续继续对话 */
   private sessions = new Map<
     AgentId,
-    { messages: ChatMessage[]; cwd: string; config: SubAgentConfig; running: boolean }
+    { messages: ChatMessage[]; cwd: string; config: SubAgentConfig; running: boolean; turnToken: number }
   >()
+  /** 正在异步创建 worktree 中的同名成员占位，防止并发 spawnSubAgent 绕过去重 */
+  private spawningNames = new Set<string>()
+  private nextTurnToken = 0
+  private disposed = false
   /** 每个子 agent 的独立中断控制器（用于手动停止/强制结束） */
   private agentAborts = new Map<AgentId, AbortController>()
   /** 待自动唤醒的收件人（已收到 peer 消息但当前不在运行，需要起一个新回合回复） */
@@ -146,6 +150,10 @@ export class AgentOrchestrator {
 
   setPermissionMode(mode: import('../permissions/mode.js').PermissionMode): void {
     this.permissionMode = mode
+  }
+
+  getPermissionMode(): import('../permissions/mode.js').PermissionMode {
+    return this.permissionMode
   }
 
   setModel(model: string): void {
@@ -211,8 +219,8 @@ export class AgentOrchestrator {
   interruptAllAgents(): void {
     for (const [agentId, a] of this.agents) {
       this.agentAborts.get(agentId)?.abort()
-      const session = this.sessions.get(agentId)
-      if (session) session.running = false
+      // 不提前清除 session.running，防止旧回合尚未退出前新消息并发交错写 session.messages；
+      // 仅乐观将状态标为 killed，由 runAgentSession 的 finally 在归属令牌匹配时释放 running
       if (a.status === 'running') {
         a.status = 'killed'
         this.deps.emitAgentStatus(agentId, 'killed', '会话已中断')
@@ -226,10 +234,16 @@ export class AgentOrchestrator {
   }
 
   async spawnSubAgent(config: SubAgentConfig): Promise<string> {
+    if (this.disposed) {
+      return '编排器已关闭，无法派发新成员。'
+    }
     // 状态闸门：有待审阅的团队计划时，禁止派发成员（比调度顺序更可靠，
     // 防止同一批工具调用里 Agent 与 SubmitTeamPlan 并发绕过审批）
     if (this.pendingPlans.size > 0) {
       return '有团队计划待审批，请等用户批准后再派发成员。'
+    }
+    if (this.spawningNames.has(config.name)) {
+      return `成员「${config.name}」正在启动中，未重复创建。`
     }
     const existing = this.findAgentByName(config.name)
     if (existing) {
@@ -245,6 +259,7 @@ export class AgentOrchestrator {
       return (this.lastText.get(existing.agentId) ?? '') + this.drainMainMessages(existing.agentId)
     }
 
+    this.spawningNames.add(config.name)
     const agentId = `${config.name}-${randomUUID().slice(0, 8)}`
     const color = config.color ?? this.nextColor()
     const readOnly = config.readOnly ?? false
@@ -252,43 +267,52 @@ export class AgentOrchestrator {
     // 写类 agent 分配 worktree
     let cwd = this.deps.cwd
     let worktreePath: string | undefined
-    if (!readOnly) {
-      try {
-        const wt = await this.worktrees!.create(agentId)
-        cwd = wt.path
-        worktreePath = wt.path
-      } catch (err) {
-        // git 不可用或非仓库时退化为共享 cwd。这不安全（多个写 agent 会互相覆盖），
-        // 所以要显式记录 + 通过通信流警示，而不是静默吞掉。
-        const msg = err instanceof Error ? err.message : String(err)
-        console.warn(`[mutark] worktree 隔离失败，成员「${config.name}」将共享主 cwd（${msg}）`)
-        cwd = this.deps.cwd
-        this.mailbox.send({
-          from: agentId,
-          to: 'main',
-          type: 'message',
-          summary: `⚠ 成员「${config.name}」无法建立 worktree 隔离，将于共享目录运行（可能与其它写成员冲突）`,
-        })
+    try {
+      if (!readOnly) {
+        try {
+          const wt = await this.worktrees!.create(agentId)
+          cwd = wt.path
+          worktreePath = wt.path
+        } catch (err) {
+          // git 不可用或非仓库时退化为共享 cwd。这不安全（多个写 agent 会互相覆盖），
+          // 所以要显式记录 + 通过通信流警示，而不是静默吞掉。
+          const msg = err instanceof Error ? err.message : String(err)
+          console.warn(`[mutark] worktree 隔离失败，成员「${config.name}」将共享主 cwd（${msg}）`)
+          cwd = this.deps.cwd
+          this.mailbox.send({
+            from: agentId,
+            to: 'main',
+            type: 'message',
+            summary: `⚠ 成员「${config.name}」无法建立 worktree 隔离，将于共享目录运行（可能与其它写成员冲突）`,
+          })
+        }
       }
-    }
+      if (this.disposed) {
+        if (worktreePath) await this.worktrees?.remove(agentId, true).catch(() => {})
+        return '编排器已关闭，派发已取消。'
+      }
 
-    const spawn: AgentSpawnedPayload = {
-      agentId,
-      name: config.name,
-      role: config.role,
-      parentAgentId: 'main',
-      worktree: worktreePath,
-      color,
-      agentType: config.agentType,
-      parentToolUseId: config.parentToolUseId,
-    }
-    this.agents.set(agentId, { name: config.name, status: 'running', spawn })
-    this.deps.emitAgentSpawned(spawn)
-    this.deps.emitAgentStatus(agentId, 'running')
+      const spawn: AgentSpawnedPayload = {
+        agentId,
+        name: config.name,
+        role: config.role,
+        parentAgentId: 'main',
+        worktree: worktreePath,
+        color,
+        agentType: config.agentType,
+        parentToolUseId: config.parentToolUseId,
+      }
+      this.agents.set(agentId, { name: config.name, status: 'running', spawn })
+      this.deps.emitAgentSpawned(spawn)
+      this.deps.emitAgentStatus(agentId, 'running')
 
-    const messages: ChatMessage[] = [{ role: 'user', content: [{ type: 'text', text: config.prompt }] }]
-    this.deps.emitAgentMessage({ agentId, kind: 'user', text: config.prompt })
-    this.sessions.set(agentId, { messages, cwd, config, running: true })
+      const messages: ChatMessage[] = [{ role: 'user', content: [{ type: 'text', text: config.prompt }] }]
+      this.deps.emitAgentMessage({ agentId, kind: 'user', text: config.prompt })
+      const turnToken = ++this.nextTurnToken
+      this.sessions.set(agentId, { messages, cwd, config, running: true, turnToken })
+    } finally {
+      this.spawningNames.delete(config.name)
+    }
 
     await this.trackTurn(agentId, () => this.runAgentSession(agentId))
     const text = this.lastText.get(agentId) ?? ''
@@ -349,8 +373,10 @@ export class AgentOrchestrator {
 
   /** 复用子 agent 会话继续对话：追加一条 user 消息并再跑一轮 */
   async sendToAgent(agentId: AgentId, text: string): Promise<boolean> {
+    if (this.disposed) return false
     const session = this.sessions.get(agentId)
-    if (!session) return false
+    const agent = this.agents.get(agentId)
+    if (!session || !agent) return false
     if (session.running) return false // 正在跑，拒绝并发
     // 主动调用方已接管本次回合：清掉待唤醒标记，避免 wakeAgent 稍后再起一轮重复回合
     this.pendingWake.delete(agentId)
@@ -363,7 +389,8 @@ export class AgentOrchestrator {
     session.messages.push({ role: 'user', content: [{ type: 'text', text: fullText }] })
     this.deps.emitAgentMessage({ agentId, kind: 'user', text: fullText })
     session.running = true
-    this.agents.get(agentId)!.status = 'running'
+    session.turnToken = ++this.nextTurnToken
+    agent.status = 'running'
     this.deps.emitAgentStatus(agentId, 'running')
     await this.trackTurn(agentId, () => this.runAgentSession(agentId))
     // 不在此 drain：把发给 main 的消息留在收件箱，下次 spawnSubAgent 会拼进返回值交给 leader
@@ -374,7 +401,9 @@ export class AgentOrchestrator {
 
   /** 跑一轮子 agent 回合（spawn 与 continue 共用） */
   private async runAgentSession(agentId: AgentId): Promise<void> {
-    const session = this.sessions.get(agentId)!
+    const session = this.sessions.get(agentId)
+    if (!session || this.disposed) return
+    const myTurnToken = session.turnToken
     const { messages, cwd, config } = session
     this.lastText.delete(agentId)
     let finalText = ''
@@ -390,11 +419,20 @@ export class AgentOrchestrator {
     // 子 agent 的工具集 = 基础工具 + 成员通信工具（绑定自身 id）+ 向用户提问
     // （AskUserQuestion 通过 askUser 回调冒泡到同一用户，同步等待，允许子 agent 使用）
     const tools = [...this.deps.tools, ...createPeerTools(this, agentId, config.name), AskUserQuestionTool]
+    // readOnly=true（含 forkAgent 与内置只读派发）兜底禁用一切写/Shell/桌面操控工具，防止共享主 cwd 并发写
+    const READ_ONLY_FORBIDDEN = ['Write', 'Edit', 'NotebookEdit', 'Bash', 'ComputerUse', 'BrowserUse']
+    const baseSpec = config.toolSpec ?? {}
+    const effectiveToolSpec = config.readOnly
+      ? {
+          ...baseSpec,
+          disallowedTools: Array.from(new Set([...(baseSpec.disallowedTools ?? []), ...READ_ONLY_FORBIDDEN])),
+        }
+      : baseSpec
     try {
       await runAgentTurn({
         modelClient: this.deps.modelClient,
         allTools: tools,
-        toolSpec: config.toolSpec ?? {},
+        toolSpec: effectiveToolSpec,
         isSubAgent: true,
         cwd,
         allowedRoots: this.deps.allowedRoots,
@@ -424,6 +462,7 @@ export class AgentOrchestrator {
         requestPermission: req => this.deps.requestPermission({ ...req, agentId }),
         askUser: this.deps.askUser,
         permissionMode: effectiveChildPermissionMode(this.permissionMode, config.permissionMode),
+        getPermissionMode: () => effectiveChildPermissionMode(this.permissionMode, config.permissionMode),
         emit: e => {
           if (e.type === 'status' && (e.status === 'done' || e.status === 'failed' || e.status === 'interrupted')) {
             turnStatus = e.status
@@ -459,9 +498,9 @@ export class AgentOrchestrator {
         },
         signal: ac.signal,
       })
+      if (this.disposed) return
       // 被中断（会话级 abort 或手动停止）时置为 killed，避免团队页永远显示 running
       if (ac.signal.aborted || turnStatus === 'interrupted') {
-        session.running = false
         const a = this.agents.get(agentId)
         if (a && a.status !== 'killed' && a.status !== 'completed' && a.status !== 'failed') {
           a.status = 'killed'
@@ -471,10 +510,10 @@ export class AgentOrchestrator {
       }
       // 模型调用异常或超最大步数时，runAgentTurn 会发 status:'failed' 并正常返回，此处必须准确落为 failed
       if (turnStatus === 'failed') {
-        session.running = false
         const reason = turnDetail || '子 agent 执行失败'
         this.lastText.set(agentId, `执行失败：${reason}`)
-        this.agents.get(agentId)!.status = 'failed'
+        const a = this.agents.get(agentId)
+        if (a) a.status = 'failed'
         this.deps.emitAgentStatus(agentId, 'failed', reason)
         this.mailbox.send({
           from: agentId,
@@ -486,8 +525,8 @@ export class AgentOrchestrator {
         return
       }
       this.lastText.set(agentId, finalText)
-      session.running = false
-      this.agents.get(agentId)!.status = 'completed'
+      const a = this.agents.get(agentId)
+      if (a) a.status = 'completed'
       this.deps.emitAgentStatus(agentId, 'completed')
       // 子 agent 向 leader 汇报结论：记入通信流
       this.mailbox.send({
@@ -498,7 +537,7 @@ export class AgentOrchestrator {
         body: finalText,
       })
     } catch (err) {
-      session.running = false
+      if (this.disposed) return
       if (ac.signal.aborted) {
         const a = this.agents.get(agentId)
         if (a && a.status !== 'killed' && a.status !== 'completed' && a.status !== 'failed') {
@@ -507,7 +546,8 @@ export class AgentOrchestrator {
         }
         return
       }
-      this.agents.get(agentId)!.status = 'failed'
+      const a = this.agents.get(agentId)
+      if (a) a.status = 'failed'
       this.deps.emitAgentStatus(agentId, 'failed', (err as Error).message)
       this.mailbox.send({
         from: agentId,
@@ -516,15 +556,19 @@ export class AgentOrchestrator {
         summary: `失败：${(err as Error).message.slice(0, 120)}`,
       })
     } finally {
+      // 仅由持有当前 turnToken 的回合释放 running，防止 stop/interrupt 后与新回合交错写 messages
+      if (session.turnToken === myTurnToken) {
+        session.running = false
+      }
       this.deps.signal.removeEventListener('abort', onExternalAbort)
       if (this.agentAborts.get(agentId) === ac) this.agentAborts.delete(agentId)
       // 回合期间若收到过 peer 消息（pendingWake），而收尾时没人接管，则补一次唤醒，
       // 避免“发消息给运行中的成员 → 它完成 → 消息留在收件箱无人读”。
-      if (this.pendingWake.has(agentId) && !session.running) {
+      if (!this.disposed && this.pendingWake.has(agentId) && !session.running) {
         const status = this.agents.get(agentId)?.status
-        if (status !== 'killed') {
+        if (status && status !== 'killed') {
           queueMicrotask(() => {
-            if (this.pendingWake.has(agentId) && !this.sessions.get(agentId)?.running) {
+            if (!this.disposed && this.pendingWake.has(agentId) && !this.sessions.get(agentId)?.running) {
               void this.wakeAgent(agentId)
             }
           })
@@ -541,10 +585,8 @@ export class AgentOrchestrator {
   stopAgent(agentId: AgentId): boolean {
     const a = this.agents.get(agentId)
     if (!a) return false
-    // 中断在途回合
+    // 中断在途回合（不提前清除 session.running，等待 runAgentSession.finally 释放防消息竞态）
     this.agentAborts.get(agentId)?.abort()
-    const session = this.sessions.get(agentId)
-    if (session) session.running = false
     if (a.status !== 'killed' && a.status !== 'completed' && a.status !== 'failed') {
       a.status = 'killed'
       this.deps.emitAgentStatus(agentId, 'killed', '已被用户手动停止')
@@ -576,14 +618,26 @@ export class AgentOrchestrator {
     body?: unknown
     type?: MailboxMessage['type']
   }): MailboxMessage {
-    return this.mailbox.send({
+    // Leader 按名字发消息时解析 name → agentId 并唤醒目标，避免掉进死信箱
+    const resolved = this.resolveTarget(params.to) ?? params.to
+    const msg = this.mailbox.send({
       from: params.from,
-      to: params.to,
-      type: params.type,
+      to: resolved,
+      type: resolved === '*' ? 'broadcast' : params.type,
       summary: params.summary,
       body: params.body,
       broadcastTargets: this.broadcastTargets(),
     })
+    if (!this.disposed) {
+      if (resolved === '*') {
+        for (const id of this.agents.keys()) {
+          if (id !== params.from) this.scheduleWake(id, msg)
+        }
+      } else if (resolved !== 'main' && resolved !== params.from) {
+        this.scheduleWake(resolved, msg)
+      }
+    }
+    return msg
   }
 
   listAgents(): Array<{ agentId: AgentId; name: string; status: AgentStatus }> {
@@ -657,6 +711,7 @@ export class AgentOrchestrator {
 
   /** 实际唤醒：把收件箱里的未读消息交给成员，起一轮回合；结束后若又有新消息会再次唤醒 */
   private async wakeAgent(agentId: AgentId): Promise<void> {
+    if (this.disposed) return
     const session = this.sessions.get(agentId)
     const a = this.agents.get(agentId)
     if (!session || !a) return
@@ -673,15 +728,16 @@ export class AgentOrchestrator {
     })
     this.deps.emitAgentMessage({ agentId, kind: 'user', text: `[收到成员消息]\n${wakeText}` })
     session.running = true
+    session.turnToken = ++this.nextTurnToken
     a.status = 'running'
     this.deps.emitAgentStatus(agentId, 'running')
     try {
       await this.trackTurn(agentId, () => this.runAgentSession(agentId))
     } finally {
       // 回合期间若又收到新消息，且之后没人再触发，补一次唤醒
-      if (this.pendingWake.has(agentId) && !session.running) {
+      if (!this.disposed && this.pendingWake.has(agentId) && !session.running) {
         queueMicrotask(() => {
-          if (this.pendingWake.has(agentId)) void this.wakeAgent(agentId)
+          if (!this.disposed && this.pendingWake.has(agentId)) void this.wakeAgent(agentId)
         })
       }
     }
@@ -818,6 +874,7 @@ export class AgentOrchestrator {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true
     this.cancelPendingPlans('会话已关闭')
     // 先中止在途回合并等待收敛，再删除 worktree（避免后台回合继续写已删目录）
     for (const ac of this.agentAborts.values()) ac.abort()
@@ -834,6 +891,9 @@ export class AgentOrchestrator {
     this.agentAborts.clear()
     this.turnPromises.clear()
     this.agents.clear()
+    this.sessions.clear()
+    this.lastText.clear()
+    this.spawningNames.clear()
     this.pendingWake.clear()
     this.wakeScheduled.clear()
     this.plans.clear() // 清空计划，避免同名团队复用到上一场已结束的 planId

@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process'
 import type { McpServerConfig } from './config.js'
 import { needsWindowsShell } from './manager.js'
+import { resolveNodeCommand, sanitizedChildEnv } from '../shared/childEnv.js'
 
 export interface McpToolSummary {
   name: string
@@ -104,12 +105,13 @@ async function probeHttp(server: McpServerConfig, timeoutMs = 10_000): Promise<M
 async function probeStdio(server: McpServerConfig & { cwd?: string }, timeoutMs = 15_000): Promise<McpProbeResult> {
   if (!server.command) return { ok: false, tools: [], error: '缺少 command' }
   return new Promise(resolve => {
-    const proc = spawn(server.command!, server.args ?? [], {
+    const launch = resolveNodeCommand(server.command!, sanitizedChildEnv(server.env))
+    const proc = spawn(launch.command, server.args ?? [], {
       cwd: server.cwd || undefined,
-      env: { ...process.env, ...(server.env ?? {}) },
+      env: launch.env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      shell: needsWindowsShell(server.command!),
+      shell: needsWindowsShell(launch.command),
     })
 
     let buf = ''

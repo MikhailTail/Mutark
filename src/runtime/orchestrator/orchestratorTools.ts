@@ -11,6 +11,7 @@
 
 import { z } from 'zod'
 import type { Tool } from '../tools/Tool.js'
+import { decidePermission } from '../permissions/mode.js'
 import type { AgentOrchestrator } from './AgentOrchestrator.js'
 import type { AgentRegistry } from '../agents/registry.js'
 import { resolveAgentModel } from '../agents/registry.js'
@@ -67,10 +68,42 @@ export function createOrchestratorTools(orch: AgentOrchestrator, registry: Agent
       // 模型优先级：调用参数 > Agents 页覆盖 > inherit（undefined → 会话模型）
       const model = resolveAgentModel(registry, agentType, input.model)
       const readOnly = input.readOnly ?? def?.readOnly ?? false
-      // 工具：内置 agent 只应用 disallowedTools 黑名单；未知类型保留旧的 readOnly 白名单兼容
+      // 非只读派发会创建 git worktree 并执行写/Shell 操作，不能在 plan/dontAsk/default 下免审绕过
+      if (!readOnly) {
+        const mode = ctx.permissionMode ?? orch.getPermissionMode()
+        const decision = decidePermission(mode, {
+          name: 'Agent',
+          isReadOnly: false,
+          category: 'shell',
+        })
+        if (decision.kind === 'deny') {
+          return { content: decision.reason, isError: true }
+        }
+        if (decision.kind === 'ask') {
+          if (!ctx.requestPermission) {
+            return { content: '派发可写子 agent 会创建 git worktree，需要用户审批', isError: true }
+          }
+          const resp = await ctx.requestPermission({
+            toolName: 'Agent',
+            toolUseId: ctx.toolUseId,
+            displayName: `Spawn writable agent: ${input.name}`,
+            input: input as unknown as Record<string, unknown>,
+          })
+          if (!resp.allowed) {
+            return { content: resp.denyMessage || '用户拒绝派发可写子 agent', isError: true }
+          }
+        }
+      }
+      const READ_ONLY_FORBIDDEN = ['Write', 'Edit', 'NotebookEdit', 'Bash', 'ComputerUse', 'BrowserUse']
+      // 工具：内置 agent 应用 disallowedTools；readOnly=true 时一律强制禁用写/Shell/桌面操控工具
       const toolSpec = def
-        ? { builtin: true as const, disallowedTools: def.disallowedTools ?? [] }
-        : input.readOnly
+        ? {
+            builtin: true as const,
+            disallowedTools: readOnly
+              ? Array.from(new Set([...(def.disallowedTools ?? []), ...READ_ONLY_FORBIDDEN]))
+              : (def.disallowedTools ?? []),
+          }
+        : readOnly
           ? { tools: ['Read', 'Glob', 'Grep', 'SendMessage', 'ListPeers', 'CheckMessages', 'CompleteTask'] }
           : {}
       const out = await orch.spawnSubAgent({

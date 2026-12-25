@@ -6,11 +6,12 @@
  *   - scheduled_tasks_log.json  最近 200 条执行记录
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { computeNextRunAt, isValidCron } from './cron.js'
+import { decryptSecret, encryptSecret } from '../persist/secret.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import type { ProviderConfig } from '../proxy/provider.js'
 import type { SessionManager } from '../server/SessionManager.js'
@@ -72,26 +73,45 @@ function logsPath(homeDir?: string): string {
   return join(baseDir(homeDir), 'scheduled_tasks_log.json')
 }
 
-function writeJsonAtomic(target: string, data: unknown): void {
+function writeJsonAtomic(target: string, data: unknown, mode?: number): void {
   const dir = join(target, '..')
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  const tmp = `${target}.tmp`
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf-8')
-  renameSync(tmp, target)
+  const tmp = `${target}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf-8', ...(mode ? { mode } : {}) })
+    renameSync(tmp, target)
+  } finally {
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+  }
 }
 
 export function loadTasks(homeDir?: string): ScheduledTask[] {
   try {
     const raw = readFileSync(tasksPath(homeDir), 'utf-8')
     const parsed = JSON.parse(raw) as Partial<TasksFile>
-    return Array.isArray(parsed.tasks) ? parsed.tasks : []
+    if (!Array.isArray(parsed.tasks)) return []
+    const secDir = baseDir(homeDir)
+    return parsed.tasks.map(t => {
+      if (!t?.provider?.apiKey) return t
+      try {
+        return { ...t, provider: { ...t.provider, apiKey: decryptSecret(t.provider.apiKey, secDir) } }
+      } catch {
+        return { ...t, provider: { ...t.provider, apiKey: '' } }
+      }
+    })
   } catch {
     return []
   }
 }
 
 export function saveTasks(tasks: ScheduledTask[], homeDir?: string): void {
-  writeJsonAtomic(tasksPath(homeDir), { schemaVersion: 1, tasks } satisfies TasksFile)
+  const secDir = baseDir(homeDir)
+  const encrypted = tasks.map(t =>
+    t.provider?.apiKey
+      ? { ...t, provider: { ...t.provider, apiKey: encryptSecret(t.provider.apiKey, secDir) } }
+      : t,
+  )
+  writeJsonAtomic(tasksPath(homeDir), { schemaVersion: 1, tasks: encrypted } satisfies TasksFile, 0o600)
 }
 
 export function loadTaskLogs(homeDir?: string): ScheduledTaskLog[] {
@@ -186,6 +206,20 @@ export class ScheduledTaskService {
       }
     }
     if (changed) saveTasks(tasks, this.homeDir)
+
+    // 同步修复重启前日志表中遗留的 running 记录，避免历史记录永久显示“运行中”
+    const logs = loadTaskLogs(this.homeDir)
+    let logsChanged = false
+    for (const l of logs) {
+      if (l.status === 'running' && !this.runningTaskIds.has(l.taskId)) {
+        l.status = 'failed'
+        l.error = l.error || '应用重启导致上次执行中断'
+        l.finishedAt = now
+        l.durationMs = Math.max(0, now - l.startedAt)
+        logsChanged = true
+      }
+    }
+    if (logsChanged) saveTaskLogs(logs, this.homeDir)
   }
 
   list() {
@@ -349,6 +383,7 @@ export class ScheduledTaskService {
         cwd: task.cwd || process.cwd(),
         provider: effectiveProvider,
         permissionMode: task.permissionMode,
+        headlessScheduled: true,
       })
       this.manager.getIndexDb().updateSessionMeta(sid, { title: `[定时] ${task.name}`.slice(0, 40) })
 
@@ -356,8 +391,11 @@ export class ScheduledTaskService {
       this.appendOrUpdateLog(log)
       this.patchTaskRuntime(id, { lastSessionId: sid })
 
-      // 异步发起会话执行；此处等待本轮运行结束（submitUserMessage 完成后标记成功/失败）
-      await this.manager.submitUserMessage(sid, task.prompt)
+      // 同步等待本轮完成并读取真实 AgentTurnOutcome（区分 done / failed / interrupted，不再恒报 success）
+      const outcome = await this.manager.runScheduledTurn(sid, task.prompt)
+      if (outcome.kind !== 'done') {
+        throw new Error(outcome.detail || (outcome.kind === 'interrupted' ? '任务执行被中断' : '任务执行失败'))
+      }
 
       const finishedAt = Date.now()
       log.status = 'success'

@@ -9,8 +9,16 @@
  *   POST   /api/mcp/reload             重新同步全部 MCP 连接并热更新会话工具池
  */
 
-import { loadMcpServers, patchMcpServer, removeMcpServer, upsertMcpServer, type McpServerConfig } from '../mcp/config.js'
+import {
+  loadMcpServers,
+  maskMcpServerSecrets,
+  patchMcpServer,
+  removeMcpServer,
+  upsertMcpServer,
+  type McpServerConfig,
+} from '../mcp/config.js'
 import { probeMcpServer } from '../mcp/client.js'
+import { decidePermission } from '../permissions/mode.js'
 import type { SessionManager } from './SessionManager.js'
 
 function json(data: unknown, status = 200, cors: Record<string, string> = {}): Response {
@@ -29,25 +37,26 @@ async function readJson<T>(req: Request): Promise<T | null> {
 }
 
 function serializeServers(manager?: SessionManager) {
-  if (!manager) return loadMcpServers()
+  if (!manager) return loadMcpServers().map(s => maskMcpServerSecrets(s))
   const mcp = manager.getMcpManager()
   const stateById = new Map(mcp.getStates().map(s => [s.id, s]))
   return mcp.listConfiguredServers().map(s => {
     const st = stateById.get(s.id)
+    const masked = maskMcpServerSecrets(s)
     return {
-      id: s.id,
-      name: s.name,
-      transport: s.transport,
-      enabled: s.enabled,
-      command: s.command,
-      args: s.args,
-      cwd: s.cwd,
-      env: s.env,
-      url: s.url,
-      headers: s.headers,
-      description: s.description,
-      fromPlugin: s.fromPlugin,
-      pluginName: s.pluginName,
+      id: masked.id,
+      name: masked.name,
+      transport: masked.transport,
+      enabled: masked.enabled,
+      command: masked.command,
+      args: masked.args,
+      cwd: masked.cwd,
+      env: masked.env,
+      url: masked.url,
+      headers: masked.headers,
+      description: masked.description,
+      fromPlugin: masked.fromPlugin,
+      pluginName: masked.pluginName,
       status: st?.status ?? 'idle',
       toolCount: st?.toolCount ?? 0,
       lastError: st?.lastError,
@@ -89,13 +98,50 @@ export async function handleMcpHttp(
 
   if (url.pathname === '/api/mcp/apps/call-tool' && req.method === 'POST') {
     if (!manager) return json({ error: 'MCP 运行时未就绪' }, 503, corsHeaders)
-    const body = await readJson<{ serverName?: string; name?: string; arguments?: Record<string, unknown> }>(req)
+    const body = await readJson<{
+      serverName?: string
+      name?: string
+      arguments?: Record<string, unknown>
+      sessionId?: string
+    }>(req)
     const serverName = typeof body?.serverName === 'string' ? body.serverName.trim() : ''
     const name = typeof body?.name === 'string' ? body.name.trim() : ''
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
     if (!serverName || !name) return json({ error: 'serverName 和 name 必填' }, 400, corsHeaders)
     const args = body?.arguments && typeof body.arguments === 'object' && !Array.isArray(body.arguments) ? body.arguments : {}
     try {
-      const result = await manager.getMcpManager().callTool(serverName, name, args)
+      const mcp = manager.getMcpManager()
+      const policy = await mcp.evaluateAppToolCall(serverName, name)
+      if (!policy.allowed) {
+        return json({ error: policy.reason || '禁止由 MCP App 调用该工具' }, policy.status ?? 403, corsHeaders)
+      }
+      if (policy.requiresApproval) {
+        const runner = sessionId ? manager.getRunner(sessionId) : undefined
+        if (!runner) {
+          return json({ error: '该 MCP App 工具调用需要关联活跃会话并通过用户审批' }, 403, corsHeaders)
+        }
+        const fullToolName = `mcp__${serverName}__${name}`
+        const decision = decidePermission(runner.getPermissionMode(), {
+          name: fullToolName,
+          isReadOnly: false,
+          category: 'shell',
+        })
+        if (decision.kind === 'deny') {
+          return json({ error: decision.reason }, 403, corsHeaders)
+        }
+        if (decision.kind === 'ask') {
+          const resp = await runner.requestPermission({
+            toolName: fullToolName,
+            displayName: `MCP App (${serverName}): ${name}`,
+            input: args,
+            agentId: `mcp-app:${serverName}`,
+          })
+          if (!resp.allowed) {
+            return json({ error: resp.denyMessage || '用户拒绝了 MCP App 工具调用' }, 403, corsHeaders)
+          }
+        }
+      }
+      const result = await mcp.callTool(serverName, name, args)
       return json(result, 200, corsHeaders)
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : String(err) }, 500, corsHeaders)
@@ -120,7 +166,7 @@ export async function handleMcpHttp(
     try {
       const server = upsertMcpServer(body)
       if (manager) void manager.syncMcp().catch(() => {})
-      return json({ ok: true, server, servers: serializeServers(manager) }, 200, corsHeaders)
+      return json({ ok: true, server: maskMcpServerSecrets(server), servers: serializeServers(manager) }, 200, corsHeaders)
     } catch (err) {
       return json({ error: (err as Error).message }, 400, corsHeaders)
     }
@@ -146,7 +192,7 @@ export async function handleMcpHttp(
       const server = patchMcpServer(id, patch)
       if (!server) return json({ error: 'MCP 服务器不存在（内置插件 MCP 请在插件页启停）' }, 404, corsHeaders)
       if (manager) void manager.syncMcp().catch(() => {})
-      return json({ ok: true, server, servers: serializeServers(manager) }, 200, corsHeaders)
+      return json({ ok: true, server: maskMcpServerSecrets(server), servers: serializeServers(manager) }, 200, corsHeaders)
     }
     if (req.method === 'DELETE') {
       const ok = removeMcpServer(id)

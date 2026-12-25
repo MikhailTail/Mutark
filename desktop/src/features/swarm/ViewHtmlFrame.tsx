@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { swarmViewHtmlUrl } from '../../api/client'
+import { fetchSwarmViewHtml } from '../../api/client'
 import type { SwarmMemberView, SwarmViewFile } from '../../stores/swarmStore'
 
 interface ViewHtmlFrameProps {
@@ -90,23 +90,31 @@ export function ViewHtmlFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const [html, setHtml] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
   const [height, setHeight] = useState(360)
   const [rendered, setRendered] = useState(false)
+  const [feedbackDraft, setFeedbackDraft] = useState<{ targetId: string; text: string } | null>(null)
 
   useEffect(() => {
+    const controller = new AbortController()
     let alive = true
-    fetch(swarmViewHtmlUrl(baseUrl, sessionId))
-      .then(res => (res.ok ? res.text() : null))
+    setError(null)
+    setHtml(null)
+    setRendered(false)
+    fetchSwarmViewHtml(baseUrl, sessionId, controller.signal)
       .then(text => {
         if (!alive) return
         if (!text) setError('view.html 不可用')
         else setHtml(text)
       })
-      .catch(err => setError((err as Error).message))
+      .catch(err => {
+        if (alive && !controller.signal.aborted) setError((err as Error).message)
+      })
     return () => {
       alive = false
+      controller.abort()
     }
-  }, [baseUrl, sessionId])
+  }, [baseUrl, sessionId, reloadToken])
 
   const srcdoc = useMemo(() => {
     if (!html) return ''
@@ -119,6 +127,8 @@ export function ViewHtmlFrame({
     const onMsg = (ev: MessageEvent) => {
       const iframe = iframeRef.current
       if (!iframe || ev.source !== iframe.contentWindow) return
+      // 仅接受沙箱 srcDoc 的不透明源 "null"，阻断自导航到外部站点的消息交互
+      if (ev.origin !== 'null') return
       const d = ev.data as Record<string, unknown>
       if (!d || typeof d.type !== 'string') return
       if (d.type === 'READY') {
@@ -148,13 +158,14 @@ export function ViewHtmlFrame({
         if (action.type === 'open_conv' && typeof action.target === 'string') onJumpMember(action.target)
         else if (action.type === 'board_post' && action.target !== undefined) onJumpSeq(Number(action.target))
         else if (action.type === 'url' && typeof action.target === 'string' && /^https:\/\//.test(action.target)) {
-          window.open(action.target, '_blank', 'noopener,noreferrer')
+          if (window.mutarkHost?.openExternal) void window.mutarkHost.openExternal(action.target)
+          else window.open(action.target, '_blank', 'noopener,noreferrer')
         }
       } else if (d.type === 'FEEDBACK_INTENT') {
         const id = String((d as { target_id?: string }).target_id ?? '')
         if (!/^[a-z0-9-]{1,40}$/.test(id)) return
-        const text = window.prompt('对这张卡的反馈', `user feedback on card ${id}: `)
-        if (text) onFeedback(text)
+        // Electron 不支持 window.prompt()，使用应用内反馈输入栏替代
+        setFeedbackDraft({ targetId: id, text: `user feedback on card ${id}: ` })
       }
     }
     window.addEventListener('message', onMsg)
@@ -184,7 +195,7 @@ export function ViewHtmlFrame({
     return (
       <div className="swarm-viewhtml-error">
         自定义视图不可用：{error}
-        <button className="swarm-link" onClick={() => { setError(null); setHtml(null); }}>
+        <button className="swarm-link" onClick={() => setReloadToken(v => v + 1)}>
           重试
         </button>
       </div>
@@ -194,6 +205,29 @@ export function ViewHtmlFrame({
 
   return (
     <div className="swarm-viewhtml">
+      {feedbackDraft && (
+        <form
+          className="swarm-feedback-bar"
+          style={{ display: 'flex', gap: 8, padding: '8px 10px', alignItems: 'center' }}
+          onSubmit={e => {
+            e.preventDefault()
+            const trimmed = feedbackDraft.text.trim()
+            if (trimmed) onFeedback(trimmed)
+            setFeedbackDraft(null)
+          }}
+        >
+          <input
+            type="text"
+            value={feedbackDraft.text}
+            autoFocus
+            style={{ flex: 1 }}
+            placeholder={`对卡片 ${feedbackDraft.targetId} 的反馈…`}
+            onChange={e => setFeedbackDraft({ ...feedbackDraft, text: e.target.value })}
+          />
+          <button type="submit" className="swarm-link">发送反馈</button>
+          <button type="button" className="swarm-link" onClick={() => setFeedbackDraft(null)}>取消</button>
+        </form>
+      )}
       <div className="swarm-viewhtml-label">narrator 视图 · AI 生成</div>
       <iframe
         ref={iframeRef}

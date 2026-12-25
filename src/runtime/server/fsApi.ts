@@ -6,7 +6,7 @@
  */
 
 import { readdir, readFile, stat, realpath } from 'node:fs/promises'
-import { join, relative, isAbsolute, resolve, extname, basename } from 'node:path'
+import { join, relative, isAbsolute, resolve, extname, basename, sep } from 'node:path'
 
 export interface TreeNode {
   name: string
@@ -17,25 +17,30 @@ export interface TreeNode {
 
 const IGNORED = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '.turbo'])
 
+function isOutsideRoot(relPath: string): boolean {
+  return relPath === '..' || relPath.startsWith('..' + sep) || isAbsolute(relPath)
+}
+
 /** 校验 path 是否在 root 内，返回绝对路径；越界抛错 */
 export async function safeResolve(root: string, rel: string): Promise<string> {
   const rootReal = await realpath(root).catch(() => resolve(root))
   const abs = isAbsolute(rel) ? rel : resolve(rootReal, rel)
   const relToRoot = relative(rootReal, abs)
-  if (relToRoot.startsWith('..') || isAbsolute(relToRoot)) {
+  if (isOutsideRoot(relToRoot)) {
     throw new Error('路径越界，禁止访问工作目录之外')
   }
   // 对已存在的目标再做一次 realpath 校验（防符号链接逃逸）
   const absReal = await realpath(abs).catch(() => abs)
   const relReal = relative(rootReal, absReal)
-  if (relReal.startsWith('..') || isAbsolute(relReal)) {
+  if (isOutsideRoot(relReal)) {
     throw new Error('路径越界（符号链接），禁止访问')
   }
   return absReal
 }
 
-/** 读取目录树（默认深度限制，避免巨大的树） */
+/** 读取目录树（限制最大深度 1..8，避免深目录树 DoS） */
 export async function readTree(root: string, rel = '.', maxDepth = 2): Promise<TreeNode[]> {
+  const clampedDepth = Math.min(8, Math.max(1, Number.isFinite(maxDepth) ? Math.round(maxDepth) : 2))
   const base = await safeResolve(root, rel)
   const entries = await readdir(base, { withFileTypes: true })
   const nodes: TreeNode[] = []
@@ -44,9 +49,9 @@ export async function readTree(root: string, rel = '.', maxDepth = 2): Promise<T
     const childRel = rel === '.' ? e.name : join(rel, e.name)
     if (e.isDirectory()) {
       const node: TreeNode = { name: e.name, path: childRel, type: 'dir' }
-      if (maxDepth > 1) {
+      if (clampedDepth > 1) {
         try {
-          node.children = await readTree(root, childRel, maxDepth - 1)
+          node.children = await readTree(root, childRel, clampedDepth - 1)
         } catch {
           node.children = []
         }

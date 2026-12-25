@@ -87,6 +87,7 @@ export interface VoiceTranscript {
 
 export type VoiceErrorCode =
   | 'voice/invalid-audio'
+  | 'voice/invalid-path'
   | 'voice/not-ready'
   | 'voice/failed'
   | 'voice/unknown-provider'
@@ -105,7 +106,7 @@ export class VoiceServiceError extends Error {
         ? 404
         : code === 'voice/not-ready'
           ? 409
-          : code === 'voice/invalid-audio'
+          : code === 'voice/invalid-audio' || code === 'voice/invalid-path'
             ? 400
             : 500)
   }

@@ -11,6 +11,7 @@
 
 import { z } from 'zod'
 import type { Tool } from '../tools/Tool.js'
+import { decidePermission } from '../permissions/mode.js'
 import type { BoardRecord } from './board.js'
 import type { SwarmMemberPayload, SwarmRole } from '../shared/events.js'
 import type { CallerIdentity, SwarmManager } from './SwarmManager.js'
@@ -74,8 +75,46 @@ export function createSwarmTool(manager: SwarmManager, caller: CallerIdentity): 
     isFence: true,
     inputSchema: SwarmActionSchema,
     displayName: i => `swarm: ${i.action}${i.name ? ` @${i.name}` : ''}`,
-    async execute(input) {
+    async execute(input, ctx) {
       const me = identity(caller)
+      // 含磁盘/git 写副作用的 action（land / 创建 share|branch worktree / 删除工作区或 force kill）
+      // 不能借 isReadOnly:true 绕过权限模式，必须按当前 permissionMode 动态裁定与审批。
+      const mutatesDiskOrGit =
+        input.action === 'land' ||
+        (input.action === 'add' && (input.workspace === 'share' || input.workspace === 'branch')) ||
+        (input.action === 'kill' &&
+          (input.force === true ||
+            (typeof input.name === 'string' &&
+              (() => {
+                const wsMode = manager.getMemberWorkspaceMode(input.name)
+                return wsMode === 'share' || wsMode === 'branch'
+              })())))
+      if (mutatesDiskOrGit) {
+        const mode = ctx.permissionMode ?? manager.getPermissionMode()
+        const decision = decidePermission(mode, {
+          name: `swarm:${input.action}`,
+          isReadOnly: false,
+          category: 'shell',
+        })
+        if (decision.kind === 'deny') {
+          return { content: decision.reason, isError: true }
+        }
+        if (decision.kind === 'ask') {
+          if (!ctx.requestPermission) {
+            return { content: `swarm ${input.action} 会修改仓库或工作区，需要用户审批`, isError: true }
+          }
+          const resp = await ctx.requestPermission({
+            toolName: 'swarm',
+            toolUseId: ctx.toolUseId,
+            displayName: `swarm: ${input.action}${input.name ? ` @${input.name}` : ''}`,
+            input: input as unknown as Record<string, unknown>,
+            agentId: me.role === 'coordinator' ? 'main' : `swarm:${me.name}`,
+          })
+          if (!resp.allowed) {
+            return { content: resp.denyMessage || `用户拒绝了 swarm ${input.action} 操作`, isError: true }
+          }
+        }
+      }
       try {
         switch (input.action) {
           case 'add': {

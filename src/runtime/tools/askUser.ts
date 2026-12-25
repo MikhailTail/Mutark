@@ -26,6 +26,7 @@ export const AskUserQuestionTool: Tool<{ questions: Array<z.infer<typeof questio
     '向用户提出 1-4 个问题以澄清需求或获取决策。每个问题提供 2-4 个选项，用户也可自定义输入。在实施前需要确认方向时使用。',
   category: 'read',
   isReadOnly: true,
+  isFence: true,
   inputSchema: z.object({
     questions: z.array(questionSchema).min(1).max(4),
   }),

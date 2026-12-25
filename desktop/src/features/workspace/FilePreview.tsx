@@ -1,6 +1,7 @@
 /** 文件内容预览 —— 图片/PDF 用 dataUrl 直接展示，Markdown 渲染，其余代码/文本带行号 */
 import { useEffect, useState } from 'react'
-import { fetchFile, type FileContent, withToken } from '../../api/client'
+import { createPreviewToken, fetchFile, type FileContent } from '../../api/client'
+import { injectHtmlPreviewCsp, resolveDocLink, rewriteHtmlSrcs } from './htmlPreviewSecurity'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { IconFolderOpen } from '../../components/icons'
 import { copyText } from '../../utils/clipboard'
@@ -127,46 +128,6 @@ function PreviewHead({
 const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx'])
 const HTML_EXTS = new Set(['.html', '.htm'])
 
-/**
- * 把 HTML 里的相对资源路径重写为会话文件接口 URL，让 iframe(srcDoc) 能加载
- * 同目录的 css/js/图片。已带协议或 data: 的保持不动。
- */
-function rewriteHtmlSrcs(html: string, baseUrl: string, sessionId: string, htmlPath: string): string {
-  const dir = htmlPath.replace(/\\/g, '/').replace(/\/[^/]*$/, '') // 去掉文件名，保留目录
-  const fileUrl = (rel: string) => {
-    const joined = dir ? `${dir}/${rel}` : rel
-    // 用 raw 端点返回真实字节（css/js/图片），而非 JSON 包装
-    return withToken(`${baseUrl}/api/fs/raw?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(joined)}`)
-  }
-  const rewriteAttr = (attr: string) => (m: string, q: string, val: string) => {
-    const v = val.trim()
-    if (!v || /^(https?:|data:|blob:|#|\/\/|javascript:)/i.test(v)) return m
-    const [pathPart, suffix] = v.split(/(?=[?#])/)
-    return `${attr}=${q}${fileUrl(pathPart!)}${suffix ?? ''}${q}`
-  }
-  return html
-    .replace(/(src|href)\s*=\s*(["'])(.*?)\2/gi, (m, attr, q, val) => rewriteAttr(attr)(m, q, val))
-}
-
-/** 把 Markdown 里的相对链接解析成相对当前文件目录的路径（去掉 #hash / ?query） */
-function resolveDocLink(href: string, currentPath: string): string | null {
-  const h = href.trim()
-  if (!h || /^(https?:|mailto:|javascript:|data:|blob:|\/\/)/i.test(h) || h.startsWith('#')) return null
-  const clean = h.split(/[?#]/)[0]!
-  if (!clean) return null
-  const norm = currentPath.replace(/\\/g, '/')
-  const dir = norm.replace(/\/[^/]*$/, '')
-  const parts = (dir ? `${dir}/${clean}` : clean).split('/')
-  const out: string[] = []
-  for (const p of parts) {
-    if (p === '' || p === '.') continue
-    if (p === '..') out.pop()
-    else out.push(p)
-  }
-  // Windows 风格返回（与 sessionPath 一致）
-  return out.join('\\')
-}
-
 export function FilePreview({
   baseUrl,
   sessionId,
@@ -184,14 +145,31 @@ export function FilePreview({
   const [file, setFile] = useState<FileContent | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview')
+  const [previewToken, setPreviewToken] = useState<string | null>(null)
 
   useEffect(() => {
+    const controller = new AbortController()
+    let cancelled = false
     setFile(null)
     setError(null)
     setViewMode('preview')
-    fetchFile(baseUrl, sessionId, path)
-      .then(setFile)
-      .catch(e => setError(e.message))
+    setPreviewToken(null)
+    fetchFile(baseUrl, sessionId, path, controller.signal)
+      .then(async f => {
+        if (cancelled) return
+        setFile(f)
+        if (f.text != null && HTML_EXTS.has(f.ext.toLowerCase())) {
+          const tok = await createPreviewToken(baseUrl, sessionId, controller.signal).catch(() => '')
+          if (!cancelled) setPreviewToken(tok)
+        }
+      })
+      .catch(e => {
+        if (!cancelled && !controller.signal.aborted) setError(e.message)
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
   }, [baseUrl, sessionId, path])
 
   if (error) return <div className="preview-error">无法预览：{error}</div>
@@ -214,17 +192,21 @@ export function FilePreview({
     const isMd = MARKDOWN_EXTS.has(extLower)
     const canToggle = isHtml || isMd
 
-    // HTML 预览模式：沙箱 iframe 渲染成网页
+    // HTML 预览模式：沙箱 iframe 渲染成网页（仅允许脚本，禁用表单/弹窗，注入严格 CSP 与单会话只读 previewToken）
     if (isHtml && viewMode === 'preview') {
       return (
         <div className="preview-html-wrap">
           <PreviewHead rootDir={rootDir} path={path} size={file.size} viewMode={viewMode} onChangeViewMode={setViewMode} />
-          <iframe
-            className="preview-html-frame"
-            title={file.name}
-            sandbox="allow-scripts allow-forms allow-popups"
-            srcDoc={rewriteHtmlSrcs(file.text, baseUrl, sessionId, path)}
-          />
+          {previewToken === null ? (
+            <div className="empty">准备安全预览…</div>
+          ) : (
+            <iframe
+              className="preview-html-frame"
+              title={file.name}
+              sandbox="allow-scripts"
+              srcDoc={injectHtmlPreviewCsp(rewriteHtmlSrcs(file.text, baseUrl, sessionId, path, previewToken), baseUrl)}
+            />
+          )}
         </div>
       )
     }

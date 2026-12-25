@@ -13,16 +13,29 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { loadMcpServers, type McpServerConfig } from './config.js'
 import { loadPluginMcpServers } from '../plugins/registry.js'
+import { resolveNodeCommand, sanitizedChildEnv } from '../shared/childEnv.js'
 
 export interface ManagedMcpServer extends McpServerConfig {
   cwd?: string
   timeoutSeconds?: number
   /** 来源插件名（仅插件声明的服务器有值） */
   pluginName?: string
-  /** 是否为只读的插件内置/托管服务器 */
+  /** 是否为插件托管服务器 */
   fromPlugin?: boolean
+  /** 是否来自应用内置可信插件（区别于用户安装的第三方插件） */
+  fromBuiltinPlugin?: boolean
+}
+
+export interface McpAppToolPolicy {
+  allowed: boolean
+  requiresApproval: boolean
+  status?: number
+  reason?: string
+  server?: ManagedMcpServer
+  tool?: McpToolDefinition
 }
 
 export interface McpToolDefinition {
@@ -97,25 +110,50 @@ export function needsWindowsShell(command: string): boolean {
   return false
 }
 
-function parseJsonOrSse(text: string): Record<string, unknown> | null {
+const WINDOWS_SHELL_META_RE = /[&|<>^%!;\r\n]/
+
+/** 启用 Windows cmd.exe shell 时校验命令与参数，拒绝未转义的 shell 元字符注入 */
+export function assertSafeWindowsShellArgs(command: string, args: string[]): void {
+  if (WINDOWS_SHELL_META_RE.test(command)) {
+    throw new Error(`MCP 命令包含危险的 Windows shell 元字符，已拒绝执行: ${command}`)
+  }
+  for (const arg of args) {
+    if (WINDOWS_SHELL_META_RE.test(arg)) {
+      throw new Error(`MCP 参数包含危险的 Windows shell 元字符，已拒绝执行: ${arg}`)
+    }
+  }
+}
+
+export function parseJsonOrSse(text: string, expectedId?: number): Record<string, unknown> | null {
   const trimmed = text.trim()
   if (!trimmed) return null
   try {
-    return JSON.parse(trimmed) as Record<string, unknown>
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (expectedId !== undefined && typeof parsed.id === 'number' && parsed.id !== expectedId) {
+      return null
+    }
+    return parsed
   } catch {
     const lines = trimmed.split(/\r?\n/)
+    let fallback: Record<string, unknown> | null = null
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i]!.trim()
       if (!line.startsWith('data:')) continue
       const payload = line.slice(5).trim()
       if (!payload || payload === '[DONE]') continue
       try {
-        return JSON.parse(payload) as Record<string, unknown>
+        const parsed = JSON.parse(payload) as Record<string, unknown>
+        if (expectedId !== undefined) {
+          if (parsed.id === expectedId) return parsed
+          continue
+        }
+        if ('result' in parsed || 'error' in parsed) return parsed
+        if (!fallback) fallback = parsed
       } catch {
         /* continue */
       }
     }
-    return null
+    return fallback
   }
 }
 
@@ -145,16 +183,43 @@ function serverSignature(s: ManagedMcpServer): string {
   })
 }
 
+function killChildTree(proc: ChildProcessWithoutNullStreams): void {
+  const pid = proc.pid
+  if (!pid || proc.exitCode !== null) return
+  if (process.platform === 'win32') {
+    try {
+      const tk = spawn('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+      tk.unref()
+      return
+    } catch {
+      /* fallback */
+    }
+  }
+  try {
+    proc.kill()
+  } catch {
+    /* ignore */
+  }
+}
+
 async function createStdioConnection(server: ManagedMcpServer, connectTimeoutMs: number): Promise<McpConnection> {
   if (!server.command) {
     throw new Error(`MCP 服务器 "${server.name}" 缺少 command`)
   }
-  const proc: ChildProcessWithoutNullStreams = spawn(server.command, server.args ?? [], {
+  const launch = resolveNodeCommand(server.command, sanitizedChildEnv(server.env))
+  const useShell = needsWindowsShell(launch.command)
+  if (useShell) {
+    assertSafeWindowsShellArgs(launch.command, server.args ?? [])
+  }
+  const proc: ChildProcessWithoutNullStreams = spawn(launch.command, server.args ?? [], {
     cwd: server.cwd || undefined,
-    env: { ...process.env, ...(server.env ?? {}) },
+    env: launch.env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
-    shell: needsWindowsShell(server.command),
+    shell: useShell,
+  })
+  proc.stdin.on('error', () => {
+    /* 防止子进程提前退出导致异步 EPIPE 未捕获异常崩掉 runtime */
   })
 
   let alive = true
@@ -162,6 +227,8 @@ async function createStdioConnection(server: ManagedMcpServer, connectTimeoutMs:
   let stderrTail = ''
   let nextId = 1
   const pending = new Map<number, PendingRpc>()
+  const stdoutDecoder = new StringDecoder('utf8')
+  const stderrDecoder = new StringDecoder('utf8')
 
   const failAll = (reason: string) => {
     alive = false
@@ -172,12 +239,8 @@ async function createStdioConnection(server: ManagedMcpServer, connectTimeoutMs:
     pending.clear()
   }
 
-  proc.stderr.on('data', chunk => {
-    stderrTail = (stderrTail + String(chunk)).slice(-2000)
-  })
-
-  proc.stdout.on('data', chunk => {
-    buf += String(chunk)
+  const handleStdoutText = (text: string) => {
+    buf += text
     const lines = buf.split(/\r?\n/)
     buf = lines.pop() ?? ''
     for (const line of lines) {
@@ -200,10 +263,24 @@ async function createStdioConnection(server: ManagedMcpServer, connectTimeoutMs:
         entry.resolve(msg.result ?? {})
       }
     }
+  }
+
+  proc.stderr.on('data', chunk => {
+    stderrTail = (stderrTail + (Buffer.isBuffer(chunk) ? stderrDecoder.write(chunk) : String(chunk))).slice(-2000)
+  })
+
+  proc.stdout.on('data', chunk => {
+    handleStdoutText(Buffer.isBuffer(chunk) ? stdoutDecoder.write(chunk) : String(chunk))
   })
 
   proc.on('error', err => failAll(`MCP 进程错误 (${server.name}): ${err.message}`))
-  proc.on('close', code => failAll(`MCP 进程已退出 (${server.name}, code=${code})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`))
+  proc.on('close', code => {
+    const tailOut = stdoutDecoder.end()
+    if (tailOut) handleStdoutText(tailOut + '\n')
+    const tailErr = stderrDecoder.end()
+    if (tailErr) stderrTail = (stderrTail + tailErr).slice(-2000)
+    failAll(`MCP 进程已退出 (${server.name}, code=${code})${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`)
+  })
 
   const request: McpConnection['request'] = (method, params, timeoutMs, signal) => {
     if (!alive) return Promise.reject(new Error(`MCP 进程已断开 (${server.name})`))
@@ -281,10 +358,27 @@ async function createStdioConnection(server: ManagedMcpServer, connectTimeoutMs:
     isAlive: () => alive && proc.exitCode === null && !proc.killed,
     close: async () => {
       failAll(`MCP 连接已关闭 (${server.name})`)
+      // 先优雅关闭 stdin 给子进程（如 cad-zh launch_mcp）时间清理子进程树，再按需强杀进程树
       try {
-        proc.kill()
+        proc.stdin.end()
       } catch {
         /* ignore */
+      }
+      if (proc.exitCode === null) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => {
+            proc.off('exit', onExit)
+            resolve()
+          }, 450)
+          const onExit = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          proc.once('exit', onExit)
+        })
+      }
+      if (proc.exitCode === null) {
+        killChildTree(proc)
       }
     },
   }
@@ -321,7 +415,7 @@ async function createHttpConnection(server: ManagedMcpServer, connectTimeoutMs: 
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText}`)
     }
-    const json = parseJsonOrSse(await res.text())
+    const json = parseJsonOrSse(await res.text(), id)
     if (!json) throw new Error(`MCP HTTP 响应无效 (${method})`)
     if (json.error) {
       const errObj = json.error as { message?: string; code?: number }
@@ -364,8 +458,9 @@ export interface McpManagerOptions {
 
 export class McpManager {
   private connections = new Map<string, McpConnection>()
-  private connecting = new Map<string, Promise<McpConnection>>()
+  private connecting = new Map<string, { sig: string; promise: Promise<McpConnection> }>()
   private states = new Map<string, McpServerState>()
+  private closed = false
   private connectTimeoutMs: number
   private homeDir?: string
   private builtinDir?: string | null
@@ -402,6 +497,7 @@ export class McpManager {
         description: s.description,
         pluginName: s.pluginName,
         fromPlugin: true,
+        fromBuiltinPlugin: Boolean(s.builtin),
       }))
     return [...pluginServers, ...userServers]
   }
@@ -442,6 +538,9 @@ export class McpManager {
   }
 
   async ensureConnected(server: ManagedMcpServer): Promise<McpConnection> {
+    if (this.closed) {
+      throw new Error('MCP 管理器已关闭')
+    }
     const sig = serverSignature(server)
     const existing = this.connections.get(server.id)
     if (existing && existing.isAlive() && existing.signature === sig) {
@@ -453,7 +552,7 @@ export class McpManager {
     }
 
     const inflight = this.connecting.get(server.id)
-    if (inflight) return inflight
+    if (inflight && inflight.sig === sig) return inflight.promise
 
     this.states.set(server.id, {
       id: server.id,
@@ -468,13 +567,24 @@ export class McpManager {
     })
 
     const promise = (async () => {
+      let conn: McpConnection | null = null
       try {
-        const conn = server.transport === 'http'
+        conn = server.transport === 'http'
           ? await createHttpConnection(server, this.connectTimeoutMs)
           : await createStdioConnection(server, this.connectTimeoutMs)
+        if (this.closed) {
+          await conn.close().catch(() => {})
+          throw new Error('MCP 管理器已关闭')
+        }
         const listRes = await conn.request('tools/list', {}, this.connectTimeoutMs)
+        if (this.closed) {
+          await conn.close().catch(() => {})
+          throw new Error('MCP 管理器已关闭')
+        }
         const rawTools = Array.isArray(listRes.tools) ? (listRes.tools as McpToolDefinition[]) : []
         const tools = rawTools.filter(t => typeof t?.name === 'string' && t.name.trim().length > 0)
+        const prevConn = this.connections.get(server.id)
+        if (prevConn && prevConn !== conn) await prevConn.close().catch(() => {})
         this.connections.set(server.id, conn)
         this.states.set(server.id, {
           id: server.id,
@@ -490,6 +600,9 @@ export class McpManager {
         this.onChange?.()
         return conn
       } catch (err) {
+        if (conn) {
+          await conn.close().catch(() => {})
+        }
         const message = err instanceof Error ? err.message : String(err)
         this.states.set(server.id, {
           id: server.id,
@@ -506,10 +619,12 @@ export class McpManager {
         throw err
       }
     })().finally(() => {
-      this.connecting.delete(server.id)
+      if (this.connecting.get(server.id)?.promise === promise) {
+        this.connecting.delete(server.id)
+      }
     })
 
-    this.connecting.set(server.id, promise)
+    this.connecting.set(server.id, { sig, promise })
     return promise
   }
 
@@ -624,6 +739,64 @@ export class McpManager {
     }
   }
 
+  /**
+   * 评估某个工具是否允许由 MCP App iframe（POST /api/mcp/apps/call-tool）调用：
+   *   1. 必须在目标服务器已发现工具清单中存在；
+   *   2. 必须声明 SEP-1865 `_meta.ui`（显式 visibility 含 "app"，或省略 visibility 时声明了 resourceUri）；
+   *   3. 第三方/用户配置的 MCP 服务器、标注 destructiveHint 的工具、或启动宿主机外部应用的工具，
+   *      必须经过 Mutark 权限审批流确认，禁止静默绕过。
+   */
+  async evaluateAppToolCall(serverId: string, toolName: string): Promise<McpAppToolPolicy> {
+    const server = this.listConfiguredServers().find(s => s.id === serverId && s.enabled)
+    if (!server) {
+      return { allowed: false, requiresApproval: false, status: 404, reason: `MCP 服务器未找到或已禁用: ${serverId}` }
+    }
+    await this.ensureConnected(server)
+    const state = this.states.get(server.id)
+    const tool = state?.tools.find(t => t.name === toolName)
+    if (!tool) {
+      return { allowed: false, requiresApproval: false, status: 404, reason: `MCP 工具不存在: ${toolName}` }
+    }
+    const metaRec = tool._meta && typeof tool._meta === 'object' ? tool._meta : null
+    const ui = metaRec?.ui && typeof metaRec.ui === 'object' && !Array.isArray(metaRec.ui)
+      ? (metaRec.ui as Record<string, unknown>)
+      : null
+    if (!ui) {
+      return {
+        allowed: false,
+        requiresApproval: false,
+        status: 403,
+        reason: `MCP 工具 "${toolName}" 未声明 UI 元信息，禁止由 MCP App 调用`,
+      }
+    }
+    if (Array.isArray(ui.visibility)) {
+      const hasApp = ui.visibility.some(v => v === 'app')
+      if (!hasApp) {
+        return {
+          allowed: false,
+          requiresApproval: false,
+          status: 403,
+          reason: `MCP 工具 "${toolName}" 的 visibility 未包含 "app"，禁止由 MCP App 调用`,
+        }
+      }
+    } else {
+      const resourceUri = typeof ui.resourceUri === 'string' ? ui.resourceUri.trim() : ''
+      if (!resourceUri) {
+        return {
+          allowed: false,
+          requiresApproval: false,
+          status: 403,
+          reason: `MCP 工具 "${toolName}" 未声明允许 MCP App 调用`,
+        }
+      }
+    }
+
+    const isDestructive = tool.annotations?.destructiveHint === true
+    const launchesHostApp = tool.name === 'gemcad_viewer_open_native'
+    const requiresApproval = !server.fromBuiltinPlugin || isDestructive || launchesHostApp
+    return { allowed: true, requiresApproval, server, tool }
+  }
+
   /** 查询某个 MCP 工具声明的 MCP App 元信息（_meta.ui.resourceUri / title） */
   async getToolMeta(
     serverId: string,
@@ -652,9 +825,14 @@ export class McpManager {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true
+    const inflight = Array.from(this.connecting.values()).map(x => x.promise)
     const conns = Array.from(this.connections.values())
     this.connections.clear()
     this.connecting.clear()
-    await Promise.allSettled(conns.map(c => c.close()))
+    await Promise.allSettled([
+      ...conns.map(c => c.close()),
+      ...inflight.map(p => p.then(c => c.close()).catch(() => {})),
+    ])
   }
 }

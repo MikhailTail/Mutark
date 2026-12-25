@@ -59,6 +59,7 @@ export class IndexDb {
     mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new Database(dbPath, { create: true })
     this.db.exec('PRAGMA journal_mode = WAL;')
+    this.db.exec('PRAGMA busy_timeout = 5000;')
     this.initSchema()
   }
 
@@ -196,9 +197,15 @@ export class IndexDb {
       .run({ $seq: lastSeq, $now: Date.now(), $id: id })
   }
 
-  /** 删除会话记录（索引层；jsonl 事件文件由调用方清理） */
+  /** 删除会话记录及其关联的 tasks / agents / team_plans 子表记录（原子事务） */
   deleteSession(id: string): void {
-    this.db.query('DELETE FROM sessions WHERE id = $id').run({ $id: id })
+    const tx = this.db.transaction((sid: string) => {
+      this.db.query('DELETE FROM tasks WHERE sessionId = $id').run({ $id: sid })
+      this.db.query('DELETE FROM agents WHERE sessionId = $id').run({ $id: sid })
+      this.db.query('DELETE FROM team_plans WHERE sessionId = $id').run({ $id: sid })
+      this.db.query('DELETE FROM sessions WHERE id = $id').run({ $id: sid })
+    })
+    tx(id)
   }
 
   listSessions(): SessionRow[] {

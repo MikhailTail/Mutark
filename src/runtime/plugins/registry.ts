@@ -12,10 +12,12 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync, cpSync } from 'node:fs'
-import { join, dirname, resolve, relative, isAbsolute } from 'node:path'
+import { join, dirname, resolve, relative, isAbsolute, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { readManifest, readPluginMcpConfig } from './manifest.js'
 import { getEffectivePluginsDir } from '../persist/storagePaths.js'
+import { readJsonSafeSync, writeJsonAtomicSync } from '../persist/atomic.js'
+import { patchMcpServer } from '../mcp/config.js'
 import type { InstalledPluginsFile, PluginMcpServerSpec, PluginRecord } from './types.js'
 
 /** 插件根目录：默认 ~/.mutark/plugins，可在设置中自定义 */
@@ -77,7 +79,7 @@ function assertInsideRoot(root: string, target: string): string {
   const absRoot = resolve(root)
   const absTarget = resolve(target)
   const rel = relative(absRoot, absTarget)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+  if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
     throw new Error(`路径越出插件根目录: ${target}`)
   }
   return absTarget
@@ -308,6 +310,8 @@ export interface ResolvedPluginMcpServer {
   pluginRoot: string
   /** 插件数据目录（${PLUGIN_DATA}） */
   pluginData: string
+  /** 是否来自应用随包内置插件（区别于用户安装的第三方插件） */
+  builtin?: boolean
 }
 
 /** 展开并解析所有已启用插件声明的 MCP 服务器 */
@@ -353,20 +357,36 @@ export function loadPluginMcpServers(opts: { homeDir?: string; builtinDir?: stri
         ...(spec.description ? { description: spec.description } : {}),
         pluginRoot: plugin.dir,
         pluginData: dataDir,
+        ...(plugin.builtin ? { builtin: true } : {}),
       })
     }
   }
   return out
 }
 
-/** 从源目录复制安装一个插件（先 disabled，调用方自行 enable） */
+/** 从源目录复制安装一个插件（先校验源目录清单，避免损坏包删掉旧版后失败） */
 export function installFromDir(src: string, dirName: string, opts: { homeDir?: string; marketplace?: string; connectorId?: string; enabled?: boolean }): PluginRecord {
   assertSafeId(dirName)
+  const srcManifest = readManifest(src)
+  if (!srcManifest) {
+    throw new Error(`源插件目录清单无效或缺失: ${src}`)
+  }
   const root = pluginsRoot(opts.homeDir)
   const dest = assertInsideRoot(join(root, 'installed'), join(root, 'installed', dirName))
-  if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
   mkdirSync(dirname(dest), { recursive: true })
-  cpSync(src, dest, { recursive: true })
+  const staging = `${dest}.staging-${Date.now()}`
+  if (existsSync(staging)) rmSync(staging, { recursive: true, force: true })
+  try {
+    cpSync(src, staging, { recursive: true })
+    if (!readManifest(staging)) {
+      throw new Error(`暂存插件清单校验失败: ${src}`)
+    }
+    if (existsSync(dest)) rmSync(dest, { recursive: true, force: true })
+    renameSync(staging, dest)
+  } catch (err) {
+    try { rmSync(staging, { recursive: true, force: true }) } catch { /* ignore */ }
+    throw err
+  }
   const installed = readInstalled(root)
   installed.plugins[dirName] = {
     version: readManifest(dest)?.version ?? '0.0.0',
@@ -393,7 +413,7 @@ export function uninstallPlugin(dirName: string, opts: { homeDir?: string }): vo
   writeInstalled(root, installed)
 }
 
-/** 启用/禁用插件（写 installed_plugins.json；同时支持内置插件覆盖） */
+/** 启用/禁用插件（写 installed_plugins.json；同时联动连接器对应的 mcp.json 条目并支持内置插件覆盖） */
 export function setPluginEnabled(dirName: string, enabled: boolean, opts: { homeDir?: string }): void {
   assertSafeId(dirName)
   const root = pluginsRoot(opts.homeDir)
@@ -402,6 +422,13 @@ export function setPluginEnabled(dirName: string, enabled: boolean, opts: { home
   if (rec) {
     rec.enabled = enabled
     writeInstalled(root, installed)
+    if (rec.connectorId) {
+      try {
+        patchMcpServer(`conn-${rec.connectorId}`, { enabled }, opts.homeDir)
+      } catch {
+        /* 非 MCP 连接器或尚未配置时忽略 */
+      }
+    }
     return
   }
   const builtin = loadBuiltinPlugins({ homeDir: opts.homeDir }).find(p => p.name === dirName)
@@ -410,27 +437,53 @@ export function setPluginEnabled(dirName: string, enabled: boolean, opts: { home
   writeInstalled(root, installed)
 }
 
-// ── 插件内技能的启停（独立于全局 skill-settings.json） ──────────
-function pluginSkillsSettingsPath(pluginDir: string): string {
+// ── 插件内技能的启停（集中存放于用户可写目录，避免向只读安装目录写入失败） ──────────
+function centralizedPluginSkillSettingsPath(homeDir?: string): string {
+  return join(pluginsRoot(homeDir), 'plugin-skill-settings.json')
+}
+
+function legacyPluginSkillsSettingsPath(pluginDir: string): string {
   return join(pluginDir, '.mutark-plugin-skills.json')
 }
 
-export function loadPluginSkillSettings(pluginDir: string): { version: 1; disabled: string[] } {
+function normalizePluginKey(pluginDir: string): string {
+  const abs = resolve(pluginDir)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
+
+export function loadPluginSkillSettings(pluginDir: string, homeDir?: string): { version: 1; disabled: string[] } {
+  const key = normalizePluginKey(pluginDir)
+  const central = readJsonSafeSync<{ version?: number; byPlugin?: Record<string, string[]> }>(
+    centralizedPluginSkillSettingsPath(homeDir),
+  )
+  if (central.ok && central.data?.byPlugin && Array.isArray(central.data.byPlugin[key])) {
+    return {
+      version: 1,
+      disabled: central.data.byPlugin[key]!.filter((x): x is string => typeof x === 'string'),
+    }
+  }
+  // 兼容旧版插件目录内 .mutark-plugin-skills.json 只读迁移
   try {
-    const parsed = JSON.parse(readFileSync(pluginSkillsSettingsPath(pluginDir), 'utf-8')) as { disabled?: unknown }
-    return { version: 1, disabled: Array.isArray(parsed.disabled) ? parsed.disabled.filter(x => typeof x === 'string') : [] }
+    const parsed = JSON.parse(readFileSync(legacyPluginSkillsSettingsPath(pluginDir), 'utf-8')) as { disabled?: unknown }
+    return { version: 1, disabled: Array.isArray(parsed.disabled) ? parsed.disabled.filter((x): x is string => typeof x === 'string') : [] }
   } catch {
     return { version: 1, disabled: [] }
   }
 }
 
-export function setPluginSkillEnabled(pluginDir: string, skillDir: string, enabled: boolean): void {
-  const file = loadPluginSkillSettings(pluginDir)
+export function setPluginSkillEnabled(pluginDir: string, skillDir: string, enabled: boolean, homeDir?: string): void {
+  const file = loadPluginSkillSettings(pluginDir, homeDir)
   const set = new Set(file.disabled)
   if (enabled) set.delete(skillDir)
   else set.add(skillDir)
-  const target = pluginSkillsSettingsPath(pluginDir)
-  const tmp = `${target}.tmp`
-  writeFileSync(tmp, JSON.stringify({ version: 1, disabled: [...set] }, null, 2) + '\n', 'utf-8')
-  renameSync(tmp, target)
+  const path = centralizedPluginSkillSettingsPath(homeDir)
+  const existing = readJsonSafeSync<{ version?: number; byPlugin?: Record<string, string[]> }>(path)
+  const byPlugin: Record<string, string[]> =
+    existing.ok && existing.data?.byPlugin && typeof existing.data.byPlugin === 'object'
+      ? { ...existing.data.byPlugin }
+      : {}
+  const key = normalizePluginKey(pluginDir)
+  if (set.size > 0) byPlugin[key] = [...set]
+  else delete byPlugin[key]
+  writeJsonAtomicSync(path, { version: 1, byPlugin })
 }

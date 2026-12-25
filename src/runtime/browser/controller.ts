@@ -7,10 +7,12 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import type { BrowserUseConfig } from './config.js'
+import { sanitizedChildEnv } from '../shared/childEnv.js'
+import { isBlockedIPv4, isBlockedIPv6 } from '../tools/builtin.js'
 
 export interface BrowserTabInfo {
   id: string
@@ -22,11 +24,50 @@ export interface BrowserTabInfo {
 
 let managedProc: ChildProcess | null = null
 let managedPort: number | null = null
+let launchingPromise: Promise<BrowserTabInfo[]> | null = null
+
+const ALLOWED_BROWSER_BASENAMES = new Set([
+  'chrome.exe',
+  'msedge.exe',
+  'chromium.exe',
+  'brave.exe',
+  'google chrome',
+  'microsoft edge',
+  'chromium',
+  'google-chrome',
+  'google-chrome-stable',
+  'chromium-browser',
+  'microsoft-edge',
+  'microsoft-edge-stable',
+  'brave-browser',
+])
+
+/** 校验用户自定义浏览器路径：仅允许本机已存在的受支持 Chromium 浏览器可执行文件，防任意程序执行 */
+export function validateBrowserExecutablePath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new Error('浏览器路径不能为空或包含非法字符')
+  }
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    throw new Error('不允许使用网络 UNC 路径作为浏览器可执行文件')
+  }
+  if (!isAbsolute(trimmed)) {
+    throw new Error('浏览器可执行路径必须是绝对路径')
+  }
+  const base = basename(trimmed).toLowerCase()
+  if (!ALLOWED_BROWSER_BASENAMES.has(base)) {
+    throw new Error(`不受支持的浏览器可执行文件「${basename(trimmed)}」（仅允许 Chrome / Edge / Chromium / Brave）`)
+  }
+  if (!existsSync(trimmed) || !statSync(trimmed).isFile()) {
+    throw new Error(`浏览器可执行文件不存在：${trimmed}`)
+  }
+  return trimmed
+}
 
 /** 自动探测本机可用的 Chromium 系浏览器路径 */
 export function detectBrowserExecutable(customPath?: string): string | null {
-  if (customPath && customPath.trim() && existsSync(customPath.trim())) {
-    return customPath.trim()
+  if (customPath && customPath.trim()) {
+    return validateBrowserExecutablePath(customPath)
   }
   const candidates: string[] =
     process.platform === 'win32'
@@ -56,6 +97,21 @@ export function isManagedBrowserRunning(): boolean {
   return !!managedProc && managedProc.exitCode === null && !managedProc.killed
 }
 
+function matchesDomainPattern(host: string, pat: string): boolean {
+  const p = pat.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!p) return false
+  return host === p || host.endsWith('.' + p)
+}
+
+function isLocalOrPrivateHost(host: string): boolean {
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true
+  }
+  if (host.includes(':')) return isBlockedIPv6(host)
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return isBlockedIPv4(host)
+  return false
+}
+
 export function assertUrlAllowed(rawUrl: string, config: BrowserUseConfig): void {
   let parsed: URL
   try {
@@ -63,21 +119,26 @@ export function assertUrlAllowed(rawUrl: string, config: BrowserUseConfig): void
   } catch {
     throw new Error(`无效的网址：${rawUrl}`)
   }
-  if (!['http:', 'https:', 'about:'].includes(parsed.protocol)) {
+  if (parsed.protocol === 'about:') {
+    if (rawUrl.toLowerCase() === 'about:blank') return
+    throw new Error(`不允许访问内部页面 ${rawUrl}`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`不允许访问协议 ${parsed.protocol}`)
   }
-  if (parsed.protocol === 'about:') return
-  const host = parsed.hostname.toLowerCase()
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
   for (const pat of config.blockedDomains) {
-    if (host === pat || host.endsWith('.' + pat)) {
+    if (matchesDomainPattern(host, pat)) {
       throw new Error(`域名「${host}」命中浏览器黑名单「${pat}」，已阻止访问`)
     }
   }
-  if (config.allowedDomains.length > 0) {
-    const ok = config.allowedDomains.some(pat => host === pat || host.endsWith('.' + pat))
-    if (!ok) {
-      throw new Error(`域名「${host}」不在允许访问的域名白名单中`)
-    }
+  const explicitlyAllowed = config.allowedDomains.some(pat => matchesDomainPattern(host, pat))
+  if (config.allowedDomains.length > 0 && !explicitlyAllowed) {
+    throw new Error(`域名「${host}」不在允许访问的域名白名单中`)
+  }
+  // 默认禁止访问本机回环、私网与云元数据地址（除非用户显式将其加入 allowedDomains）
+  if (isLocalOrPrivateHost(host) && !explicitlyAllowed) {
+    throw new Error(`默认禁止浏览器操控访问本机/内网地址「${host}」（如需访问请在允许域名白名单中显式添加）`)
   }
 }
 
@@ -92,7 +153,7 @@ async function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
 }
 
-/** 确保浏览器调试端点可用，必要时启动托管实例 */
+/** 确保浏览器调试端点可用，必要时启动托管实例（带 single-flight 并发锁与超时回收） */
 export async function ensureBrowserReady(config: BrowserUseConfig): Promise<BrowserTabInfo[]> {
   const port = config.debugPort
   // 优先复用已运行的调试端口
@@ -103,47 +164,61 @@ export async function ensureBrowserReady(config: BrowserUseConfig): Promise<Brow
     /* 未运行，下面自动拉起 */
   }
 
-  const exe = detectBrowserExecutable(config.executablePath)
-  if (!exe) {
-    throw new Error('未检测到 Edge 或 Chrome 浏览器，请在「设置 → 浏览器操控」中指定浏览器路径')
-  }
+  if (launchingPromise) return launchingPromise
 
-  const profileDir = join(homedir(), '.mutark', 'browser-profile')
-  mkdirSync(profileDir, { recursive: true })
-
-  const args = [
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profileDir}`,
-    `--window-size=${config.viewportWidth},${config.viewportHeight}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-  ]
-  if (config.headless) {
-    args.push('--headless=new')
-  }
-  args.push('about:blank')
-
-  const proc = spawn(exe, args, { detached: false, stdio: 'ignore', windowsHide: config.headless })
-  managedProc = proc
-  managedPort = port
-  proc.on('exit', () => {
-    if (managedProc === proc) {
-      managedProc = null
-      managedPort = null
+  launchingPromise = (async () => {
+    const exe = detectBrowserExecutable(config.executablePath)
+    if (!exe) {
+      throw new Error('未检测到 Edge 或 Chrome 浏览器，请在「设置 → 浏览器操控」中指定浏览器路径')
     }
+
+    const profileDir = join(homedir(), '.mutark', 'browser-profile')
+    mkdirSync(profileDir, { recursive: true })
+
+    const args = [
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profileDir}`,
+      `--window-size=${config.viewportWidth},${config.viewportHeight}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+    ]
+    if (config.headless) {
+      args.push('--headless=new')
+    }
+    args.push('about:blank')
+
+    const proc = spawn(exe, args, {
+      detached: false,
+      stdio: 'ignore',
+      windowsHide: config.headless,
+      env: sanitizedChildEnv(),
+    })
+    managedProc = proc
+    managedPort = port
+    proc.on('exit', () => {
+      if (managedProc === proc) {
+        managedProc = null
+        managedPort = null
+      }
+    })
+
+    // 等待 CDP 端口就绪（最长 10s）；超时清理已拉起进程防止孤儿浏览器泄漏
+    for (let i = 0; i < 40; i++) {
+      await sleep(250)
+      try {
+        const tabs = await fetchTabs(port)
+        if (tabs.length > 0) return tabs
+      } catch {
+        /* 继续等待 */
+      }
+    }
+    await closeManagedBrowser()
+    throw new Error(`浏览器已启动，但调试端口 ${port} 未在 10 秒内就绪`)
+  })().finally(() => {
+    launchingPromise = null
   })
 
-  // 等待 CDP 端口就绪（最长 10s）
-  for (let i = 0; i < 40; i++) {
-    await sleep(250)
-    try {
-      const tabs = await fetchTabs(port)
-      if (tabs.length > 0) return tabs
-    } catch {
-      /* 继续等待 */
-    }
-  }
-  throw new Error(`浏览器已启动，但调试端口 ${port} 未在 10 秒内就绪`)
+  return launchingPromise
 }
 
 export async function closeManagedBrowser(): Promise<boolean> {
@@ -163,7 +238,12 @@ export async function getBrowserStatus(config: BrowserUseConfig): Promise<{
   running: boolean
   tabCount: number
 }> {
-  const detectedBrowser = detectBrowserExecutable(config.executablePath)
+  let detectedBrowser: string | null = null
+  try {
+    detectedBrowser = detectBrowserExecutable(config.executablePath)
+  } catch {
+    detectedBrowser = null
+  }
   try {
     const tabs = await fetchTabs(managedPort ?? config.debugPort)
     return { detectedBrowser, running: true, tabCount: tabs.length }
@@ -211,16 +291,36 @@ async function cdpCall<T = Record<string, unknown>>(
       }
     })
     ws.addEventListener('error', () => finish(new Error(`无法连接浏览器 WebSocket: ${wsUrl}`)))
+    ws.addEventListener('close', () => finish(new Error(`浏览器 WebSocket 已关闭 (${method})`)))
   })
 }
 
-async function getActiveTab(config: BrowserUseConfig): Promise<BrowserTabInfo> {
+async function getActiveTab(config: BrowserUseConfig, enforcePolicy = true): Promise<BrowserTabInfo> {
   const tabs = await ensureBrowserReady(config)
   const tab = tabs.find(t => t.webSocketDebuggerUrl) ?? tabs[0]
   if (!tab?.webSocketDebuggerUrl) {
     throw new Error('未找到可用的浏览器标签页调试地址')
   }
+  if (enforcePolicy && tab.url) {
+    try {
+      assertUrlAllowed(tab.url, config)
+    } catch (err) {
+      // 当前标签页已被重定向至禁用地址，立刻重置到 about:blank
+      await cdpCall(tab.webSocketDebuggerUrl, 'Page.navigate', { url: 'about:blank' }).catch(() => {})
+      throw err
+    }
+  }
   return tab
+}
+
+async function verifyFinalUrlOrReset(wsUrl: string, currentUrl: string, config: BrowserUseConfig): Promise<void> {
+  if (!currentUrl) return
+  try {
+    assertUrlAllowed(currentUrl, config)
+  } catch (err) {
+    await cdpCall(wsUrl, 'Page.navigate', { url: 'about:blank' }).catch(() => {})
+    throw err
+  }
 }
 
 async function evalInPage(wsUrl: string, expression: string): Promise<unknown> {
@@ -237,13 +337,16 @@ async function evalInPage(wsUrl: string, expression: string): Promise<unknown> {
 
 export async function browserNavigate(url: string, config: BrowserUseConfig): Promise<{ url: string; title: string }> {
   assertUrlAllowed(url, config)
-  const tab = await getActiveTab(config)
+  const tab = await getActiveTab(config, false)
   await cdpCall(tab.webSocketDebuggerUrl!, 'Page.navigate', { url })
   await sleep(1200)
   const info = (await evalInPage(
     tab.webSocketDebuggerUrl!,
     '({ url: location.href, title: document.title })',
   )) as { url: string; title: string } | null
+  const finalUrl = info?.url ?? url
+  // 复核重定向（302/meta/JS）后的最终落点，违规则立刻回退 about:blank 并报错
+  await verifyFinalUrlOrReset(tab.webSocketDebuggerUrl!, finalUrl, config)
   return info ?? { url, title: '' }
 }
 
@@ -288,6 +391,8 @@ export async function browserClick(selector: string, config: BrowserUseConfig): 
   const res = (await evalInPage(tab.webSocketDebuggerUrl!, expr)) as { ok: boolean; error?: string; text?: string }
   if (!res?.ok) throw new Error(res?.error || `点击失败：${selector}`)
   await sleep(300)
+  const afterUrl = (await evalInPage(tab.webSocketDebuggerUrl!, 'location.href').catch(() => '')) as string
+  await verifyFinalUrlOrReset(tab.webSocketDebuggerUrl!, afterUrl, config)
   return res.text || selector
 }
 
@@ -312,7 +417,10 @@ export async function browserType(selector: string, text: string, config: Browse
 
 export async function browserEval(script: string, config: BrowserUseConfig): Promise<unknown> {
   const tab = await getActiveTab(config)
-  return evalInPage(tab.webSocketDebuggerUrl!, script)
+  const val = await evalInPage(tab.webSocketDebuggerUrl!, script)
+  const afterUrl = (await evalInPage(tab.webSocketDebuggerUrl!, 'location.href').catch(() => '')) as string
+  await verifyFinalUrlOrReset(tab.webSocketDebuggerUrl!, afterUrl, config)
+  return val
 }
 
 export async function browserScreenshot(config: BrowserUseConfig): Promise<{ dataBase64: string; url: string; title: string }> {

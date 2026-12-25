@@ -20,12 +20,13 @@ export interface OpenAiCompatClientOptions {
 }
 
 interface OpenAiToolCallDelta {
-  index: number
+  index?: number
   id?: string
   function?: { name?: string; arguments?: string }
 }
 
 interface OpenAiStreamChunk {
+  error?: { message?: string; type?: string; code?: string | number } | string
   choices?: Array<{
     delta?: {
       role?: string
@@ -79,13 +80,15 @@ export function _convertMessage(m: ChatMessage): Array<Record<string, unknown>> 
     }
   }
   const result: Array<Record<string, unknown>> = []
+  // OpenAI 兼容协议要求 role:"tool" 必须紧跟带 tool_calls 的 assistant，
+  // 因此同一条混合消息内始终先推 toolMsgs，再推后续 user 文本/图片，避免中断恢复后 HTTP 400。
+  result.push(...toolMsgs)
   if (texts.length || images.length) {
     const content: unknown[] = []
     if (texts.length) content.push({ type: 'text', text: texts.join('\n') })
     content.push(...images)
     result.push({ role: 'user', content: images.length ? content : texts.join('\n') })
   }
-  result.push(...toolMsgs)
   return result.length ? result : [{ role: 'user', content: '' }]
 }
 
@@ -156,7 +159,8 @@ export class OpenAiCompatModelClient implements ModelClient {
     let nextBlockIndex = 0
     let thinkingIndex: number | null = null
     let textIndex: number | null = null
-    const toolAcc = new Map<number, { id: string; name: string; args: string; blockIndex: number; started: boolean }>()
+    const toolAcc = new Map<number | string, { id: string; name: string; args: string; blockIndex: number; started: boolean }>()
+    let lastToolKey: number | string | null = null
     let usage: { inputTokens: number; outputTokens: number } = { inputTokens: 0, outputTokens: 0 }
 
     const decoder = new TextDecoder()
@@ -179,6 +183,13 @@ export class OpenAiCompatModelClient implements ModelClient {
       } catch {
         return events
       }
+      if (parsed.error) {
+        const errMsg =
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : parsed.error.message || JSON.stringify(parsed.error)
+        throw new Error(`上游流式错误: ${errMsg}`)
+      }
 
       const choice = parsed.choices?.[0]
       if (choice?.delta) {
@@ -200,8 +211,16 @@ export class OpenAiCompatModelClient implements ModelClient {
         }
         if (d.tool_calls) {
           for (const tc of d.tool_calls) {
-            const key = typeof tc.index === 'number' ? tc.index : tc.id ? `id:${tc.id}` : toolAcc.size
-            let acc = toolAcc.get(key as number)
+            const key: number | string =
+              typeof tc.index === 'number'
+                ? tc.index
+                : tc.id
+                  ? `id:${tc.id}`
+                  : lastToolKey !== null
+                    ? lastToolKey
+                    : toolAcc.size
+            lastToolKey = key
+            let acc = toolAcc.get(key)
             if (!acc) {
               acc = {
                 id: tc.id ?? `call_${String(key)}`,
@@ -210,18 +229,18 @@ export class OpenAiCompatModelClient implements ModelClient {
                 blockIndex: nextBlockIndex++,
                 started: false,
               }
-              toolAcc.set(key as number, acc)
+              toolAcc.set(key, acc)
             }
             if (tc.id) acc.id = tc.id
-            // 兼容两种工具名流式形态：碎片拼接 vs 完整名重复下发
+            // 兼容两种工具名流式形态：增量碎片拼接 vs 累计/完整名重复下发
             const nameDelta = tc.function?.name
             if (nameDelta) {
               if (!acc.name) acc.name = nameDelta
               else if (nameDelta === acc.name) {
                 /* 重复完整名，忽略 */
-              } else if (nameDelta.startsWith(acc.name)) {
+              } else if (nameDelta.startsWith(acc.name) && nameDelta.length > acc.name.length) {
                 acc.name = nameDelta
-              } else if (!acc.name.startsWith(nameDelta)) {
+              } else {
                 acc.name += nameDelta
               }
             }
@@ -269,7 +288,16 @@ export class OpenAiCompatModelClient implements ModelClient {
       }
       let input: Record<string, unknown> = {}
       try {
-        input = acc.args ? JSON.parse(acc.args) : {}
+        const parsed = acc.args ? JSON.parse(acc.args) : {}
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          input = parsed as Record<string, unknown>
+        } else {
+          input = {
+            __parseError: true,
+            __truncated: finishReason === 'length',
+            __raw: acc.args.slice(0, 600),
+          }
+        }
       } catch {
         input = {
           __parseError: true,

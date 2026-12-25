@@ -15,6 +15,7 @@ export const ExitPlanModeTool: Tool<{ plan: string }> = {
     '在计划模式下，当你想好完整方案后调用此工具，把计划提交给用户审批。用户批准后你将获得执行权限开始实施；被拒绝时会收到用户反馈，请据此修订计划后再次提交。',
   category: 'read',
   isReadOnly: true,
+  isFence: true,
   inputSchema: z.object({
     plan: z.string().describe('完整的实施计划（Markdown），包含步骤、涉及的文件'),
   }),

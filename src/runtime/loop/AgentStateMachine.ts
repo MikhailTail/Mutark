@@ -219,7 +219,8 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
 
   const compactThreshold = deps.compactThreshold ?? 40_000
   const maxSteps = resolveMaxSteps(deps.maxSteps)
-  let compactedThisTurn = false
+  const COMPACT_COOLDOWN_STEPS = 4
+  let lastCompactedStep = -Infinity
 
   // 判断初始状态
   emitStatus('building_context')
@@ -231,9 +232,12 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
     }
 
     deps.beforeModelRequest?.()
-    // --- 压缩检查（同一回合最多压缩一次，避免反复摘要震荡） ---
-    if (deps.compact && !compactedThisTurn && deps.estimateTokens() > compactThreshold) {
-      compactedThisTurn = true
+    // --- 压缩检查（仅在成功压缩后进入冷却，避免单次未压缩或超时永久锁死长回合） ---
+    if (
+      deps.compact &&
+      step - lastCompactedStep >= COMPACT_COOLDOWN_STEPS &&
+      deps.estimateTokens() > compactThreshold
+    ) {
       emitStatus('compacting')
       const startTs = Date.now()
       const res = await deps.compact().catch(() => null)
@@ -243,6 +247,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       }
       deps.beforeModelRequest?.()
       if (res) {
+        lastCompactedStep = step
         deps.emit({ type: 'context_compacted', savedChars: res.savedChars, summaryChars: res.summaryChars, durationMs: Date.now() - startTs })
       }
       // 压缩失败不致命，继续
@@ -299,7 +304,11 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
           }
           case 'signature_delta': {
             const b = assistantBlocks[ev.blockIndex]
-            if (b && b.type === 'thinking') b.signature = ev.signature
+            if (b && b.type === 'thinking') b.signature = (b.signature ?? '') + ev.signature
+            break
+          }
+          case 'redacted_thinking': {
+            assistantBlocks[ev.blockIndex] = { type: 'redacted_thinking', data: ev.data }
             break
           }
           case 'message_complete':
@@ -365,9 +374,36 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
         continue
       }
 
+      // 在权限裁定与 tool.displayName 之前先校验参数合法性，避免截断 JSON / null / 缺字段引发 TypeError 崩溃或无效审批弹窗
+      const rawInput = call.input
+      if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        const content = `工具 ${call.name} 参数必须是 JSON 对象`
+        toolResults.push({ type: 'tool_result', tool_use_id: call.toolUseId, content, is_error: true })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true, outcome: 'invalid' })
+        continue
+      }
+      if ((rawInput as Record<string, unknown>).__parseError === true) {
+        const detail = typeof (rawInput as Record<string, unknown>).__raw === 'string'
+          ? `（原始内容片段：${String((rawInput as Record<string, unknown>).__raw).slice(0, 120)}）`
+          : ''
+        const content = `工具 ${call.name} 的 JSON 参数不完整或解析失败${detail}，请重新生成完整参数。`
+        toolResults.push({ type: 'tool_result', tool_use_id: call.toolUseId, content, is_error: true })
+        deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true, outcome: 'invalid' })
+        continue
+      }
+      if (tool.inputSchema && typeof tool.inputSchema.safeParse === 'function') {
+        const parsed = tool.inputSchema.safeParse(rawInput)
+        if (!parsed.success) {
+          const content = `参数校验失败: ${parsed.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+          toolResults.push({ type: 'tool_result', tool_use_id: call.toolUseId, content, is_error: true })
+          deps.emit({ type: 'tool_result', toolUseId: call.toolUseId, name: call.name, content, isError: true, outcome: 'invalid' })
+          continue
+        }
+      }
+
       // 按权限模式裁定（照搬 cc-haha：default/plan/acceptEdits/bypassPermissions/dontAsk）
       const currentMode = deps.getPermissionMode ? deps.getPermissionMode() : deps.permissionMode ?? 'default'
-      // Bash 有越界迹象时强制确认（detectCwdEscapeRisk 已剥离引号内容，避免误报）
+      // Bash 有越界迹象时强制确认
       const risky =
         call.name === 'Bash' &&
         typeof (call.input as { command?: unknown }).command === 'string' &&
@@ -392,7 +428,14 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
 
       if (decision.kind === 'ask') {
         emitStatus('awaiting_permission')
-        const display = tool.displayName ? tool.displayName(call.input as never) : `${call.name}`
+        let display = `${call.name}`
+        if (tool.displayName) {
+          try {
+            display = tool.displayName(call.input as never)
+          } catch {
+            display = `${call.name}`
+          }
+        }
         const resp = await deps.requestPermission({
           toolName: call.name,
           toolUseId: call.toolUseId,
@@ -417,6 +460,8 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
           continue
         }
         if (resp.updatedInput) call.input = resp.updatedInput
+        approvedCalls.push({ ...call, alreadyApproved: true })
+        continue
       }
       approvedCalls.push(call)
     }

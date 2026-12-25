@@ -7,16 +7,21 @@
  * 安全性：DOMPurify 净化后再 dangerouslySetInnerHTML，防 XSS。
  */
 
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
 import { copyText } from '../../utils/clipboard'
+import { sanitizeMarkdownHtml } from './markdownSanitize'
 
 marked.setOptions({
   gfm: true,
   breaks: true,
 })
+
+const MAX_HIGHLIGHT_AUTO_CHARS = 12_000
+/** 流式输出期抑制高开销的 hljs.highlightAuto（O(N × 语言数)），定稿后自动恢复完整高亮 */
+let streamingRenderMode = false
 
 /** 代码块语法高亮（highlight.js，按 lang 或自动识别），生成带 hljs 类名的高亮 HTML */
 function highlightCode(text: string, lang?: string): { html: string; lang: string } {
@@ -24,6 +29,9 @@ function highlightCode(text: string, lang?: string): { html: string; lang: strin
   try {
     if (l && hljs.getLanguage(l)) {
       return { html: hljs.highlight(text, { language: l, ignoreIllegals: true }).value, lang: l }
+    }
+    if (streamingRenderMode || text.length > MAX_HIGHLIGHT_AUTO_CHARS) {
+      return { html: escapeHtml(text), lang: l || 'code' }
     }
     const auto = hljs.highlightAuto(text)
     return { html: auto.value, lang: auto.language ?? 'code' }
@@ -68,19 +76,28 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-export function MarkdownContent({
+export const MarkdownContent = memo(function MarkdownContent({
   content,
   onLinkClick,
+  streaming = false,
 }: {
   content: string
   /** 点击链接时的回调（href 原样传入）；提供后会阻止默认导航 */
   onLinkClick?: (href: string) => void
+  /** 流式增量渲染期关闭耗时的 highlightAuto 自动语言探测 */
+  streaming?: boolean
 }) {
   const html = useMemo(() => {
-    const raw = marked.parse(content) as string
-    // 允许 class 属性（代码块高亮/复制按钮需要）
-    return DOMPurify.sanitize(raw, { ADD_ATTR: ['data-lang', 'data-lines', 'target'] })
-  }, [content])
+    const prevMode = streamingRenderMode
+    streamingRenderMode = streaming
+    try {
+      const raw = marked.parse(content) as string
+      // 严格净化：禁用 <style>/style/<form>/<iframe>/<svg>，仅保留受控代码块按钮与只读任务复选框
+      return sanitizeMarkdownHtml(DOMPurify, raw)
+    } finally {
+      streamingRenderMode = prevMode
+    }
+  }, [content, streaming])
 
   const onClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
@@ -126,4 +143,4 @@ export function MarkdownContent({
       dangerouslySetInnerHTML={{ __html: html }}
     />
   )
-}
+})

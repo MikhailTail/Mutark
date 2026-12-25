@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import type { MutarkEvent, Seq } from '../shared/events.js'
 import { EventLog } from '../persist/jsonl.js'
 import { IndexDb } from '../persist/sqlite.js'
+import { writeJsonAtomicSync } from '../persist/atomic.js'
 import { encryptSecret, decryptSecret } from '../persist/secret.js'
 import { SessionRunner, type SessionRunnerOptions } from '../loop/SessionRunner.js'
 import { createModelClient, type ProviderConfig } from '../proxy/provider.js'
@@ -38,7 +39,7 @@ import { AgentOrchestrator } from '../orchestrator/AgentOrchestrator.js'
 import { createOrchestratorTools } from '../orchestrator/orchestratorTools.js'
 import { AskUserQuestionTool } from '../tools/askUser.js'
 import { ExitPlanModeTool } from '../tools/planMode.js'
-import { SkillTool } from '../tools/skill.js'
+import { SkillTool, expandSkillBody, stripSkillFrontmatter } from '../tools/skill.js'
 import { ComputerUseTool } from '../tools/computerUse.js'
 import { BrowserUseTool } from '../tools/browserUse.js'
 import { MemoryTool } from '../tools/memory.js'
@@ -84,6 +85,8 @@ export interface CreateSessionParams {
   modelClientFactory?: (p: ProviderConfig) => import('../proxy/types.js').ModelClient
   /** 内部：从历史会话恢复。此时 provider 里的 contextWindow 若是自动快照则不应视为用户覆盖 */
   restoring?: boolean
+  /** 内部：定时任务后台非交互模式（遇到需审批工具立即拒绝而非挂起 5 分钟） */
+  headlessScheduled?: boolean
 }
 
 export class SessionManager {
@@ -94,6 +97,15 @@ export class SessionManager {
   private subscribers = new Map<string, Set<Subscriber>>()
   private sessionCwd = new Map<string, string>()
   private sessionModelInfo = new Map<string, { model: string; providerId?: string }>()
+  private sessionCustomSystemPrompt = new Map<string, string | undefined>()
+  private sessionAborts = new Map<string, AbortController>()
+  /** 会话级可变模型/客户端引用（供 summarize/extractMemories/Swarm 动态读取，热切供应商即时生效） */
+  private sessionClientRefs = new Map<
+    string,
+    { client: import('../proxy/types.js').ModelClient; model: string; provider: ProviderConfig }
+  >()
+  /** 合并同 sessionId 的并发 restoreSession 请求，防止构造双份 EventLog/Runner 写坏日志 */
+  private restoring = new Map<string, Promise<boolean>>()
   private baseDir: string
   private db: IndexDb
   private closed = false
@@ -154,15 +166,10 @@ export class SessionManager {
     }
   }
 
-  /** 持久化探测到的上下文窗口缓存 */
+  /** 持久化探测到的上下文窗口缓存（原子写防损坏） */
   private persistMeasuredWindows(): void {
     try {
-      mkdirSync(this.baseDir, { recursive: true })
-      writeFileSync(
-        join(this.baseDir, 'context-windows.json'),
-        JSON.stringify(snapshotMeasuredWindows(), null, 2) + '\n',
-        'utf-8',
-      )
+      writeJsonAtomicSync(join(this.baseDir, 'context-windows.json'), snapshotMeasuredWindows())
     } catch {
       /* 写失败不影响运行 */
     }
@@ -212,20 +219,29 @@ export class SessionManager {
     )
     const contextWindow = explicitWindow ?? resolved.value
     const contextSource = explicitWindow ? 'api' : resolved.source
-    if (explicitWindow && explicitWindow > resolved.value) {
-      const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`)
-      throw new Error(`上下文长度 ${fmt(explicitWindow)} 超过模型 ${model} 的上限 ${fmt(resolved.value)}`)
+    // 仅当 resolved 来自真实上游上限（api / measured）且非恢复历史会话时才拦截超限，
+    // 避免用户为 1M 模型手动设置 >200k 窗口后在未命中缓存时重启恢复报错永久打不开。
+    const hasAuthoritativeCap = resolved.source === 'api' || resolved.source === 'measured'
+    if (explicitWindow && hasAuthoritativeCap && explicitWindow > resolved.value) {
+      if (!params.restoring) {
+        const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`)
+        throw new Error(`上下文长度 ${fmt(explicitWindow)} 超过模型 ${model} 的上限 ${fmt(resolved.value)}`)
+      }
     }
 
-    // 摘要器：用当前模型把早期对话压成一段 markdown 摘要
-    const summarize = makeSummarizer(modelClient, model)
-    // 对话后自主记忆提取器：模型自行判断本轮是否有值得长期保存的偏好/约定/上下文
-    const extractMemories = makeMemoryExtractor(modelClient, model)
+    // 可变会话模型/客户端持有者：setModel 热切换供应商或模型后，摘要器与记忆提取器自动生效
+    const clientRef = { client: modelClient, model, provider: params.provider }
+    this.sessionClientRefs.set(sessionId, clientRef)
+    const summarize = (oldMessages: ChatMessage[]) => makeSummarizer(clientRef.client, clientRef.model)(oldMessages)
+    const extractMemories = (u: string, a: string, c: string) =>
+      makeMemoryExtractor(clientRef.client, clientRef.model)(u, a, c)
     let lastUserTurn = ''
     let lastAssistantTurn = ''
 
-    // 会话级 abort 控制器（供编排器与主 loop 共享中断信号）
+    // 会话级 abort 控制器（供编排器与主 loop 共享中断信号；delete/close/shutdown 时触发并释放）
     const sessionAbort = new AbortController()
+    this.sessionAborts.set(sessionId, sessionAbort)
+    this.sessionCustomSystemPrompt.set(sessionId, params.systemPrompt)
 
     // runner 在编排器之后创建；子 agent 的权限审批要复用 runner 的同一套机制，
     // 因此用可变持有者延迟解引用（编排器真正执行工具时 runner 已就绪）。
@@ -280,7 +296,7 @@ export class SessionManager {
       allowedRoots: resolveAllowedRoots(params.provider),
       modelClient,
       tools: [...getBuiltinTools(), SkillTool, MemoryTool, SessionReferenceTool],
-      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }, this.baseDir),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 0,
       emitAgentSpawned: p => {
@@ -373,14 +389,16 @@ export class SessionManager {
 
     const opts: SessionRunnerOptions = {
       sessionId,
+      baseDir: this.baseDir,
       cwd: params.cwd,
       modelClient,
       tools,
       toolSpec: {},
-      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }),
+      systemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model: params.model ?? params.provider.defaultModel, providerId: params.provider.providerId }, this.baseDir),
       model: params.model ?? params.provider.defaultModel,
       maxTokens: 0,
       permissionMode: params.permissionMode,
+      ...(params.headlessScheduled ? { permissionTimeoutMs: 1 } : {}),
       allowedRoots: resolveAllowedRoots(params.provider),
       summarize,
       contextWindow,
@@ -427,7 +445,7 @@ export class SessionManager {
           // 完整 legacy 工具集：退出 swarm 时原样恢复；进入 swarm 时由 SwarmManager 过滤掉编排工具
           coordinatorBaseTools: tools,
           memberBaseTools: [...getBuiltinTools(), SkillTool],
-          baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model, providerId: params.provider.providerId }),
+          baseSystemPrompt: composeSystemPrompt(params.cwd, params.systemPrompt, { model, providerId: params.provider.providerId }, this.baseDir),
           model,
           maxTokens: 0,
           contextWindow,
@@ -443,19 +461,21 @@ export class SessionManager {
             void emitOrch(type, payload)
           },
           listModels: async opts => {
+            const curProv = clientRef.provider
+            const curModel = clientRef.model
             const presets = [
-              model,
-              params.provider.defaultModel,
-              ...(getPreset(params.provider.providerId)?.suggestedModels ?? []),
+              curModel,
+              curProv.defaultModel,
+              ...(getPreset(curProv.providerId)?.suggestedModels ?? []),
             ].filter((m): m is string => Boolean(m))
             const uniquePresets = [...new Set(presets)]
             if (!opts?.all) return uniquePresets
             try {
               const res = await fetchModels({
-                apiFormat: params.provider.apiFormat,
-                baseURL: params.provider.baseURL,
-                apiKey: params.provider.apiKey,
-                model,
+                apiFormat: curProv.apiFormat,
+                baseURL: curProv.baseURL,
+                apiKey: curProv.apiKey,
+                model: curModel,
               })
               if (res.ok && res.models.length > 0) {
                 return [...new Set([...uniquePresets, ...res.models])]
@@ -507,8 +527,8 @@ export class SessionManager {
     // 自动探测模型真实上下文窗口（不阻塞会话创建）：
     //   1) 问 provider 的 /models 拿 context_length
     //   2) 拿不到再发最小探测请求，从错误信息解析
-    // 只有用户显式指定 contextWindow 时才跳过；其余情况每次恢复都重新探测。
-    if (!explicitWindow) {
+    // 只有用户显式指定 contextWindow 或处于离线测试环境（非本机回环端点）时跳过。
+    if (!explicitWindow && !shouldSkipContextProbe(params.provider.baseURL)) {
       void this.probeContextWindow(sessionId, params.provider, model, contextWindow)
     }
 
@@ -525,16 +545,17 @@ export class SessionManager {
     const cfg = { apiFormat: provider.apiFormat, baseURL: provider.baseURL, apiKey: provider.apiKey, model }
     const key = modelKey(provider.apiFormat, provider.baseURL, model)
     let found: number | undefined
+    const probeSignal = AbortSignal.timeout(15_000)
     try {
       // 1) /models 元数据（支持忽略大小写与去前缀匹配）
-      const r = await fetchModels(cfg)
+      const r = await fetchModels(cfg, probeSignal)
       const fromCatalog = r.ok ? findContextWindowForModel(r.contextWindows, model) : undefined
       if (fromCatalog && fromCatalog > 0) {
         found = fromCatalog
       }
       // 2) 降级：探测请求
       if (!found) {
-        const d = await discoverContextWindow(cfg)
+        const d = await discoverContextWindow(cfg, probeSignal)
         if (d && d > 0) found = d
       }
       if (!found) {
@@ -546,8 +567,17 @@ export class SessionManager {
     }
     if (!found || !Number.isFinite(found) || found <= 0) return
     rememberMeasuredWindow(key, found)
-    // 持久化探测缓存 + 会话 hint：重启/重新打开会话后仍能立即拿到 1M，而不是退回默认 200k
+    // 持久化探测缓存：全局生效
     this.persistMeasuredWindows()
+    // 竞态守卫：仅当会话仍在使用被探测模型且用户未显式覆盖上下文上限时才回写该会话
+    const curRow = this.db.getSession(sessionId)
+    if (!curRow || (curRow.model && curRow.model !== model)) return
+    try {
+      const p = curRow.providerJson ? (JSON.parse(curRow.providerJson) as Record<string, unknown>) : null
+      if (p?.contextWindowExplicit === true) return
+    } catch {
+      /* ignore */
+    }
     this.persistContextHint(sessionId, found)
     if (found !== current) {
       // 热更新（runner.setContextLimit 会顺带 emit context_usage 让 UI 刷新）
@@ -607,6 +637,17 @@ export class SessionManager {
    * provider/model/permissionMode 重建 runner（jsonl 事件会自动回放）。
    */
   async restoreSession(sessionId: string): Promise<boolean> {
+    if (this.sessions.has(sessionId)) return true
+    const inflight = this.restoring.get(sessionId)
+    if (inflight) return inflight
+    const promise = this.doRestoreSession(sessionId).finally(() => {
+      if (this.restoring.get(sessionId) === promise) this.restoring.delete(sessionId)
+    })
+    this.restoring.set(sessionId, promise)
+    return promise
+  }
+
+  private async doRestoreSession(sessionId: string): Promise<boolean> {
     if (this.sessions.has(sessionId)) return true
     const row = this.db.getSession(sessionId)
     if (!row) return false
@@ -807,8 +848,13 @@ export class SessionManager {
     return lines.join('\n') || '（空会话）'
   }
 
-  /** 删除会话：先中断/释放运行中的回合，再清内存、删索引与 jsonl 目录 */
+  /** 删除会话：校验 sessionId、触发 sessionAbort 并等待回合收敛，再清索引、jsonl、uploads 与 worktrees */
   async deleteSession(sessionId: string): Promise<void> {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      throw new Error(`非法的 sessionId: ${sessionId}`)
+    }
+    this.sessionAborts.get(sessionId)?.abort()
+    this.sessionAborts.delete(sessionId)
     // 先中断运行中的主回合并等待其收敛（否则它会继续往已删目录写），再释放 swarm/子 agent
     await this.sessions.get(sessionId)?.shutdown().catch(() => {})
     await this.swarms.get(sessionId)?.dispose().catch(() => {})
@@ -820,9 +866,14 @@ export class SessionManager {
     this.eventLogs.delete(sessionId)
     this.subscribers.delete(sessionId)
     this.sessionCwd.delete(sessionId)
+    this.sessionModelInfo.delete(sessionId)
+    this.sessionCustomSystemPrompt.delete(sessionId)
+    this.sessionClientRefs.delete(sessionId)
     this.db.deleteSession(sessionId)
     const dir = join(this.baseDir, 'sessions', sessionId)
+    const uploadDir = join(this.baseDir, 'uploads', sessionId)
     await rm(dir, { recursive: true, force: true }).catch(() => {})
+    await rm(uploadDir, { recursive: true, force: true }).catch(() => {})
   }
 
   /** 会话的编排器（用于向子 agent 发消息） */
@@ -833,6 +884,25 @@ export class SessionManager {
   /** 会话的 Swarm 管理器（未启用/未创建时为 undefined） */
   getSwarm(sessionId: string): SwarmManager | undefined {
     return this.swarms.get(sessionId)
+  }
+
+  /** 后台定时任务专用：直接同步跑完一轮并返回真实 AgentTurnOutcome（区分 done/failed/interrupted） */
+  async runScheduledTurn(
+    sessionId: string,
+    text: string,
+  ): Promise<import('../loop/AgentStateMachine.js').AgentTurnOutcome> {
+    const runner = this.sessions.get(sessionId)
+    if (!runner) return { kind: 'failed', detail: '会话不存在' }
+    let recorded: import('../loop/AgentStateMachine.js').AgentTurnOutcome | null = null
+    const off = runner.onTurnEnd(outcome => {
+      if (!recorded) recorded = outcome
+    })
+    try {
+      await runner.sendUserMessage(text)
+    } finally {
+      off()
+    }
+    return recorded ?? { kind: 'done' }
   }
 
   /** 普通用户输入与板唤醒分别排队，Swarm 保持异步提交。 */
@@ -916,7 +986,16 @@ export class SessionManager {
     runner?.setModel(model)
     orch?.setModel(model)
     const swarm = this.swarms.get(sessionId)
-    if (swarm?.active) swarm.setCoordinatorModel(model)
+    if (swarm) swarm.setCoordinatorModel(model)
+
+    // 同步更新 sessionModelInfo 与 sessionClientRefs（确保摘要器/记忆提取/提示刷新/Fork 全部跟随新模型）
+    const prevInfo = this.sessionModelInfo.get(sessionId)
+    this.sessionModelInfo.set(sessionId, {
+      model,
+      providerId: provider?.providerId ?? prevInfo?.providerId,
+    })
+    const clientRef = this.sessionClientRefs.get(sessionId)
+    if (clientRef) clientRef.model = model
 
     // 跨供应商热切换：重建底层模型客户端（下一轮请求即用新 endpoint/key）
     let persistedProviderJson: string | undefined
@@ -925,6 +1004,11 @@ export class SessionManager {
         const client = createModelClient({ ...provider, defaultModel: model })
         runner?.setModelClient(client)
         orch?.setModelClient(client)
+        swarm?.setModelClient(client)
+        if (clientRef) {
+          clientRef.client = client
+          clientRef.provider = { ...provider, defaultModel: model }
+        }
       } catch {
         /* provider 配置非法时仅切模型 */
       }
@@ -1018,37 +1102,32 @@ export class SessionManager {
 
   /** 读取某技能详情（正文去 frontmatter）；仅限注册表已知 name */
   getSkillDetail(cwd: string, name: string): { record: SkillRecord; body: string } | null {
-    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    const rec = getSkillByName({ cwd, baseDir: this.baseDir }, name)
     if (!rec) return null
     try {
       const raw = readFileSync(rec.file, 'utf-8')
-      const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+      const body = stripSkillFrontmatter(raw)
       return { record: rec, body }
     } catch {
       return null
     }
   }
 
+  /** 针对指定会话重算系统提示（保留自定义 systemPrompt 与当前 baseDir） */
+  private composeSessionPrompt(sid: string, fallbackCwd: string): string {
+    const scwd = this.sessionCwd.get(sid) ?? fallbackCwd
+    return composeSystemPrompt(scwd, this.sessionCustomSystemPrompt.get(sid), this.sessionModelInfo.get(sid), this.baseDir)
+  }
+
   /**
-   * 启用/禁用技能：写配置 → 对已打开会话热更新系统提示（禁用即时生效）→ 广播 skills_updated。
+   * 启用/禁用技能：写配置 → 对已打开会话热更新系统提示（保留 Swarm/自定义提示）→ 广播 skills_updated。
    * 返回 false 表示技能不存在。
    */
   setSkillEnabled(cwd: string, name: string, enabled: boolean): boolean {
-    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    const rec = getSkillByName({ cwd, baseDir: this.baseDir }, name)
     if (!rec) return false
-    setSkillEnabledCfg(skillBaseDir(), name, enabled)
-    // 对每个已打开会话，按各自 cwd 与模型信息重算提示并热更新（不丢历史）
-    for (const [sid, runner] of this.sessions) {
-      const scwd = this.sessionCwd.get(sid) ?? cwd
-      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
-      try {
-        const tp = runner.getToolsAndPrompt()
-        runner.setToolsAndPrompt(tp.tools, p)
-      } catch {
-        /* ignore */
-      }
-    }
-    // 广播让各会话的 / 面板与设置页刷新
+    setSkillEnabledCfg(this.baseDir, name, enabled)
+    // 统一走 broadcastSkillsUpdated → refreshActiveSessionToolsAndPrompts（保留 Swarm 协调者提示与自定义提示）
     this.broadcastSkillsUpdated('settings')
     return true
   }
@@ -1058,7 +1137,7 @@ export class SessionManager {
    * 内置插件自带的技能不允许直接删除（应通过「插件」页禁用）。
    */
   deleteSkill(cwd: string, name: string): { ok: true; deletedDir: string } | { ok: false; error: string; status: number } {
-    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    const rec = getSkillByName({ cwd, baseDir: this.baseDir }, name)
     if (!rec) return { ok: false, error: '技能不存在', status: 404 }
 
     const targetDir = resolve(rec.dir)
@@ -1088,36 +1167,31 @@ export class SessionManager {
 
     // 顺带清除 skill-settings.json 中可能残留的禁用项
     try {
-      setSkillEnabledCfg(skillBaseDir(), name, true)
+      setSkillEnabledCfg(this.baseDir, name, true)
     } catch {
       /* ignore */
     }
 
-    // 对每个已打开会话热更新系统提示
-    for (const [sid, runner] of this.sessions) {
-      const scwd = this.sessionCwd.get(sid) ?? cwd
-      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
-      try {
-        const tp = runner.getToolsAndPrompt()
-        runner.setToolsAndPrompt(tp.tools, p)
-      } catch {
-        /* ignore */
-      }
-    }
     this.broadcastSkillsUpdated('settings')
     return { ok: true, deletedDir: targetDir }
   }
 
-  /** 向所有已打开会话热更新工具池与系统提示（保留非 MCP 工具，替换 MCP 工具集合） */
+  /** 向所有已打开会话热更新工具池与系统提示（保留非 MCP 工具、自定义提示以及 Swarm 协调者提示） */
   private refreshActiveSessionToolsAndPrompts(): void {
     const mcpTools = createMcpTools(this.mcpManager)
     for (const [sid, runner] of this.sessions) {
-      const scwd = this.sessionCwd.get(sid) ?? process.cwd()
-      const p = composeSystemPrompt(scwd, undefined, this.sessionModelInfo.get(sid))
+      const p = this.composeSessionPrompt(sid, process.cwd())
       try {
         const tp = runner.getToolsAndPrompt()
         const nonMcpTools = tp.tools.filter(t => !t.name.startsWith('mcp__'))
-        runner.setToolsAndPrompt([...nonMcpTools, ...mcpTools], p)
+        const nextTools = [...nonMcpTools, ...mcpTools]
+        const swarm = this.swarms.get(sid)
+        if (swarm) {
+          // 保留 Swarm 协调者模式提示与工具过滤（避免热更新覆写协调者指令）
+          swarm.refreshBaseToolsAndPrompt(nextTools, p)
+        } else {
+          runner.setToolsAndPrompt(nextTools, p)
+        }
       } catch {
         /* ignore */
       }
@@ -1179,7 +1253,7 @@ export class SessionManager {
     args: string,
   ): { displayText: string; modelText: string; skill: { name: string } } | { error: string } {
     const cwd = this.sessionCwd.get(sessionId) ?? process.cwd()
-    const rec = getSkillByName({ cwd, baseDir: skillBaseDir() }, name)
+    const rec = getSkillByName({ cwd, baseDir: this.baseDir }, name)
     if (!rec) return { error: `未知技能命令 /${name}。可在 设置→技能 查看可用技能。` }
     if (!rec.enabled) return { error: `技能「${rec.name}」已被禁用，请在 设置→技能 中启用。` }
     if (!rec.userInvocable) return { error: `技能「${rec.name}」不开放用户直接触发（user-invocable: false）。` }
@@ -1189,11 +1263,8 @@ export class SessionManager {
     } catch (err) {
       return { error: `读取技能失败：${(err as Error).message}` }
     }
-    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
-    const parts = args.trim() ? args.trim().split(/\s+/) : []
-    const expanded = body
-      .replace(/\$ARGUMENTS|\$ARGS/g, args.trim())
-      .replace(/\$([1-9])/g, (_, n: string) => parts[Number(n) - 1] ?? '')
+    const body = stripSkillFrontmatter(raw)
+    const expanded = expandSkillBody(body, args)
     // 界面上只显示 /名称 参数；完整技能正文仅作为模型上下文（对齐 cc-haha）
     const displayText = args.trim() ? `/${rec.name} ${args.trim()}` : `/${rec.name}`
     const modelText = args.trim() ? `[技能 /${rec.name}] ${args.trim()}\n---\n${expanded}` : `[技能 /${rec.name}]\n---\n${expanded}`
@@ -1276,37 +1347,52 @@ export class SessionManager {
     const cut = opts.upToTurn
     let copiedUserCount = 0
     if (opts.agentId) {
-      // 从子 Agent 对话派生独立主会话：提取该 agent 的 agent_message 并映射为主对话事件
+      // 从子 Agent 对话派生独立主会话：完整重建 user / assistant(text + tool_use) / tool_result 历史
       let seenUsers = 0
+      let pendingAssistantBlocks: Array<Record<string, unknown>> = []
+      const flushAssistant = async () => {
+        if (pendingAssistantBlocks.length === 0) return
+        await newLog.append('assistant_message', {
+          message: { role: 'assistant', content: pendingAssistantBlocks },
+        })
+        pendingAssistantBlocks = []
+      }
       for (const e of srcEvents) {
         if (e.type !== 'agent_message') continue
         const p = e.payload as unknown as Record<string, unknown> | null
         if (!p || p.agentId !== opts.agentId) continue
         const kind = p.kind
         if (kind === 'user' && typeof p.text === 'string') {
+          await flushAssistant()
           if (cut && seenUsers > cut.userIndex) break
           await newLog.append('user_message', { text: p.text })
           seenUsers++
           copiedUserCount++
           if (cut?.kind === 'user' && seenUsers - 1 === cut.userIndex) break
         } else if (kind === 'assistant_text' && typeof p.text === 'string') {
-          await newLog.append('assistant_message', {
-            message: { role: 'assistant', content: [{ type: 'text', text: p.text }] },
-          })
+          pendingAssistantBlocks.push({ type: 'text', text: p.text })
         } else if (kind === 'tool_call') {
-          await newLog.append('tool_started', {
-            toolUseId: p.toolUseId,
-            toolName: p.toolName,
-            input: p.input ?? {},
-          })
+          const toolUseId = typeof p.toolUseId === 'string' && p.toolUseId ? p.toolUseId : crypto.randomUUID()
+          const toolName = typeof p.toolName === 'string' && p.toolName ? p.toolName : 'unknown'
+          const input = p.input && typeof p.input === 'object' && !Array.isArray(p.input) ? p.input : {}
+          pendingAssistantBlocks.push({ type: 'tool_use', id: toolUseId, name: toolName, input })
+          await newLog.append('tool_started', { toolUseId, toolName, input })
         } else if (kind === 'tool_result') {
+          await flushAssistant()
+          const resultText =
+            typeof p.text === 'string'
+              ? p.text
+              : typeof p.content === 'string'
+                ? p.content
+                : ''
           await newLog.append('tool_result', {
             toolUseId: p.toolUseId,
-            content: p.content ?? '',
+            content: resultText,
             isError: !!p.isError,
           })
         }
       }
+      await flushAssistant()
     } else {
       // 主会话 Fork：复制主对话事件链（传 upToTurn 时严格按轮次截断）
       const COPY_TYPES = new Set<string>([
@@ -1394,6 +1480,8 @@ export class SessionManager {
   close(): void {
     if (this.closed) return
     this.closed = true
+    for (const ac of this.sessionAborts.values()) ac.abort()
+    this.sessionAborts.clear()
     void this.mcpManager.shutdown()
     for (const orch of this.orchestrators.values()) void orch.dispose()
     for (const swarm of this.swarms.values()) void swarm.dispose()
@@ -1404,6 +1492,8 @@ export class SessionManager {
   async shutdown(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    for (const ac of this.sessionAborts.values()) ac.abort()
+    this.sessionAborts.clear()
     await Promise.allSettled([
       this.mcpManager.shutdown(),
       ...[...this.sessions.values()].map(r => r.shutdown()),
@@ -1603,23 +1693,44 @@ export function defaultSystemPrompt(modelInfo?: SessionModelInfo): string {
   ].join('\n')
 }
 
-/** 本机技能根目录（与 registry 读取启停配置一致） */
-function skillBaseDir(): string {
-  return join(homedir(), '.mutark')
+/** 测试环境下自动跳过指向公网端点的后台上下文探测，避免离线测试向 api.anthropic.com 发 401 噪音；指向本机回环 mock 服务时照常探测 */
+export function shouldSkipContextProbe(
+  baseURL?: string,
+  env: Record<string, string | undefined> = process.env,
+  argv: string[] = process.argv,
+): boolean {
+  if (env.MUTARK_DISABLE_NET_PROBE === '1') return true
+  const inTest =
+    env.NODE_ENV === 'test' ||
+    env.BUN_ENV === 'test' ||
+    argv.some(a => a === 'test' || /(?:^|[\\/])[^\\/]+\.test\.[cm]?[jt]sx?$/.test(a))
+  if (!inTest) return false
+  if (!baseURL || !baseURL.trim()) return true
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1'
+  } catch {
+    return true
+  }
+}
+
+/** 本机技能根目录（缺省 ~/.mutark；允许调用方传入自定义 baseDir） */
+function skillBaseDir(baseDir?: string): string {
+  return baseDir || join(homedir(), '.mutark')
 }
 
 /** 读取 cwd 下可用技能（已启用、允许模型调用） */
-function availableSkills(cwd: string): SkillRecord[] {
+function availableSkills(cwd: string, baseDir?: string): SkillRecord[] {
   try {
-    return loadAllSkills({ cwd, baseDir: skillBaseDir() }).filter(s => s.enabled && !s.disableModelInvocation)
+    return loadAllSkills({ cwd, baseDir: skillBaseDir(baseDir) }).filter(s => s.enabled && !s.disableModelInvocation)
   } catch {
     return []
   }
 }
 
 /** 生成系统提示里的「可用技能」清单块（按约 4000 字符预算截断）；无技能返回空串 */
-export function skillsBlock(cwd: string): string {
-  const list = availableSkills(cwd)
+export function skillsBlock(cwd: string, baseDir?: string): string {
+  const list = availableSkills(cwd, baseDir)
   if (list.length === 0) return ''
   const lines = [
     '<available_skills>（需要某技能时调用 Skill 工具获取正文；格式 Skill{skill:"名称", args:"可选参数"}）',
@@ -1658,12 +1769,12 @@ function pluginRulesBlock(): string {
 }
 
 /** 拼接基础提示 + 插件规则 + 技能清单 + 持久化记忆 */
-function composeSystemPrompt(cwd: string, custom?: string, modelInfo?: SessionModelInfo): string {
+function composeSystemPrompt(cwd: string, custom?: string, modelInfo?: SessionModelInfo, baseDir?: string): string {
   const base = custom ?? defaultSystemPrompt(modelInfo)
   const parts = [base]
   const rulesTxt = pluginRulesBlock()
   if (rulesTxt) parts.push(rulesTxt)
-  const skillTxt = skillsBlock(cwd)
+  const skillTxt = skillsBlock(cwd, baseDir)
   if (skillTxt) parts.push(skillTxt)
   const memTxt = formatMemoriesForPrompt(cwd)
   if (memTxt) parts.push(memTxt)

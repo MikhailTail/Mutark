@@ -99,8 +99,8 @@ export const ComputerUseTool: Tool<ComputerUseInput> = {
       return { isError: true, content: '键盘输入权限已在「设置 → 操作电脑」中关闭。' }
     }
 
-    // 根据 requireApproval 决定是否额外发起一次审批
-    if (config.requireApproval && ctx.requestPermission) {
+    // 若调度层尚未经过用户显式审批（例如 bypassPermissions 下），则按工具级 requireApproval 发起一次审批，避免重复弹窗
+    if (!ctx.alreadyApproved && config.requireApproval && ctx.requestPermission) {
       const perm = await ctx.requestPermission({
         toolName: 'ComputerUse',
         toolUseId: ctx.toolUseId,
@@ -115,7 +115,7 @@ export const ComputerUseTool: Tool<ComputerUseInput> = {
 
     switch (input.action) {
       case 'screenshot': {
-        const shot = await takeScreenshot(config.maxScreenshotWidth)
+        const shot = await takeScreenshot(config.maxScreenshotWidth, config)
         return {
           isError: false,
           content: `已截取主屏幕（原分辨率 ${shot.screenWidth}×${shot.screenHeight}，返回图片 ${shot.width}×${shot.height}）。`,

@@ -2,9 +2,9 @@
  * Computer Use 配置读写 —— 持久化到 ~/.mutark/computer-use.json
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { readJsonSafeSync, writeJsonAtomicSync } from '../persist/atomic.js'
 
 export interface ComputerUseConfig {
   /** 总开关（默认关闭，需用户在设置或输入框 + 菜单中显式开启） */
@@ -61,20 +61,14 @@ function normalizeConfig(raw: unknown): ComputerUseConfig {
 
 export function loadComputerUseConfig(homeDir = homedir()): ComputerUseConfig {
   const path = getComputerUseConfigPath(homeDir)
-  try {
-    if (!existsSync(path)) return { ...DEFAULT_COMPUTER_USE_CONFIG }
-    const text = readFileSync(path, 'utf8')
-    return normalizeConfig(JSON.parse(text))
-  } catch {
-    return { ...DEFAULT_COMPUTER_USE_CONFIG }
-  }
+  const res = readJsonSafeSync(path)
+  if (!res.ok) return { ...DEFAULT_COMPUTER_USE_CONFIG }
+  return normalizeConfig(res.data)
 }
 
 export function saveComputerUseConfig(patch: Partial<ComputerUseConfig>, homeDir = homedir()): ComputerUseConfig {
   const current = loadComputerUseConfig(homeDir)
   const next = normalizeConfig({ ...current, ...patch })
-  const path = getComputerUseConfigPath(homeDir)
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(next, null, 2), 'utf8')
+  writeJsonAtomicSync(getComputerUseConfigPath(homeDir), next)
   return next
 }
