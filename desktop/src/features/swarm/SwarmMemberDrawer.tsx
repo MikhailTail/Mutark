@@ -19,7 +19,8 @@ import { agentChatItems } from '../../stores/teamStore'
 import { ToolCallRow } from '../chat/ToolCallRow'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { formatAgentPhase } from '../chat/subagentPresentation'
-import { memberAccent, memberStateLabel, roleLabel } from './swarmColors'
+import { memberStateLabel, roleLabel } from './swarmColors'
+import { PixelBeeAvatar } from './PixelBee'
 import { useDrawerResize } from './useDrawerResize'
 
 export function SwarmMemberDrawer({
@@ -110,9 +111,12 @@ export function SwarmMemberDrawer({
       <aside className="sw-member-drawer" style={{ width: `${width}px` }} aria-label={`成员 @${member.name} 实时详情`}>
         <header className="sw-drawer-head">
           <div className="sw-drawer-title-row">
-            <span
-              className={`sw-dot state-${member.state} ${working ? 'is-live' : ''}`}
-              style={{ '--node-color': memberAccent(member.name) } as React.CSSProperties}
+            <PixelBeeAvatar
+              name={member.name}
+              size={26}
+              working={working}
+              sleeping={member.state === 'waiting'}
+              dimmed={member.state === 'killed' || member.state === 'stopped'}
             />
             <strong className="sw-drawer-name">@{member.name}</strong>
             <span className="sw-tag role">{roleLabel(member.role)}</span>

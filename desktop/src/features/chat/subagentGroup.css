@@ -620,13 +620,37 @@
 }
 
 /* 增强 AgentChatPanel 头部与流式空态 */
+.subagent-drawer-card .agent-chat-head {
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+}
+.subagent-drawer-card .agent-chat-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .agent-chat-type {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font: var(--fs-xs)/1.3 var(--font-mono);
   color: var(--dim);
   background: var(--surface);
   border: 1px solid var(--border);
   padding: 1px 6px;
   border-radius: var(--r-xs);
+  white-space: nowrap;
+}
+.agent-chat-status {
+  flex: none;
+  white-space: nowrap;
+}
+.agent-chat-wt {
+  flex: none;
   white-space: nowrap;
 }
 

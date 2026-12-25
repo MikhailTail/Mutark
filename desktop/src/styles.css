@@ -7850,6 +7850,69 @@ body.resizing-sidebar {
 .prompt-opt-close:hover {
   color: var(--text);
 }
+.slash-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--dim);
+  border-bottom: 1px solid var(--border);
+}
+.slash-menu-kbd {
+  font-weight: 400;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.slash-section-label {
+  padding: 6px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--dim);
+  letter-spacing: 0.02em;
+}
+.slash-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.slash-item-hint {
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--faint);
+}
+.slash-item-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  font-size: 10px;
+  line-height: 1.55;
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--dim);
+}
+.slash-item-badge.tone-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.slash-item-badge.tone-plugin {
+  background: color-mix(in srgb, var(--purple) 14%, transparent);
+  color: var(--purple);
+}
+.slash-item-badge.tone-skill {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.slash-item-badge.tone-file {
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  color: var(--cyan);
+}
+.slash-item-badge.tone-agent {
+  background: var(--yellow-soft);
+  color: var(--yellow);
+}
 .slash-menu-list {
   display: flex;
   flex-direction: column;

@@ -16,6 +16,7 @@ import { rm } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { MutarkEvent, Seq } from '../shared/events.js'
 import { EventLog } from '../persist/jsonl.js'
+import { readFileContent } from './fsApi.js'
 import { IndexDb } from '../persist/sqlite.js'
 import { writeJsonAtomicSync } from '../persist/atomic.js'
 import { encryptSecret, decryptSecret } from '../persist/secret.js'
@@ -1301,6 +1302,87 @@ export class SessionManager {
   reloadPlugins(): void {
     this.broadcastSkillsUpdated('plugins')
     void this.syncMcp().catch(() => {})
+  }
+
+  /** 立即压缩指定会话上下文（/compact 命令） */
+  async compactSession(sessionId: string): Promise<{ ok: boolean; reason?: string; savedChars?: number; summaryChars?: number }> {
+    const runner = this.sessions.get(sessionId)
+    if (!runner) return { ok: false, reason: '会话不存在' }
+    return runner.compactNow()
+  }
+
+  /**
+   * 解析并展开行内 @ 引用（@技能名 / @文件路径），对齐 Antigravity：
+   *   - `@skill-name`（含 `plugin:skill`）：注入 SKILL.md 指令块
+   *   - `@path/to/file`：安全校验落在 cwd 内后，注入只读文件内容片段（单文件上限 12KB、总量上限 36KB）
+   * 仅作用于 modelText，用户气泡 displayText 保持清爽原文；邮箱如 a@b.com 不匹配。
+   */
+  async expandInlineMentions(
+    sessionId: string,
+    text: string,
+  ): Promise<{ modelText: string; displayText?: string; skills: string[]; files: string[] }> {
+    const matches = [...text.matchAll(/(?:^|[\s(（[【,，;；])@([a-zA-Z0-9_.:/\\-]{1,180})/g)]
+    if (matches.length === 0) return { modelText: text, skills: [], files: [] }
+
+    const cwd = this.sessionCwd.get(sessionId) ?? process.cwd()
+    const seen = new Set<string>()
+    const blocks: string[] = []
+    const skills: string[] = []
+    const files: string[] = []
+    let totalBytes = 0
+    const MAX_REFS = 6
+    const MAX_FILE_CHARS = 12_000
+    const MAX_TOTAL_CHARS = 36_000
+
+    for (const m of matches) {
+      if (skills.length + files.length >= MAX_REFS || totalBytes >= MAX_TOTAL_CHARS) break
+      const token = (m[1] ?? '').replace(/[.,;:!?)\]】）》]+$/, '')
+      if (!token || seen.has(token)) continue
+      seen.add(token)
+
+      // 1) 优先匹配已启用的技能（含插件命名空间 plugin:skill）
+      const rec = getSkillByName({ cwd, baseDir: this.baseDir }, token)
+      if (rec && rec.enabled) {
+        try {
+          const raw = readFileSync(rec.file, 'utf-8')
+          const body = stripSkillFrontmatter(raw).slice(0, MAX_FILE_CHARS)
+          const srcLabel = rec.pluginName ? `plugin:${rec.pluginName}` : rec.source
+          blocks.push(`<referenced_skill name="${rec.name}" source="${srcLabel}">\n${body}\n</referenced_skill>`)
+          skills.push(rec.name)
+          totalBytes += body.length
+          continue
+        } catch {
+          /* ignore */
+        }
+      }
+
+      // 2) 其次匹配当前工作区内的文件（safeResolve 严防目录穿越与符号链接越界）
+      const relPath = token.replace(/\\/g, '/')
+      if (relPath.includes('/') || relPath.includes('.')) {
+        try {
+          const fc = await readFileContent(cwd, relPath)
+          if (fc.text !== null) {
+            const snippet =
+              fc.text.length > MAX_FILE_CHARS
+                ? `${fc.text.slice(0, MAX_FILE_CHARS)}\n…（已截断，共 ${fc.text.length} 字符，需要完整内容请调用 Read）`
+                : fc.text
+            blocks.push(`<referenced_file path="${fc.path}">\n${snippet}\n</referenced_file>`)
+            files.push(fc.path)
+            totalBytes += snippet.length
+          }
+        } catch {
+          /* 非文件路径或越界时静默跳过，交由模型按原文理解 */
+        }
+      }
+    }
+
+    if (blocks.length === 0) return { modelText: text, skills, files }
+    return {
+      displayText: text,
+      modelText: `${text}\n\n${blocks.join('\n\n')}`,
+      skills,
+      files,
+    }
   }
 
   /**

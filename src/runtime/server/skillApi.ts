@@ -39,6 +39,7 @@ export async function handleSkillsHttp(
       {
         name: record.name,
         source: record.source,
+        pluginName: record.pluginName,
         enabled: record.enabled,
         version: record.version,
         userInvocable: record.userInvocable,
@@ -56,6 +57,7 @@ export async function handleSkillsHttp(
       whenToUse: s.whenToUse,
       version: s.version,
       source: s.source,
+      pluginName: s.pluginName,
       userInvocable: s.userInvocable,
       disableModelInvocation: s.disableModelInvocation,
       enabled: s.enabled,

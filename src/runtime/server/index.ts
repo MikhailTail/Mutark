@@ -18,7 +18,7 @@ import { isPermissionMode } from '../permissions/mode.js'
 import type { ProviderConfig } from '../proxy/provider.js'
 import { PROVIDER_PRESETS } from '../proxy/presets.js'
 import { fetchModels, testConnection, type ProbeConfig } from '../proxy/probe.js'
-import { readTree, readFileContent, safeResolve } from './fsApi.js'
+import { readTree, readFileContent, safeResolve, searchFiles } from './fsApi.js'
 import { buildTrajectory } from './trajectory.js'
 import { parseSlash } from '../skills/command.js'
 import { handleSkillsHttp } from './skillApi.js'
@@ -384,6 +384,11 @@ function serverOptions(
       return handleProbe(req, corsHeaders, 'test')
     }
 
+    // --- 文件搜索（@ 引用菜单模糊查找工作区文件） ---
+    if (url.pathname === '/api/fs/search' && req.method === 'GET') {
+      return handleFsSearch(url, corsHeaders, mgr)
+    }
+
     // --- 文件树 ---
     if (url.pathname === '/api/fs/tree' && req.method === 'GET') {
       return handleFsTree(url, corsHeaders, mgr)
@@ -543,15 +548,59 @@ function serverOptions(
             }
             break
           }
-          if (slash) {
+          if (slash && slash.name.toLowerCase() === 'plan') {
+            mgr.setPermissionMode(sid, 'plan')
+            mgr.broadcast(sid, {
+              v: 1,
+              sessionId: sid,
+              seq: 0,
+              ts: Date.now(),
+              type: 'permission_mode_changed',
+              payload: { mode: 'plan' },
+            })
+            const task = slash.args.trim()
+            if (!task) {
+              mgr.emitNotice(sid, '已切换到计划模式（只读调研，方案需你审批后再执行）。', 'info')
+              break
+            }
+            const expanded = await mgr.expandInlineMentions(sid, task)
+            text = expanded.modelText
+            displayText = `/plan ${task}`
+          } else if (slash && slash.name.toLowerCase() === 'compact') {
+            const res = await mgr.compactSession(sid)
+            mgr.emitNotice(
+              sid,
+              res.ok
+                ? `上下文已压缩（节省约 ${res.savedChars ?? 0} 字符，摘要 ${res.summaryChars ?? 0} 字符）。`
+                : `无法压缩上下文：${res.reason ?? '未知原因'}`,
+              res.ok ? 'info' : 'error',
+            )
+            break
+          } else if (slash && slash.name.toLowerCase() === 'agents') {
+            const agents = mgr.listAgents()
+            const lines = agents.map(
+              a => `• @${a.agentType}（${a.readOnly ? '只读' : '可写'} · 模型：${a.modelOverride ?? '继承会话'}）— ${a.whenToUse}`,
+            )
+            mgr.emitNotice(sid, `可用内置子代理（对话中可用 @类型 指定偏好，或由主模型按需并行派发）：\n${lines.join('\n')}`, 'info')
+            break
+          } else if (slash) {
             const res = mgr.expandSkillCommand(sid, slash.name, slash.args)
             if ('error' in res) {
               mgr.emitNotice(sid, res.error, 'error')
               break
             }
-            text = res.modelText
+            const mentionArgs = slash.args ? await mgr.expandInlineMentions(sid, slash.args) : null
+            const extraBlocks =
+              mentionArgs && mentionArgs.modelText.length > slash.args.length
+                ? mentionArgs.modelText.slice(slash.args.length)
+                : ''
+            text = res.modelText + extraBlocks
             displayText = res.displayText
             skillMeta = res.skill
+          } else {
+            const expanded = await mgr.expandInlineMentions(sid, text)
+            text = expanded.modelText
+            if (expanded.displayText) displayText = expanded.displayText
           }
           // 首条用户消息自动作为会话标题（后端权威，重启/侧栏可见）
           const row = mgr.getIndexDb().getSession(sid)
@@ -854,6 +903,22 @@ async function handleTrajectory(url: URL, corsHeaders: Record<string, string>, m
     return json(data, 200, corsHeaders)
   } catch (err) {
     return json({ error: (err as Error).message }, 500, corsHeaders)
+  }
+}
+
+/** 工作区文件搜索（@ 引用菜单）：?sessionId=xxx&q=foo&limit=20 或 ?cwd=xxx&q=foo */
+async function handleFsSearch(url: URL, corsHeaders: Record<string, string>, mgr: SessionManager): Promise<Response> {
+  const sessionId = url.searchParams.get('sessionId') ?? ''
+  const cwdParam = url.searchParams.get('cwd') ?? ''
+  const cwd = (sessionId ? mgr.getSessionCwd(sessionId) : undefined) || cwdParam
+  if (!cwd) return json({ files: [] }, 200, corsHeaders)
+  const q = url.searchParams.get('q') ?? ''
+  const limit = Number(url.searchParams.get('limit') ?? 20)
+  try {
+    const files = await searchFiles(cwd, q, Number.isFinite(limit) ? limit : 20)
+    return json({ files }, 200, corsHeaders)
+  } catch (err) {
+    return json({ error: (err as Error).message, files: [] }, 400, corsHeaders)
   }
 }
 

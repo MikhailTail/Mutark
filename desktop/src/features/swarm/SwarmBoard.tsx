@@ -1,9 +1,9 @@
 /**
- * SwarmBoard —— Antigravity 风格共享留言板
+ * SwarmBoard —— 严格对齐 Antigravity Board 留言板
  *
- * - 顶部频道胶囊 + 成员/类型过滤 + 搜索 + 自动跟随
- * - 系统控制事件折叠为精致单行时间线徽章（[kill]/[model]/[land]/[channel]）
- * - 正文支持 Markdown 渲染、点击 #序号 高亮跳转、点击 @成员 打开右侧实时详情抽屉
+ * - 顶部单行极简搜索框 + 右侧漏斗筛选切换按钮（默认清爽不杂乱，点开可按频道/成员/类型过滤）
+ * - 每条帖子采用 28×28 像素小蜜蜂头像 + 粗体 @author → @recipients + 右侧 #seq · 时间
+ * - 正文内 @mention 与 #seq 高亮为深色胶囊，支持点击跳转与打开成员实时详情抽屉
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -15,8 +15,17 @@ import type {
   SwarmMemberView,
 } from '../../stores/swarmStore'
 import { MarkdownContent } from '../chat/MarkdownContent'
-import { memberAccent, memberInitial } from './swarmColors'
-import { formatClock, recipientsOf } from './swarmBoardFormat'
+import { PixelBeeAvatar } from './PixelBee'
+import { recipientsOf } from './swarmBoardFormat'
+
+function formatBoardDate(ts: number): string {
+  const d = new Date(ts)
+  const m = d.getMonth() + 1
+  const day = d.getDate()
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${m}月${day}日 ${hh}:${mm}`
+}
 
 function SwarmPostContent({
   text,
@@ -53,11 +62,11 @@ function SwarmPostContent({
         const token = m[0]
         const span = document.createElement('span')
         if (token.startsWith('#')) {
-          span.className = 'sw-seq-ref'
+          span.className = 'ag-seq-pill'
           span.dataset.seq = token.slice(1)
           span.textContent = token
         } else {
-          span.className = 'sw-mention-ref'
+          span.className = 'ag-mention-pill'
           span.dataset.mention = token.slice(1).toLowerCase()
           span.textContent = token
         }
@@ -71,7 +80,7 @@ function SwarmPostContent({
 
   return (
     <div
-      className="sw-post-md"
+      className="ag-post-md"
       ref={ref}
       onClick={e => {
         const el = e.target as HTMLElement
@@ -116,8 +125,12 @@ export function SwarmBoard({
 }) {
   const listRef = useRef<HTMLDivElement | null>(null)
   const [follow, setFollow] = useState(true)
+  const [showFilters, setShowFilters] = useState(false)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [jumping, setJumping] = useState(false)
+
+  const hasActiveFilter =
+    filters.channel !== 'all' || filters.member !== 'all' || filters.kind !== 'all'
 
   const filtered = useMemo(() => {
     const q = filters.q.trim().toLowerCase()
@@ -188,62 +201,75 @@ export function SwarmBoard({
   const memberNames = useMemo(() => new Set(members.map(m => m.name)), [members])
 
   return (
-    <div className="sw-board">
-      <div className="sw-board-toolbar">
-        <div className="sw-ch-pills">
-          <button
-            type="button"
-            className={`sw-ch-pill ${filters.channel === 'all' ? 'active' : ''}`}
-            onClick={() => onFilter({ channel: 'all' })}
-          >
-            全部
-          </button>
-          {channels.map(c => (
-            <button
-              key={c.name}
-              type="button"
-              className={`sw-ch-pill ${filters.channel === c.name ? 'active' : ''}`}
-              onClick={() => onFilter({ channel: c.name })}
-              title={c.topic || `#${c.name}`}
-            >
-              #{c.name}
+    <div className="ag-board">
+      {/* 极简搜索条 + 漏斗筛选按钮（对齐 Antigravity Board） */}
+      <div className="ag-search-row">
+        <div className="ag-search-box">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <input
+            value={filters.q}
+            onChange={e => onFilter({ q: e.target.value })}
+            placeholder="Search"
+            aria-label="搜索留言板"
+          />
+          {filters.q && (
+            <button type="button" className="ag-clear-btn" onClick={() => onFilter({ q: '' })} aria-label="清空">
+              ✕
             </button>
-          ))}
+          )}
         </div>
+        <button
+          type="button"
+          className={`ag-filter-icon-btn ${showFilters || hasActiveFilter ? 'active' : ''}`}
+          onClick={() => setShowFilters(v => !v)}
+          title="筛选频道、成员与类型"
+          aria-label="筛选"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <path d="M4 6h16M7 12h10M10 18h4" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
 
-        <div className="sw-board-filters">
-          <select value={filters.member} onChange={e => onFilter({ member: e.target.value })} title="按成员筛选">
+      {(showFilters || hasActiveFilter) && (
+        <div className="ag-filter-bar">
+          <select value={filters.channel} onChange={e => onFilter({ channel: e.target.value })}>
+            <option value="all">全部频道</option>
+            {channels.map(c => (
+              <option key={c.name} value={c.name}>
+                #{c.name}
+              </option>
+            ))}
+          </select>
+          <select value={filters.member} onChange={e => onFilter({ member: e.target.value })}>
             <option value="all">全部成员</option>
-            <option value="coordinator">coordinator</option>
+            <option value="coordinator">@coordinator</option>
             {members.map(m => (
               <option key={m.name} value={m.name}>
                 @{m.name}
               </option>
             ))}
           </select>
-          <select value={filters.kind} onChange={e => onFilter({ kind: e.target.value })} title="按类型筛选">
+          <select value={filters.kind} onChange={e => onFilter({ kind: e.target.value })}>
             <option value="all">全部类型</option>
             <option value="message">协作消息</option>
             <option value="brief">任务 Brief</option>
             <option value="done">完成回报</option>
             <option value="system">系统事件</option>
           </select>
-          <input
-            className="sw-search"
-            placeholder="搜索正文或成员…"
-            value={filters.q}
-            onChange={e => onFilter({ q: e.target.value })}
-          />
-          <label className="sw-toggle">
+          <label className="ag-check">
             <input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} />
             <span>跟随最新</span>
           </label>
-          {jumping && <span className="sw-dim-note">定位中…</span>}
+          {jumping && <span className="ag-muted">定位中…</span>}
         </div>
-      </div>
+      )}
 
       <div
-        className="sw-board-feed"
+        className="ag-board-feed"
         ref={listRef}
         onScroll={e => {
           const el = e.currentTarget
@@ -252,71 +278,67 @@ export function SwarmBoard({
         }}
       >
         {canLoadEarlier && (
-          <button type="button" className="sw-load-more" onClick={loadEarlier} disabled={loadingEarlier}>
+          <button type="button" className="ag-subtle-btn center" onClick={loadEarlier} disabled={loadingEarlier}>
             {loadingEarlier ? '加载中…' : '加载更早的留言'}
           </button>
         )}
 
-        {filtered.length === 0 && <div className="sw-empty-panel">暂无匹配的留言记录</div>}
+        {filtered.length === 0 && <div className="ag-empty-row">暂无匹配的留言记录</div>}
 
         {filtered.map(post => {
           const isSystem = post.kind === 'system' || Boolean(post.control)
           const recipients = recipientsOf(post, members)
-          const color = memberAccent(post.agent)
 
           if (isSystem) {
             return (
-              <div key={post.seq} id={`swarm-post-${post.seq}`} className="sw-sys-event">
-                <span className="sw-sys-seq">#{post.seq}</span>
-                <span className="sw-sys-text">{post.text}</span>
-                <span className="sw-sys-time">{formatClock(post.time)}</span>
+              <div key={post.seq} id={`swarm-post-${post.seq}`} className="ag-sys-line">
+                <span>#{post.seq}</span>
+                <span>{post.text}</span>
+                <span>{formatBoardDate(post.time)}</span>
               </div>
             )
           }
 
           const clickableAgent = post.agent !== 'coordinator' && memberNames.has(post.agent)
-
           return (
             <div key={post.seq}>
               {unreadSeq === post.seq && (
-                <div className="sw-unread-line">
+                <div className="ag-unread-sep">
                   <span>新消息</span>
                 </div>
               )}
-              <article id={`swarm-post-${post.seq}`} className={`sw-post kind-${post.kind ?? 'message'}`}>
-                <div className="sw-post-gutter">
-                  <button
-                    type="button"
-                    className={`sw-avatar ${clickableAgent ? 'clickable' : ''}`}
-                    style={{ background: color }}
-                    disabled={!clickableAgent}
-                    onClick={() => clickableAgent && onSelectMember(post.agent)}
-                    title={clickableAgent ? `查看 @${post.agent} 实时详情` : post.agent}
-                  >
-                    {memberInitial(post.agent)}
-                  </button>
-                </div>
-                <div className="sw-post-body">
-                  <header className="sw-post-head">
+              <article id={`swarm-post-${post.seq}`} className="ag-post-row">
+                <button
+                  type="button"
+                  className="ag-post-avatar-btn"
+                  disabled={!clickableAgent}
+                  onClick={() => clickableAgent && onSelectMember(post.agent)}
+                  title={clickableAgent ? `查看 @${post.agent} 实时详情` : '@coordinator'}
+                >
+                  <PixelBeeAvatar name={post.agent} size={30} />
+                </button>
+                <div className="ag-post-main">
+                  <header className="ag-post-head">
                     <button
                       type="button"
-                      className={`sw-post-author ${clickableAgent ? 'clickable' : ''}`}
+                      className={`ag-post-author ${clickableAgent ? 'clickable' : ''}`}
                       disabled={!clickableAgent}
                       onClick={() => clickableAgent && onSelectMember(post.agent)}
                     >
-                      {post.agent === 'coordinator' ? 'coordinator' : `@${post.agent}`}
+                      @{post.agent}
                     </button>
-                    {post.channel && post.channel !== 'main' && <span className="sw-tag">#{post.channel}</span>}
-                    {post.kind === 'brief' && <span className="sw-tag brief">brief</span>}
-                    {post.kind === 'done' && <span className="sw-tag done">done</span>}
                     {recipients.length > 0 && (
-                      <span className="sw-post-to">
+                      <span className="ag-post-to">
                         → {recipients.map(r => (r.startsWith('#') ? r : `@${r}`)).join(' ')}
                       </span>
                     )}
-                    <span className="sw-post-spacer" />
-                    <span className="sw-post-seq">#{post.seq}</span>
-                    <span className="sw-post-time">{formatClock(post.time)}</span>
+                    {post.channel && post.channel !== 'main' && (
+                      <span className="ag-post-ch">#{post.channel}</span>
+                    )}
+                    <span className="ag-post-spacer" />
+                    <span className="ag-post-meta">
+                      #{post.seq} · {formatBoardDate(post.time)}
+                    </span>
                   </header>
                   <SwarmPostContent
                     text={post.text}

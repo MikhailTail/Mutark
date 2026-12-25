@@ -1,103 +1,123 @@
 /**
- * SlashMenu —— 输入框 "/" 斜杠命令面板（悬浮在输入框上方）
+ * SlashMenu —— 输入框 "/" 斜杠命令面板（对齐 Antigravity）
  *
- * 候选包含内置命令（如 /swarm）与已启用且 userInvocable 的技能。
- * 键盘上下/Enter/Tab 选择，Esc 关闭。
+ * 严格区分两大分区：
+ *   1. 内置命令（/swarm /plan /compact /clear /agents）— 会话模式与动作控制
+ *   2. 工作流技能（userInvocable 技能）— 明确标注独立「项目/用户技能」与「插件 · <name>」来源
  */
 
 import { useEffect, useRef } from 'react'
-import type { SkillItem } from '../../api/client'
-import { IconSkill, IconSwarm } from '../../components/icons'
+import { IconBolt, IconChat, IconPlay, IconSkill, IconSwarm, IconUsers } from '../../components/icons'
+import type { SlashEntry } from './composerCommands'
+
+function commandIcon(entry: SlashEntry) {
+  if (entry.category === 'workflow') return <IconSkill size={14} />
+  switch (entry.name) {
+    case 'swarm':
+      return <IconSwarm size={14} />
+    case 'plan':
+      return <IconPlay size={14} />
+    case 'compact':
+      return <IconBolt size={14} />
+    case 'agents':
+      return <IconUsers size={14} />
+    default:
+      return <IconChat size={14} />
+  }
+}
 
 export function SlashMenu({
-  candidates,
+  entries,
   activeIndex,
   onPick,
   loading,
   error,
   query,
 }: {
-  candidates: SkillItem[]
+  entries: SlashEntry[]
   activeIndex: number
-  onPick: (item: SkillItem) => void
+  onPick: (entry: SlashEntry) => void
   loading?: boolean
   error?: string | null
   query?: string
 }) {
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
 
-  // 键盘上下切换高亮项时，自动将当前项滚动到可视区域内
   useEffect(() => {
     const el = itemRefs.current[activeIndex]
-    if (el) {
-      el.scrollIntoView({ block: 'nearest' })
-    }
-  }, [activeIndex, candidates.length])
+    if (el) el.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, entries.length])
+
+  const builtins = entries.filter(e => e.category === 'builtin')
+  const workflows = entries.filter(e => e.category === 'workflow')
+
+  let flatIdx = -1
+  const renderEntry = (entry: SlashEntry) => {
+    flatIdx += 1
+    const idx = flatIdx
+    return (
+      <button
+        key={entry.id}
+        ref={el => {
+          itemRefs.current[idx] = el
+        }}
+        type="button"
+        role="option"
+        aria-selected={idx === activeIndex}
+        className={`slash-item ${idx === activeIndex ? 'active' : ''}`}
+        onMouseDown={e => {
+          e.preventDefault()
+          onPick(entry)
+        }}
+      >
+        <span className="slash-item-icon">{commandIcon(entry)}</span>
+        <span className="slash-item-main">
+          <span className="slash-item-top">
+            <span className="slash-item-name">/{entry.name}</span>
+            {entry.hint && <span className="slash-item-hint">{entry.hint.replace(`/${entry.name}`, '').trim()}</span>}
+            {entry.badge && (
+              <span className={`slash-item-badge tone-${entry.badgeTone ?? 'neutral'}`}>{entry.badge}</span>
+            )}
+          </span>
+          <span className="slash-item-desc">{entry.description}</span>
+        </span>
+      </button>
+    )
+  }
 
   return (
-    <div className="slash-menu" role="listbox">
+    <div
+      className="slash-menu"
+      role="listbox"
+      aria-label="斜杠命令菜单"
+      onMouseDown={e => e.preventDefault()}
+    >
       <div className="slash-menu-head">
-        {loading
-          ? '正在加载命令与技能…'
-          : error
-            ? '技能加载失败'
-            : `命令与技能（↑↓ 选择 · Enter 确认 · Esc 关闭）${candidates.length > 0 ? ` · ${candidates.length}` : ''}`}
+        <span>/ 斜杠命令 · 模式与工作流</span>
+        <span className="slash-menu-kbd">↑↓ 选择 · Enter 确认 · 输入 @ 引用文件或技能</span>
       </div>
+
       {error && <div className="slash-menu-empty">{error}</div>}
-      {!error && loading && candidates.length === 0 && (
-        <div className="slash-menu-empty">正在扫描可用技能…</div>
-      )}
-      {!error && !loading && candidates.length === 0 && (
+      {!error && entries.length === 0 && (
         <div className="slash-menu-empty">
-          {query ? `未找到匹配「/${query}」的命令或技能` : '暂无可用技能（可在 设置 → 技能 中查看或启用）'}
+          {loading ? '正在加载工作流技能…' : `未找到匹配「/${query ?? ''}」的命令或工作流`}
         </div>
       )}
-      {candidates.length > 0 && (
+
+      {entries.length > 0 && (
         <div className="slash-menu-list">
-          {candidates.map((s, i) => {
-            const isSwarm = s.name === 'swarm'
-            return (
-              <button
-                key={s.name}
-                ref={el => {
-                  itemRefs.current[i] = el
-                }}
-                type="button"
-                role="option"
-                aria-selected={i === activeIndex}
-                className={`slash-item ${i === activeIndex ? 'active' : ''}`}
-                onMouseDown={e => {
-                  e.preventDefault()
-                  onPick(s)
-                }}
-              >
-                <span className="slash-item-icon">
-                  {isSwarm ? <IconSwarm size={14} /> : <IconSkill size={14} />}
-                </span>
-                <span className="slash-item-main">
-                  <span className="slash-item-name">
-                    /{s.name}
-                    {isSwarm && (
-                      <span
-                        style={{
-                          marginLeft: 6,
-                          fontSize: 10,
-                          padding: '1px 5px',
-                          borderRadius: 999,
-                          background: 'var(--accent-soft)',
-                          color: 'var(--accent)',
-                          fontWeight: 500,
-                        }}
-                      >
-                        内置
-                      </span>
-                    )}
-                  </span>
-                  <span className="slash-item-desc">{s.whenToUse || s.description || '（无描述）'}</span>
-                </span>
-              </button>
-            )
-          })}
+          {builtins.length > 0 && (
+            <>
+              <div className="slash-section-label">内置命令</div>
+              {builtins.map(renderEntry)}
+            </>
+          )}
+          {workflows.length > 0 && (
+            <>
+              <div className="slash-section-label">工作流技能（也可用 @ 随时引用）</div>
+              {workflows.map(renderEntry)}
+            </>
+          )}
         </div>
       )}
     </div>

@@ -15,7 +15,19 @@ export interface TreeNode {
   children?: TreeNode[]
 }
 
-const IGNORED = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '.turbo'])
+const IGNORED = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'dist-electron',
+  'dist-runtime',
+  'release',
+  '.wt',
+  'build',
+  '.next',
+  '.cache',
+  '.turbo',
+])
 
 function isOutsideRoot(relPath: string): boolean {
   return relPath === '..' || relPath.startsWith('..' + sep) || isAbsolute(relPath)
@@ -64,6 +76,71 @@ export async function readTree(root: string, rel = '.', maxDepth = 2): Promise<T
   // 目录在前，文件在后，各自按名排序
   nodes.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1))
   return nodes
+}
+
+export interface SearchFileHit {
+  path: string
+  name: string
+  type: 'file' | 'dir'
+}
+
+/** 轻量工作区文件模糊搜索（供 @ 引用菜单使用，限制遍历上限防大仓库卡顿） */
+export async function searchFiles(root: string, query: string, limit = 24): Promise<SearchFileHit[]> {
+  const base = await safeResolve(root, '.')
+  const q = query.trim().toLowerCase().replace(/\\/g, '/')
+  const maxHits = Math.min(50, Math.max(1, Number.isFinite(limit) ? Math.round(limit) : 24))
+  const MAX_VISITED = 1800
+  const MAX_DEPTH = 6
+
+  const hits: Array<{ item: SearchFileHit; score: number }> = []
+  const queue: Array<{ abs: string; rel: string; depth: number }> = [{ abs: base, rel: '', depth: 0 }]
+  let visited = 0
+
+  while (queue.length > 0 && visited < MAX_VISITED) {
+    const cur = queue.shift()!
+    let entries
+    try {
+      entries = await readdir(cur.abs, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      if (visited >= MAX_VISITED) break
+      if (IGNORED.has(e.name)) continue
+      if (e.name.startsWith('.') && e.name !== '.env' && e.name !== '.mutark') continue
+      visited++
+      const rel = cur.rel ? `${cur.rel}/${e.name}` : e.name
+      const isDir = e.isDirectory()
+      const lowerRel = rel.toLowerCase()
+      const lowerName = e.name.toLowerCase()
+
+      if (!q) {
+        if (!isDir) {
+          hits.push({ item: { path: rel, name: e.name, type: 'file' }, score: cur.depth * 10 })
+        }
+      } else {
+        let score = -1
+        if (lowerName === q || lowerRel === q) score = 0
+        else if (lowerName.startsWith(q)) score = 10 + cur.depth
+        else if (lowerRel.startsWith(q)) score = 20 + cur.depth
+        else if (lowerName.includes(q)) score = 30 + cur.depth
+        else if (lowerRel.includes(q)) score = 40 + cur.depth
+        if (score >= 0) {
+          hits.push({
+            item: { path: rel, name: e.name, type: isDir ? 'dir' : 'file' },
+            score: score + (isDir ? 5 : 0),
+          })
+        }
+      }
+
+      if (isDir && cur.depth + 1 < MAX_DEPTH) {
+        queue.push({ abs: join(cur.abs, e.name), rel, depth: cur.depth + 1 })
+      }
+    }
+  }
+
+  hits.sort((a, b) => a.score - b.score || a.item.path.length - b.item.path.length || a.item.path.localeCompare(b.item.path))
+  return hits.slice(0, maxHits).map(h => h.item)
 }
 
 export interface FileContent {

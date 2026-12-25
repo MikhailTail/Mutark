@@ -528,12 +528,34 @@ export interface SkillItem {
   whenToUse?: string
   version?: string
   source: string
+  pluginName?: string
   userInvocable: boolean
   disableModelInvocation: boolean
   enabled: boolean
   estTokens: number
   shadowedBy?: string
   dir?: string
+}
+
+export interface WorkspaceFileHit {
+  path: string
+  name: string
+  type: 'file' | 'dir'
+}
+
+export async function searchWorkspaceFiles(
+  baseUrl: string,
+  opts: { sessionId?: string | null; cwd?: string; q: string; limit?: number },
+): Promise<WorkspaceFileHit[]> {
+  const qs = new URLSearchParams()
+  if (opts.sessionId) qs.set('sessionId', opts.sessionId)
+  if (opts.cwd) qs.set('cwd', opts.cwd)
+  qs.set('q', opts.q)
+  if (opts.limit) qs.set('limit', String(opts.limit))
+  const res = await authFetch(`${baseUrl}/api/fs/search?${qs}`)
+  if (!res.ok) return []
+  const data = (await res.json()) as { files?: WorkspaceFileHit[] }
+  return data.files ?? []
 }
 
 export async function fetchSkills(baseUrl: string, cwd: string): Promise<SkillItem[]> {

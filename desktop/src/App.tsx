@@ -12,7 +12,9 @@ import {
   createSession,
   forkSessionApi,
   uploadAttachmentFile,
+  searchWorkspaceFiles,
   type ProviderInput,
+  type WorkspaceFileHit,
   listSessions,
   restoreSession,
   setRuntimeBaseUrl,
@@ -33,6 +35,17 @@ import { PlanApprovalDialog } from './features/chat/PlanApprovalDialog'
 import { MCP_APP_ATTACH_EVENT, type McpAppAttachDetail } from './features/chat/mcpAppProtocol'
 import { RichSelect, type RichOption } from './features/chat/RichSelect'
 import { SlashMenu } from './features/chat/SlashMenu'
+import { MentionMenu } from './features/chat/MentionMenu'
+import {
+  buildMentionEntries,
+  buildSlashEntries,
+  detectMentionTrigger,
+  detectSlashTrigger,
+  replaceTriggerSpan,
+  type MentionEntry,
+  type SlashEntry,
+  type TriggerSpan,
+} from './features/chat/composerCommands'
 import { ComposerPlusMenu } from './features/chat/ComposerPlusMenu'
 import { useSkillStore } from './stores/skillStore'
 import { useScheduledStore } from './stores/scheduledStore'
@@ -102,6 +115,11 @@ export function App() {
   /** "/" 斜杠命令面板：query 为 / 后的过滤词，null 表示关闭 */
   const [slashQuery, setSlashQuery] = useState<string | null>(null)
   const [slashIdx, setSlashIdx] = useState(0)
+  /** "@" 上下文引用面板（技能 / 文件 / 子代理或 Swarm 成员） */
+  const [mentionSpan, setMentionSpan] = useState<TriggerSpan | null>(null)
+  const [mentionIdx, setMentionIdx] = useState(0)
+  const [mentionFiles, setMentionFiles] = useState<WorkspaceFileHit[]>([])
+  const [mentionLoadingFiles, setMentionLoadingFiles] = useState(false)
   /** 当前引用的技能（选中后以 @技能 chip 嵌入输入框，发送时前置 /技能名） */
   const [activeSkill, setActiveSkill] = useState<string | null>(null)
   /** 待发送附件：图片读取 dataUrl 供缩略图/视觉模型，其余文件保留原始 File 流式上传（防大文件黑屏崩溃） */
@@ -1123,13 +1141,21 @@ export function App() {
     }
   }, [])
 
-  const send = () => {
+  const send = (overrideText?: string) => {
     const sock = activeSock()
-    const skill = activeSkill
-    const raw = input.trim()
-    const atts = files
+    const explicitText = typeof overrideText === 'string' ? overrideText : undefined
+    const skill = explicitText !== undefined ? null : activeSkill
+    const raw = (explicitText !== undefined ? explicitText : input).trim()
+    const atts = explicitText !== undefined ? [] : files
     if (!activeId || !sock) return
     if (!raw && atts.length === 0 && !skill) return
+    if (raw === '/clear' && atts.length === 0 && !skill) {
+      setInput('')
+      setSlashQuery(null)
+      setMentionSpan(null)
+      void connect(activeCwd)
+      return
+    }
     const text = skill ? (raw ? `/${skill} ${raw}` : `/${skill}`) : raw
 
     const st = useSessionStore.getState()
@@ -1142,6 +1168,7 @@ export function App() {
     setInput('')
     setFiles([])
     setSlashQuery(null)
+    setMentionSpan(null)
     setActiveSkill(null)
 
     const sid = activeId
@@ -1188,71 +1215,132 @@ export function App() {
     if (baseUrl) void useSkillStore.getState().load(baseUrl, activeCwd)
   }, [baseUrl, runtimeToken, activeCwd])
 
-  /** 输入变化：检测以 / 开头且无空格 → 打开斜杠命令面板 */
-  const onInputChange = (value: string) => {
+  /** 输入变化：分别检测行首 "/"（命令与工作流）与任意位置 "@"（文件/技能/成员引用） */
+  const onInputChange = (value: string, caretOverride?: number) => {
     setInput(value)
-    const m = /^\/([^\s]*)$/.exec(value)
-    if (m) {
-      setSlashQuery(m[1] ?? '')
+    const caret = caretOverride ?? composerInputRef.current?.selectionStart ?? value.length
+    const slash = detectSlashTrigger(value, caret)
+    if (slash) {
+      setSlashQuery(slash.query)
       setSlashIdx(0)
+      setMentionSpan(null)
       const sk = useSkillStore.getState()
       if (baseUrl) {
         if (!sk.loaded || sk.cwd !== activeCwd || sk.error) void sk.load(baseUrl, activeCwd)
         else if (sk.skills.length === 0 && !sk.loading) void sk.reload()
       }
+      return
+    }
+    setSlashQuery(null)
+
+    const mention = detectMentionTrigger(value, caret)
+    if (mention) {
+      setMentionSpan(mention)
+      setMentionIdx(0)
+      const sk = useSkillStore.getState()
+      if (baseUrl && (!sk.loaded || sk.cwd !== activeCwd)) void sk.load(baseUrl, activeCwd)
     } else {
-      setSlashQuery(null)
+      setMentionSpan(null)
     }
   }
+
+  // "@" 面板打开时防抖搜索当前工作区文件
+  useEffect(() => {
+    if (!mentionSpan || !baseUrl) {
+      setMentionLoadingFiles(false)
+      return
+    }
+    let cancelled = false
+    setMentionLoadingFiles(true)
+    const timer = window.setTimeout(() => {
+      void searchWorkspaceFiles(baseUrl, { sessionId: activeId, cwd: activeCwd, q: mentionSpan.query, limit: 14 })
+        .then(hits => {
+          if (!cancelled) setMentionFiles(hits)
+        })
+        .catch(() => {
+          if (!cancelled) setMentionFiles([])
+        })
+        .finally(() => {
+          if (!cancelled) setMentionLoadingFiles(false)
+        })
+    }, 80)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [mentionSpan?.query, Boolean(mentionSpan), baseUrl, activeId, activeCwd])
 
   const skillSkills = useSkillStore(s => s.skills)
   const skillLoading = useSkillStore(s => s.loading)
   const skillError = useSkillStore(s => s.error)
-  const slashCandidates = useMemo(() => {
-    if (slashQuery === null) return []
-    const q = slashQuery.toLowerCase()
-    const swarmBuiltin = {
-      name: 'swarm',
-      description: '启动多 Agent Swarm 协作群（共享留言板、角色分工与隔离工作区）',
-      whenToUse: '输入 /swarm <协作目标> 开启多 Agent Swarm 模式（仅用户手动触发）',
-      source: 'builtin',
-      enabled: true,
-      userInvocable: true,
-      disableModelInvocation: true,
-      estTokens: 0,
-    }
-    const includeSwarm = !q || 'swarm'.startsWith(q) || '协作群'.includes(q)
-    const invocable = skillSkills.filter(s => s.enabled && s.userInvocable)
-    if (!q) return [swarmBuiltin, ...invocable]
-    const prefixHits: typeof invocable = []
-    const subHits: typeof invocable = []
-    for (const s of invocable) {
-      const lower = s.name.toLowerCase()
-      const short = lower.includes(':') ? lower.split(':')[1] ?? '' : ''
-      if (lower.startsWith(q) || (short && short.startsWith(q))) prefixHits.push(s)
-      else if (lower.includes(q) || (s.description && s.description.toLowerCase().includes(q))) subHits.push(s)
-    }
-    return [...(includeSwarm ? [swarmBuiltin] : []), ...prefixHits, ...subHits]
-  }, [slashQuery, skillSkills])
+  const slashEntries = useMemo(
+    () => (slashQuery === null ? [] : buildSlashEntries(slashQuery, skillSkills, { inActiveChat: true })),
+    [slashQuery, skillSkills],
+  )
+  const swarmMemberList = useMemo(() => Object.values(swarmBucket.members), [swarmBucket.members])
+  const mentionEntries = useMemo(
+    () =>
+      mentionSpan
+        ? buildMentionEntries({
+            query: mentionSpan.query,
+            skills: skillSkills,
+            files: mentionFiles,
+            swarmMembers: swarmMemberList,
+            isSwarmMode,
+          })
+        : [],
+    [mentionSpan, skillSkills, mentionFiles, swarmMemberList, isSwarmMode],
+  )
 
-  /** 选中某技能或内置命令：/swarm 直接回填命令前缀供输入目标，普通技能以 @技能 chip 嵌入 */
-  const pickSkill = (name: string) => {
-    if (name === 'swarm') {
+  /** 选中 "/" 菜单项：内置前缀命令回填、动作命令直发、工作流技能嵌入 chip */
+  const pickSlashEntry = (entry: SlashEntry) => {
+    setSlashQuery(null)
+    if (entry.behavior === 'run') {
+      if (entry.name === 'clear') {
+        setInput('')
+        void connect(activeCwd)
+      } else {
+        send(`/${entry.name}`)
+      }
+      return
+    }
+    if (entry.behavior === 'prefix') {
+      const prefix = `/${entry.name} `
       setActiveSkill(null)
-      setInput('/swarm ')
-      setSlashQuery(null)
+      setInput(prefix)
       requestAnimationFrame(() => {
         const el = composerInputRef.current
         if (el) {
           el.focus()
-          el.setSelectionRange(7, 7)
+          el.setSelectionRange(prefix.length, prefix.length)
         }
       })
       return
     }
-    setActiveSkill(name)
+    setActiveSkill(entry.name)
     setInput('')
+  }
+
+  /** 选中 "@" 引用项：在光标位置插入 @路径 / @技能名 / @角色 */
+  const pickMentionEntry = (entry: MentionEntry) => {
+    if (!mentionSpan) return
+    const { value, caret } = replaceTriggerSpan(input, mentionSpan, entry.insertText)
+    setInput(value)
+    setMentionSpan(null)
+    requestAnimationFrame(() => {
+      const el = composerInputRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(caret, caret)
+      }
+    })
+  }
+
+  /** 供 + 菜单选中技能：直接以 @技能名 插入（或置入 chip） */
+  const pickSkill = (name: string) => {
+    setActiveSkill(name)
     setSlashQuery(null)
+    setMentionSpan(null)
   }
 
   const stop = () => {
@@ -2037,7 +2125,7 @@ export function App() {
                 ref={composerInputRef}
                 className="composer-input"
                 value={input}
-                onChange={e => onInputChange(e.target.value)}
+                onChange={e => onInputChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
                 onPaste={e => {
                   const pasted = Array.from(e.clipboardData.files)
                   if (pasted.length > 0) {
@@ -2045,29 +2133,55 @@ export function App() {
                     addFiles(pasted)
                   }
                 }}
-                onBlur={() => setSlashQuery(null)}
+                onBlur={() => {
+                  setSlashQuery(null)
+                  setMentionSpan(null)
+                }}
                 onKeyDown={e => {
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return
-                  // 斜杠面板打开时优先处理键盘
-                  if (slashQuery !== null && slashCandidates.length > 0) {
+                  // "/" 斜杠命令面板优先处理键盘
+                  if (slashQuery !== null && slashEntries.length > 0) {
                     if (e.key === 'ArrowDown') {
                       e.preventDefault()
-                      setSlashIdx(i => (i + 1) % slashCandidates.length)
+                      setSlashIdx(i => (i + 1) % slashEntries.length)
                       return
                     }
                     if (e.key === 'ArrowUp') {
                       e.preventDefault()
-                      setSlashIdx(i => (i - 1 + slashCandidates.length) % slashCandidates.length)
+                      setSlashIdx(i => (i - 1 + slashEntries.length) % slashEntries.length)
                       return
                     }
                     if (e.key === 'Enter' || e.key === 'Tab') {
                       e.preventDefault()
-                      pickSkill(slashCandidates[slashIdx]?.name ?? slashCandidates[0]!.name)
+                      pickSlashEntry(slashEntries[slashIdx] ?? slashEntries[0]!)
                       return
                     }
                     if (e.key === 'Escape') {
                       e.preventDefault()
                       setSlashQuery(null)
+                      return
+                    }
+                  }
+                  // "@" 引用面板优先处理键盘
+                  if (mentionSpan !== null && mentionEntries.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      setMentionIdx(i => (i + 1) % mentionEntries.length)
+                      return
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setMentionIdx(i => (i - 1 + mentionEntries.length) % mentionEntries.length)
+                      return
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      e.preventDefault()
+                      pickMentionEntry(mentionEntries[mentionIdx] ?? mentionEntries[0]!)
+                      return
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setMentionSpan(null)
                       return
                     }
                   }
@@ -2077,17 +2191,26 @@ export function App() {
                     if (!e.repeat) send()
                   }
                 }}
-                placeholder={isRunning || session.queue.paused ? 'Enter 加入队列，Shift+Enter 换行' : '描述你要做的事…（Enter 发送，Shift+Enter 换行；输入 / 选择技能）'}
+                placeholder={isRunning || session.queue.paused ? 'Enter 加入队列，Shift+Enter 换行' : '描述你要做的事…（输入 / 执行命令如 /swarm，输入 @ 引用文件或技能）'}
                 disabled={!connected && !(activeId && socketsRef.current.has(activeId))}
               />
               {slashQuery !== null && (
                 <SlashMenu
-                  candidates={slashCandidates}
+                  entries={slashEntries}
                   activeIndex={slashIdx}
-                  onPick={s => pickSkill(s.name)}
+                  onPick={pickSlashEntry}
                   loading={skillLoading}
                   error={skillError}
                   query={slashQuery}
+                />
+              )}
+              {mentionSpan !== null && (
+                <MentionMenu
+                  entries={mentionEntries}
+                  activeIndex={mentionIdx}
+                  onPick={pickMentionEntry}
+                  loadingFiles={mentionLoadingFiles}
+                  query={mentionSpan.query}
                 />
               )}
               {/* 底部工具栏（cc-haha 排版）：左 + 菜单，右侧权限胶囊 / 上下文圆环 / 模型 / 推理 / 方形发送 */}
@@ -2242,7 +2365,7 @@ export function App() {
                 />
                 <button
                   className={`composer-send ${isRunning ? 'stop' : 'send'}`}
-                  onClick={isRunning ? stop : send}
+                  onClick={isRunning ? stop : () => send()}
                   disabled={!connected || (!isRunning && !input.trim() && files.length === 0 && !activeSkill)}
                   title={isRunning ? '停止当前任务' : '发送'}
                   aria-label={isRunning ? '停止' : '发送'}

@@ -1052,6 +1052,34 @@ export class SessionRunner {
     }
   }
 
+  /** 立即手动压缩当前会话上下文（供 /compact 内置命令调用） */
+  async compactNow(): Promise<{ ok: boolean; reason?: string; savedChars?: number; summaryChars?: number }> {
+    if (this.running) return { ok: false, reason: '当前正在生成中，请等待本回合结束后再压缩上下文' }
+    if (!this.opts.summarize) return { ok: false, reason: '当前会话未配置摘要器' }
+    if (this.messages.length < 4) return { ok: false, reason: '对话历史较短，无需压缩' }
+    this.enqueueEmit('status', { status: 'compacting' })
+    try {
+      const before = this.estimateUsedTokens()
+      const res = await compactHistory(this.messages, this.opts.summarize)
+      if (!res.changed) return { ok: false, reason: '当前历史不足以进一步压缩' }
+      const after = estimateTokens(res.messages)
+      if (after >= before) return { ok: false, reason: '摘要未缩小上下文体积，已保留原历史' }
+      this.messages = res.messages
+      this.lastInputTokens = 0
+      this.lastEstimateAtRequest = 0
+      const summaryChars =
+        res.messages[0]?.content.reduce((n, b) => n + (b.type === 'text' ? b.text.length : 0), 0) ?? 0
+      this.enqueueEmit('context_compacted', { savedChars: res.savedChars, summaryChars })
+      this.emitContextUsage()
+      return { ok: true, savedChars: res.savedChars, summaryChars }
+    } catch (err) {
+      return { ok: false, reason: (err as Error).message }
+    } finally {
+      this.enqueueEmit('status', { status: 'done' })
+      await this.emitChain.catch(() => {})
+    }
+  }
+
   /** 把一次事件发射追加到串行链，保证 seq 顺序与落盘完成；内部隔离异常防止毒化整条链 */
   private enqueueEmit(type: MutarkEvent['type'], payload: unknown): void {
     this.emitChain = this.emitChain
