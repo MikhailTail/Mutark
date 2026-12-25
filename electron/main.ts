@@ -17,10 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { extractAppOrigin, isTrustedAppUrl, MUTARK_APP_ORIGIN } from './origin'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
-/** 打包/本地构建前端使用的自定义安全源，替代 file:// (Origin: null) 以彻底关闭 CORS/WS 对 null 源的放行 */
-const MUTARK_APP_ORIGIN = 'mutark://app'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -43,6 +42,8 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 /** 真正退出时置位，让窗口 close 放行 */
 let isQuitting = false
+/** 首次升级从旧 file:// 源迁移 localStorage 期间，防止临时隐藏窗口关闭触发 window-all-closed 退出应用 */
+let isMigrating = false
 /** runtime 异常退出后的自动重启次数（正常退出/主动杀死不计入） */
 let runtimeRestarts = 0
 const MAX_RUNTIME_RESTARTS = 3
@@ -50,11 +51,8 @@ const MAX_RUNTIME_RESTARTS = 3
 /** 当前允许承载主窗口的受信任应用源 */
 function getTrustedAppOrigin(): string {
   if (process.env.MUTARK_DEV_URL) {
-    try {
-      return new URL(process.env.MUTARK_DEV_URL).origin
-    } catch {
-      /* ignore invalid dev url */
-    }
+    const devOrigin = extractAppOrigin(process.env.MUTARK_DEV_URL)
+    if (devOrigin && devOrigin !== 'null') return devOrigin
   }
   return MUTARK_APP_ORIGIN
 }
@@ -63,11 +61,7 @@ function getTrustedAppOrigin(): string {
 function isTrustedSenderFrame(frame: WebFrameMain | null): boolean {
   if (!frame || !mainWindow || mainWindow.isDestroyed()) return false
   if (frame !== mainWindow.webContents.mainFrame) return false
-  try {
-    return new URL(frame.url).origin === getTrustedAppOrigin()
-  } catch {
-    return false
-  }
+  return isTrustedAppUrl(frame.url, getTrustedAppOrigin())
 }
 
 /** 校验是否为合法的本机已存在目录（禁止传 .exe/.bat/.lnk 或 UNC 路径给 shell.openPath） */
@@ -487,9 +481,7 @@ app.on('web-contents-created', (_event, contents) => {
 
   contents.on('will-navigate', (event, navUrl) => {
     if (mainWindow && !mainWindow.isDestroyed() && contents === mainWindow.webContents) {
-      try {
-        if (new URL(navUrl).origin !== getTrustedAppOrigin()) event.preventDefault()
-      } catch {
+      if (!isTrustedAppUrl(navUrl, getTrustedAppOrigin())) {
         event.preventDefault()
       }
       return
@@ -501,6 +493,98 @@ app.on('web-contents-created', (_event, contents) => {
     }
   })
 })
+
+/**
+ * 一次性自动迁移旧版（file:// 源）localStorage 中的全部 mutark.* 设置到新源 mutark://app。
+ * 老用户升级安装后，原有供应商配置、模型选择、主题、标签顺序等可无缝保留。
+ */
+async function migrateLegacyFileOriginStorage(): Promise<void> {
+  if (process.env.MUTARK_DEV_URL) return
+  const userData = app.getPath('userData')
+  const markerPath = join(userData, 'migrated-file-origin-ls.json')
+  if (existsSync(markerPath)) return
+
+  const tmpHtml = join(userData, '_migrate_file_ls.html')
+  let hiddenWin: BrowserWindow | null = null
+  isMigrating = true
+  try {
+    writeFileSync(tmpHtml, '<!doctype html><meta charset="utf-8">', 'utf-8')
+    hiddenWin = new BrowserWindow({
+      show: false,
+      skipTaskbar: true,
+      width: 100,
+      height: 100,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    await hiddenWin.loadURL(pathToFileURL(tmpHtml).toString())
+    const legacy = (await hiddenWin.webContents.executeJavaScript(`(() => {
+      const out = {};
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('mutark.')) {
+            const v = localStorage.getItem(k);
+            if (v !== null) out[k] = v;
+          }
+        }
+      } catch {}
+      return out;
+    })()`)) as Record<string, string>
+
+    const legacyKeys = legacy && typeof legacy === 'object' ? Object.keys(legacy) : []
+    let written = 0
+    if (legacyKeys.length > 0) {
+      await hiddenWin.loadURL(`${MUTARK_APP_ORIGIN}/__mutark_migrate__`)
+      const payload = JSON.stringify(legacy)
+      written = (await hiddenWin.webContents.executeJavaScript(`((src) => {
+        let curProvidersEmpty = true;
+        try {
+          const raw = localStorage.getItem('mutark.providers');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.providers) && parsed.providers.length > 0) {
+              curProvidersEmpty = false;
+            }
+          }
+        } catch {}
+        let count = 0;
+        for (const [k, v] of Object.entries(src)) {
+          if (typeof v !== 'string') continue;
+          const existing = localStorage.getItem(k);
+          if (existing === null || curProvidersEmpty) {
+            localStorage.setItem(k, v);
+            count++;
+          }
+        }
+        return count;
+      })(${payload})`)) as number
+      console.log(`[mutark] migrated ${written}/${legacyKeys.length} localStorage keys from file:// to ${MUTARK_APP_ORIGIN}`)
+    }
+    writeFileSync(
+      markerPath,
+      JSON.stringify({ migratedAt: Date.now(), found: legacyKeys.length, written }, null, 2) + '\n',
+      'utf-8',
+    )
+  } catch (err) {
+    console.error('[mutark] 迁移旧版 localStorage 失败（下次启动将自动重试）:', err)
+  } finally {
+    try {
+      if (hiddenWin && !hiddenWin.isDestroyed()) hiddenWin.destroy()
+    } catch {
+      /* ignore */
+    }
+    try {
+      rmSync(tmpHtml, { force: true })
+    } catch {
+      /* ignore */
+    }
+    isMigrating = false
+  }
+}
 
 app.whenReady().then(async () => {
   // 非主实例（二次启动）：不初始化窗口/runtime，直接退出
@@ -516,12 +600,7 @@ app.whenReady().then(async () => {
       !!mainWindow &&
       !mainWindow.isDestroyed() &&
       webContents === mainWindow.webContents
-    let originOk = false
-    try {
-      originOk = new URL(details.requestingUrl || webContents.getURL()).origin === trustedOrigin
-    } catch {
-      originOk = false
-    }
+    const originOk = isTrustedAppUrl(details.requestingUrl || webContents.getURL(), trustedOrigin)
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
     const audioOnly = !mediaTypes || (mediaTypes.length > 0 && mediaTypes.every(t => t === 'audio'))
     if (isMainApp && originOk && permission === 'media' && audioOnly) {
@@ -540,6 +619,12 @@ app.whenReady().then(async () => {
       const u = new URL(request.url)
       if (u.hostname !== 'app') return new Response('Forbidden', { status: 403 })
       let relPath = decodeURIComponent(u.pathname)
+      if (relPath === '/__mutark_migrate__') {
+        return new Response('<!doctype html><meta charset="utf-8">', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      }
       if (!relPath || relPath === '/') relPath = '/index.html'
       const abs = resolve(distDir, relPath.replace(/^\/+/, ''))
       if (abs !== distDir && !abs.startsWith(distDir + sep)) {
@@ -624,6 +709,7 @@ app.whenReady().then(async () => {
     console.error('[mutark] runtime 启动失败:', err)
   }
 
+  await migrateLegacyFileOriginStorage()
   await createWindow()
   createTray()
 
@@ -657,6 +743,7 @@ function createTray(): void {
 }
 
 app.on('window-all-closed', () => {
+  if (isMigrating) return
   // 有托盘常驻时不退出；仅当关闭行为=直接退出（无托盘需求）且非 macOS 时退出
   if (process.platform === 'darwin') return
   if (isQuitting || loadCloseAction() === 'quit') {
