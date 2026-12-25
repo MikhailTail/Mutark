@@ -50,6 +50,27 @@ export interface AgentChatItem {
   input?: Record<string, unknown>
 }
 
+export interface AgentLiveState {
+  phase?: string
+  streamingText: string
+  streamingThinking: number
+  activeToolUseId?: string
+  toolStartedAt: Record<string, number>
+  toolPreviews: Record<string, string>
+  updatedAt: number
+}
+
+export interface AgentActivityInput {
+  agentId: string
+  kind: 'phase' | 'text_delta' | 'thinking_delta' | 'tool_started' | 'tool_preview'
+  phase?: string
+  delta?: string
+  toolUseId?: string
+  input?: Record<string, unknown>
+  preview?: string
+  startedAt?: number
+}
+
 /** 一个成员可连续接单或被唤醒。卡片只订阅本次派发期间的记录。 */
 export interface AgentRun {
   agent: AgentNode
@@ -62,6 +83,7 @@ export interface TeamBucket {
   comms: CommEntry[]
   tasks: Record<string, BoardTask>
   agentMessages: Record<string, AgentChatItem[]>
+  liveByAgent: Record<string, AgentLiveState>
 }
 
 export const EMPTY_TEAM_BUCKET: TeamBucket = Object.freeze({
@@ -70,9 +92,20 @@ export const EMPTY_TEAM_BUCKET: TeamBucket = Object.freeze({
   comms: Object.freeze([]) as unknown as CommEntry[],
   tasks: Object.freeze({}) as Record<string, BoardTask>,
   agentMessages: Object.freeze({}) as Record<string, AgentChatItem[]>,
+  liveByAgent: Object.freeze({}) as Record<string, AgentLiveState>,
 })
 
 const EMPTY_AGENT_MESSAGES: AgentChatItem[] = []
+
+function emptyLiveState(): AgentLiveState {
+  return {
+    streamingText: '',
+    streamingThinking: 0,
+    toolStartedAt: {},
+    toolPreviews: {},
+    updatedAt: Date.now(),
+  }
+}
 
 export function agentRunForItem(bucket: TeamBucket, item: ChatItem): AgentRun | undefined {
   if (item.kind !== 'tool_call' || item.toolName !== 'Agent' || !item.toolUseId) return undefined
@@ -80,7 +113,7 @@ export function agentRunForItem(bucket: TeamBucket, item: ChatItem): AgentRun | 
 }
 
 /** 折叠独立结果事件，按调用 ID 配对并保留未匹配的结果，追加消息不改变旧行的键。 */
-export function agentChatItems(items: AgentChatItem[]): ChatItem[] {
+export function agentChatItems(items: AgentChatItem[], live?: AgentLiveState): ChatItem[] {
   const pending = new Map<string, ChatItem>()
   const out: ChatItem[] = []
   for (const [index, message] of items.entries()) {
@@ -90,12 +123,23 @@ export function agentChatItems(items: AgentChatItem[]): ChatItem[] {
       const call = toolUseId && pending.get(toolUseId)
       if (call && toolUseId) {
         call.result = { content: text ?? '', isError: !!message.isError }
+        call.preview = undefined
         pending.delete(toolUseId)
       } else out.push({ id, kind: 'system', text })
       continue
     }
     if (kind === 'user') pending.clear()
-    const row: ChatItem = { ...message, kind, id }
+    const row: ChatItem = {
+      ...message,
+      kind,
+      id,
+      ...(kind === 'tool_call' && toolUseId && live?.toolStartedAt[toolUseId] != null
+        ? { startedAt: live.toolStartedAt[toolUseId] }
+        : {}),
+      ...(kind === 'tool_call' && toolUseId && live?.toolPreviews[toolUseId]
+        ? { preview: live.toolPreviews[toolUseId] }
+        : {}),
+    }
     if (kind === 'tool_call' && toolUseId) pending.set(toolUseId, row)
     out.push(row)
   }
@@ -103,7 +147,7 @@ export function agentChatItems(items: AgentChatItem[]): ChatItem[] {
 }
 
 function newTeamBucket(): TeamBucket {
-  return { runs: new Map(), agents: {}, comms: [], tasks: {}, agentMessages: {} }
+  return { runs: new Map(), agents: {}, comms: [], tasks: {}, agentMessages: {}, liveByAgent: {} }
 }
 
 interface TeamState {
@@ -113,6 +157,7 @@ interface TeamState {
   addComm: (sessionId: string, c: CommEntry) => void
   upsertTask: (sessionId: string, t: BoardTask) => void
   addAgentMessage: (sessionId: string, agentId: string, item: AgentChatItem) => void
+  applyAgentActivity: (sessionId: string, act: AgentActivityInput) => void
   resetSession: (sessionId: string) => void
   removeSession: (sessionId: string) => void
   resetAll: () => void
@@ -175,9 +220,15 @@ export const useTeamStore = create<TeamState>((set, get) => {
           detail: detail ?? (status === prev.status ? prev.detail : undefined),
           runKey: terminal ? undefined : key,
         }
-        // 终态后切断路由，后续自动唤醒和团队页跟进只写入完整历史。
+        // 终态后切断路由，后续自动唤醒和团队页跟进只写入完整历史，并清理瞬态流式缓存
         const runs = key && run ? new Map(b.runs).set(key, { ...run, agent }) : b.runs
-        return { ...b, runs, agents: { ...b.agents, [agentId]: agent } }
+        let liveByAgent = b.liveByAgent
+        if (terminal && b.liveByAgent[agentId]) {
+          const nextLive = { ...b.liveByAgent }
+          delete nextLive[agentId]
+          liveByAgent = nextLive
+        }
+        return { ...b, runs, liveByAgent, agents: { ...b.agents, [agentId]: agent } }
       }),
 
     addComm: (sessionId, c) => updateBucket(sessionId, b => ({ ...b, comms: [...b.comms, c] })),
@@ -193,7 +244,75 @@ export const useTeamStore = create<TeamState>((set, get) => {
           ? new Map(b.runs).set(key, { ...run, messages: [...run.messages, item] })
           : b.runs
         const history = [...(b.agentMessages[agentId] ?? []), item]
-        return { ...b, runs, agentMessages: { ...b.agentMessages, [agentId]: history } }
+        // 定稿正文或工具结果到达时清理对应的瞬态流式文本与输出预览
+        let liveByAgent = b.liveByAgent
+        const curLive = b.liveByAgent[agentId]
+        if (curLive) {
+          if (item.kind === 'assistant_text' || item.kind === 'tool_call') {
+            if (curLive.streamingText || curLive.streamingThinking) {
+              liveByAgent = {
+                ...b.liveByAgent,
+                [agentId]: { ...curLive, streamingText: '', streamingThinking: 0, updatedAt: Date.now() },
+              }
+            }
+          } else if (item.kind === 'tool_result' && item.toolUseId && curLive.toolPreviews[item.toolUseId] !== undefined) {
+            const nextPreviews = { ...curLive.toolPreviews }
+            delete nextPreviews[item.toolUseId]
+            liveByAgent = {
+              ...b.liveByAgent,
+              [agentId]: {
+                ...curLive,
+                toolPreviews: nextPreviews,
+                activeToolUseId: curLive.activeToolUseId === item.toolUseId ? undefined : curLive.activeToolUseId,
+                updatedAt: Date.now(),
+              },
+            }
+          }
+        }
+        return { ...b, runs, liveByAgent, agentMessages: { ...b.agentMessages, [agentId]: history } }
+      }),
+
+    applyAgentActivity: (sessionId, act) =>
+      updateBucket(sessionId, b => {
+        const cur = b.liveByAgent[act.agentId] ?? emptyLiveState()
+        const next: AgentLiveState = { ...cur, updatedAt: Date.now() }
+        switch (act.kind) {
+          case 'phase':
+            next.phase = act.phase
+            if (act.phase === 'done' || act.phase === 'failed' || act.phase === 'interrupted') {
+              next.streamingText = ''
+              next.streamingThinking = 0
+              next.activeToolUseId = undefined
+            }
+            break
+          case 'text_delta':
+            if (act.delta) {
+              next.phase = 'model_streaming'
+              next.streamingText = (cur.streamingText + act.delta).slice(-16_000)
+            }
+            break
+          case 'thinking_delta':
+            if (act.delta) {
+              next.phase = 'model_streaming'
+              next.streamingThinking = cur.streamingThinking + act.delta.length
+            }
+            break
+          case 'tool_started':
+            if (act.toolUseId) {
+              next.phase = 'dispatching_tools'
+              next.activeToolUseId = act.toolUseId
+              next.toolStartedAt = { ...cur.toolStartedAt, [act.toolUseId]: act.startedAt ?? Date.now() }
+            }
+            break
+          case 'tool_preview':
+            if (act.toolUseId && typeof act.preview === 'string') {
+              next.phase = 'dispatching_tools'
+              next.activeToolUseId = act.toolUseId
+              next.toolPreviews = { ...cur.toolPreviews, [act.toolUseId]: act.preview }
+            }
+            break
+        }
+        return { ...b, liveByAgent: { ...b.liveByAgent, [act.agentId]: next } }
       }),
 
     resetSession: sessionId =>
@@ -242,4 +361,9 @@ export function useTeamAgentMessages(agentId: string): AgentChatItem[] {
   return useTeamStore(
     s => (activeId ? s.buckets[activeId]?.agentMessages[agentId] : undefined) ?? EMPTY_AGENT_MESSAGES,
   )
+}
+
+export function useTeamAgentLive(agentId: string): AgentLiveState | undefined {
+  const activeId = useSessionStore(s => s.activeId)
+  return useTeamStore(s => (activeId ? s.buckets[activeId]?.liveByAgent[agentId] : undefined))
 }

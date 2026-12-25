@@ -252,6 +252,21 @@ export function createWsHandler(sessionId: string): WsHandler {
         else ts.addAgentMessage(sessionId, p.agentId, item as never)
         break
       }
+      case 'agent_activity': {
+        if (p?.agentId && p?.kind) {
+          ts.applyAgentActivity(sessionId, {
+            agentId: p.agentId,
+            kind: p.kind,
+            phase: p.phase,
+            delta: p.delta,
+            toolUseId: p.toolUseId,
+            input: p.input,
+            preview: p.preview,
+            startedAt: p.startedAt,
+          })
+        }
+        break
+      }
       case 'board_post':
         sw.setMode(sessionId, 'swarm')
         sw.applyBoardPost(sessionId, p)

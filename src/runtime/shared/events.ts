@@ -279,6 +279,19 @@ export interface AgentMessagePayload {
   scope?: 'legacy' | 'swarm'
 }
 
+/** 子 agent 实时运行态瞬态事件（仅广播不落盘，驱动对话区与侧栏实时进度） */
+export interface AgentActivityPayload {
+  agentId: AgentId
+  kind: 'phase' | 'text_delta' | 'thinking_delta' | 'tool_started' | 'tool_preview'
+  phase?: RunStatus
+  delta?: string
+  toolUseId?: string
+  toolName?: string
+  input?: Record<string, unknown>
+  preview?: string
+  startedAt?: number
+}
+
 export type MailboxMessageType =
   | 'message'
   | 'broadcast'
@@ -469,6 +482,7 @@ export type MutarkEvent =
   | EventEnvelope<AgentSpawnedPayload> & { type: 'agent_spawned' }
   | EventEnvelope<AgentStatusPayload> & { type: 'agent_status' }
   | EventEnvelope<AgentMessagePayload> & { type: 'agent_message' }
+  | EventEnvelope<AgentActivityPayload> & { type: 'agent_activity' }
   | EventEnvelope<ModelRequestPayload> & { type: 'model_request' }
   | EventEnvelope<ContextUsagePayload> & { type: 'context_usage' }
   | EventEnvelope<ContextCompactedPayload> & { type: 'context_compacted' }

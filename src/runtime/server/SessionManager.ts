@@ -318,6 +318,15 @@ export class SessionManager {
       },
       emitAgentStatus: (agentId, status, detail) => void emitOrch('agent_status', { agentId, status, detail }),
       emitAgentMessage: p => void emitOrch('agent_message', p),
+      emitAgentActivity: p =>
+        this.broadcast(sessionId, {
+          v: 1,
+          sessionId,
+          seq: 0,
+          ts: Date.now(),
+          type: 'agent_activity',
+          payload: p,
+        } as MutarkEvent),
       emitMailbox: m =>
         void emitOrch('mailbox_event', {
           messageId: m.id,

@@ -956,23 +956,33 @@ button:disabled {
   overflow-y: auto;
 }
 
-/* ───── 输入框上方常驻待办条 ───── */
+/* ───── 输入框上方常驻待办 & 子代理进度条 ───── */
 .todo-bar {
   /* 与对话区/输入框同宽居中 */
   align-self: center;
   width: calc(100% - 24px);
   max-width: var(--chat-col-max);
-  margin: 0 auto 2px;
+  margin: 0 auto 4px;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--panel);
   overflow: hidden;
+  transition: border-color var(--dur) var(--ease);
+}
+.todo-bar.has-live-agents {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+.todo-bar-head-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 .todo-bar-head {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
   padding: 6px 10px;
   background: transparent;
   border: none;
@@ -982,16 +992,28 @@ button:disabled {
   text-align: left;
 }
 .todo-bar-head:hover {
-  background: color-mix(in srgb, var(--text) 6%, transparent);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .todo-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
   color: var(--dim);
   flex: none;
 }
+.todo-bar-label.is-live {
+  color: var(--accent);
+}
+.todo-bar-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+  flex: none;
+}
 .todo-bar-track {
   flex: none;
-  width: 90px;
+  width: 78px;
   height: 4px;
   border-radius: var(--r-full);
   background: color-mix(in srgb, var(--text) 14%, transparent);
@@ -1003,9 +1025,15 @@ button:disabled {
   border-radius: var(--r-full);
   transition: width 0.25s ease;
 }
+.todo-bar-fill.is-accent,
+.todo-progress-fill.is-accent {
+  background: var(--accent);
+}
 .todo-bar-count {
   flex: none;
   color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 .todo-bar-current {
@@ -1017,18 +1045,215 @@ button:disabled {
   color: var(--text);
   opacity: 0.85;
 }
-.todo-bar-caret {
+.todo-bar-agent-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.todo-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 170px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.todo-agent-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.todo-agent-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.todo-agent-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.todo-agent-pill-phase {
   flex: none;
   color: var(--dim);
+  font-size: 10px;
+}
+.todo-agent-pill[data-state="running"] .todo-agent-pill-phase {
+  color: var(--accent);
+}
+.todo-agent-more {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--dim);
+  font: var(--fs-xs) var(--font-mono);
+  cursor: pointer;
+}
+.todo-agent-more:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.todo-agent-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.todo-agent-dot.is-live {
+  animation: todo-dot-pulse 1.6s ease-in-out infinite;
+}
+@keyframes todo-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+.todo-bar-caret-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+.todo-bar-caret-btn:hover {
+  color: var(--text);
+}
+.todo-bar-caret {
+  flex: none;
+  color: inherit;
 }
 .todo-bar-list {
-  max-height: 180px;
+  max-height: 240px;
   overflow-y: auto;
-  padding: 4px 12px 10px;
+  padding: 6px 10px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   border-top: 1px solid var(--border);
+}
+.todo-bar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.todo-bar-section + .todo-bar-section {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.todo-bar-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--dim);
+}
+.todo-bar-section-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.todo-subagent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.todo-subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+  min-width: 0;
+}
+.todo-subagent-row.is-selected {
+  background: var(--accent-soft);
+}
+.todo-subagent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.todo-subagent-name {
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.todo-subagent-phase {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  font-size: 10px;
+  background: var(--panel);
+  color: var(--dim);
+}
+.todo-subagent-phase[data-state="running"] { color: var(--accent); background: var(--accent-soft); }
+.todo-subagent-phase[data-state="preparing"] { color: var(--yellow); background: var(--yellow-soft); }
+.todo-subagent-phase[data-state="completed"] { color: var(--green); background: var(--green-soft); }
+.todo-subagent-phase[data-state="failed"],
+.todo-subagent-phase[data-state="killed"] { color: var(--red); background: var(--red-soft); }
+.todo-subagent-ticker {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.todo-subagent-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.todo-subagent-stop,
+.todo-subagent-open {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.todo-subagent-stop {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, var(--border));
+}
+.todo-subagent-stop:hover {
+  background: var(--red-soft);
+  border-color: var(--red);
+}
+.todo-subagent-open:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 /* ───── 输入区（cc-haha 风格：一体化圆角容器 + 底部工具栏） ───── */
@@ -5690,7 +5915,183 @@ body.resizing-sidebar {
   overflow-y: auto;
 }
 
-/* ─── 活动面板：模型待办清单（TodoWrite） ─── */
+/* ─── 活动面板：并行子代理、团队计划审阅与模型待办清单（TodoWrite） ─── */
+.activity-section {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.activity-subagent-list,
+.activity-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.activity-subagent-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.activity-subagent-item.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+}
+.activity-subagent-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.activity-subagent-title-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.activity-subagent-name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activity-subagent-type {
+  font: 10px/1.3 var(--font-mono);
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  padding: 0 5px;
+  white-space: nowrap;
+}
+.activity-subagent-phase {
+  flex: none;
+  font-size: var(--fs-xs);
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: var(--panel);
+  color: var(--dim);
+}
+.activity-subagent-phase[data-state="running"] { color: var(--accent); background: var(--accent-soft); }
+.activity-subagent-phase[data-state="preparing"] { color: var(--yellow); background: var(--yellow-soft); }
+.activity-subagent-phase[data-state="completed"] { color: var(--green); background: var(--green-soft); }
+.activity-subagent-phase[data-state="failed"],
+.activity-subagent-phase[data-state="killed"] { color: var(--red); background: var(--red-soft); }
+.activity-subagent-ticker {
+  font: var(--fs-xs)/1.4 var(--font-mono);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.activity-subagent-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.activity-subagent-wt {
+  font: 10px var(--font-mono);
+  color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 12%, transparent);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+}
+.activity-subagent-spacer { flex: 1; }
+.activity-plan-card {
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.activity-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-sm);
+}
+.activity-plan-rev {
+  font: var(--fs-xs) var(--font-mono);
+  color: var(--dim);
+}
+.activity-plan-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.activity-plan-chip {
+  font: var(--fs-xs) var(--font-mono);
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.activity-plan-tasks {
+  margin: 0;
+  padding-left: 16px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.activity-plan-assignee {
+  margin-left: 6px;
+  font-family: var(--font-mono);
+  color: var(--dim);
+}
+.activity-plan-input {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--fs-xs);
+}
+.activity-plan-actions {
+  display: flex;
+  gap: 6px;
+}
+.activity-plan-approve,
+.activity-plan-reject {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.activity-plan-approve {
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+}
+.activity-plan-approve:hover { filter: brightness(1.06); }
+.activity-plan-reject {
+  border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
+  background: var(--panel);
+  color: var(--red);
+}
+.activity-plan-reject:hover { background: var(--red-soft); }
+.top-icon-badge.is-live {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
 .activity-task-section {
   border-top: 1px solid var(--border);
 }

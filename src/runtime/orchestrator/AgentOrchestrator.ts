@@ -22,7 +22,7 @@ import { TaskBoard } from './taskboard.js'
 import { WorktreeManager } from './worktree.js'
 import { createPeerTools } from './peerTools.js'
 import { AskUserQuestionTool } from '../tools/askUser.js'
-import type { AgentId, AgentSpawnedPayload, AgentStatus, AgentMessagePayload } from '../shared/events.js'
+import type { AgentActivityPayload, AgentId, AgentSpawnedPayload, AgentStatus, AgentMessagePayload } from '../shared/events.js'
 
 /** 团队协作说明（追加在子 agent 系统提示末尾） */
 const TEAM_MEMBER_SYSTEM_NOTE =
@@ -75,6 +75,8 @@ export interface OrchestratorDeps {
   emitAgentSpawned: (p: AgentSpawnedPayload) => void
   emitAgentStatus: (agentId: AgentId, status: AgentStatus, detail?: string) => void
   emitAgentMessage: (p: AgentMessagePayload) => void
+  /** 子 agent 瞬态实时进度（思考/流式输出/正在执行的工具与命令输出预览），不落盘 */
+  emitAgentActivity?: (p: AgentActivityPayload) => void
   emitMailbox: (m: MailboxMessage) => void
   /** 团队计划状态变更（plan_changed 事件） */
   emitPlanChanged?: (p: {
@@ -464,9 +466,33 @@ export class AgentOrchestrator {
         permissionMode: effectiveChildPermissionMode(this.permissionMode, config.permissionMode),
         getPermissionMode: () => effectiveChildPermissionMode(this.permissionMode, config.permissionMode),
         emit: e => {
-          if (e.type === 'status' && (e.status === 'done' || e.status === 'failed' || e.status === 'interrupted')) {
-            turnStatus = e.status
-            turnDetail = e.detail
+          if (e.type === 'status') {
+            this.deps.emitAgentActivity?.({ agentId, kind: 'phase', phase: e.status })
+            if (e.status === 'done' || e.status === 'failed' || e.status === 'interrupted') {
+              turnStatus = e.status
+              turnDetail = e.detail
+            }
+          } else if (e.type === 'content_delta') {
+            if (e.blockType === 'text' && e.delta) {
+              this.deps.emitAgentActivity?.({ agentId, kind: 'text_delta', delta: e.delta })
+            } else if (e.blockType === 'thinking' && e.delta) {
+              this.deps.emitAgentActivity?.({ agentId, kind: 'thinking_delta', delta: e.delta })
+            }
+          } else if (e.type === 'tool_started') {
+            this.deps.emitAgentActivity?.({
+              agentId,
+              kind: 'tool_started',
+              toolUseId: e.toolUseId,
+              startedAt: e.startedAt,
+              input: e.updatedInput,
+            })
+          } else if (e.type === 'tool_preview') {
+            this.deps.emitAgentActivity?.({
+              agentId,
+              kind: 'tool_preview',
+              toolUseId: e.toolUseId,
+              preview: e.snapshot,
+            })
           } else if (e.type === 'assistant_message') {
             // 转发每条 assistant 消息（文本 + 工具调用）到 UI
             for (const block of e.message.content) {

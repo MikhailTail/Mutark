@@ -41,7 +41,7 @@ import { useComposerDictation } from './features/voiceInput/useComposerDictation
 import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
 import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconUsers, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, FileIcon } from './components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
@@ -50,6 +50,7 @@ import { groupChatItems } from './features/chat/activityGroupModel'
 import { ActivityGroup } from './features/chat/ActivityGroup'
 import { CompactionDivider } from './features/chat/CompactionDivider'
 import { SubagentGroup } from './features/chat/SubagentGroup'
+import { SubagentDrawer } from './features/chat/SubagentDrawer'
 import { QueuedMessageList } from './features/chat/QueuedMessageList'
 import { TurnChangeSummary } from './features/chat/TurnChangeSummary'
 import { RunningIndicator } from './features/chat/RunningIndicator'
@@ -219,6 +220,7 @@ export function App() {
   /** 打开/切到设置（保留设置 tab 存在，并显示其内容） */
   const openSettings = (tab?: string) => {
     setScheduledActive(false)
+    setSelectedAgent(null)
     if (tab) setSettingsRequestedTab(tab)
     setSettingsOpen(true)
     setSettingsActive(true)
@@ -251,6 +253,7 @@ export function App() {
   }, [baseUrl, runtimeToken])
   const openScheduled = () => {
     setSettingsActive(false)
+    setSelectedAgent(null)
     setScheduledOpen(true)
     setScheduledActive(true)
   }
@@ -263,9 +266,9 @@ export function App() {
     const off = window.mutarkHost?.onMaximizeChange?.(setIsMax)
     return () => off?.()
   }, [isElectron])
-  /** 选中的 agent（团队页内点开其对话抽屉） */
+  /** 选中的子代理（对话区右侧实时监控抽屉） */
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null)
-  /** 主内容区视图：对话 / 团队独立页 */
+  /** 主内容区视图：对话 / Swarm 独立页 */
   const [view, setView] = useState<'chat' | 'team'>('chat')
   /** 主对话区视图：对话 / 轨迹（持久化，重启后回到上次退出时的视图） */
   const [mainMode, setMainMode] = useState<'chat' | 'trajectory'>(() => {
@@ -307,17 +310,28 @@ export function App() {
     // 仅启动时校正一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  // 活动面板与右侧栏互斥：打开其一自动收起另一个
+  // 活动面板、子代理抽屉与右侧栏三者互斥：打开其一自动收起其余两者，防止浮层重叠
+  const openSubagentDrawer = useCallback((agentId: string) => {
+    setSelectedAgent(prev => (prev === agentId ? null : agentId))
+    setActivityOpen(false)
+    setRightCollapsed(true)
+  }, [])
   const toggleActivity = () =>
     setActivityOpen(v => {
       const next = !v
-      if (next) setRightCollapsed(true)
+      if (next) {
+        setRightCollapsed(true)
+        setSelectedAgent(null)
+      }
       return next
     })
   const toggleRightPanel = () =>
     setRightCollapsed(v => {
       const next = !v
-      if (!next) setActivityOpen(false)
+      if (!next) {
+        setActivityOpen(false)
+        setSelectedAgent(null)
+      }
       return next
     })
   /** 右侧标签页 */
@@ -339,6 +353,8 @@ export function App() {
     setBrowserUrl(url)
     setBrowserMounted(true)
     setRightTab('browser')
+    setActivityOpen(false)
+    setSelectedAgent(null)
     setRightCollapsed(false) // 折叠时点击链接也自动展开右侧栏
   }
   /** 左侧栏：历史会话列表（按项目分组） */
@@ -429,6 +445,7 @@ export function App() {
   const teamTasks = useTeamTasks()
   const planViews = useActivePlans()
   const swarmBucket = useSwarmBucket()
+  const isSwarmMode = swarmBucket.mode === 'swarm'
   const swarmMemberCount = Object.keys(swarmBucket.members).length
   const swarmWorkingCount = Object.values(swarmBucket.members).filter(m => m.state === 'working').length
   const pendingPlans = useMemo(
@@ -437,9 +454,29 @@ export function App() {
   )
   const pendingPlan = pendingPlans[0]
   const taskCount = useMemo(() => Object.keys(teamTasks).length, [teamTasks])
-  const subAgentCount = useMemo(
-    () => Object.keys(teamAgents).filter(id => id !== 'main').length,
+  const runningSubAgentCount = useMemo(
+    () =>
+      Object.values(teamAgents).filter(
+        a => a.agentId !== 'main' && (a.status === 'running' || a.status === 'pending'),
+      ).length,
     [teamAgents],
+  )
+  const activeTodoCount = useMemo(
+    () => (session.todos ?? []).filter(t => t.status !== 'completed').length,
+    [session.todos],
+  )
+  const activityBadgeCount =
+    runningSubAgentCount + pendingPlans.length + taskCount +
+    (runningSubAgentCount === 0 && pendingPlans.length === 0 && taskCount === 0 ? activeTodoCount : 0)
+
+  // Swarm 与 Subagent 严格解耦：非 Swarm 会话自动回到对话页
+  useEffect(() => {
+    if (view === 'team' && !isSwarmMode) setView('chat')
+  }, [view, isSwarmMode])
+
+  // 子代理抽屉仅在对话主视图下显示
+  const subagentDrawerVisible = Boolean(
+    selectedAgent && activeId && view === 'chat' && !settingsActive && !scheduledActive,
   )
   /** 当前 tab 实际使用的模型（历史会话可能与全局默认不同） */
   const activeModel = tabs.find(t => t.sessionId === activeId)?.model || provider.defaultModel
@@ -1244,10 +1281,14 @@ export function App() {
           <button
             className={`top-icon-btn ${activityOpen ? 'active' : ''}`}
             onClick={toggleActivity}
-            title="活动（任务列表与进度）"
+            title="活动（并行子代理、待办与任务进度）"
           >
             <IconList />
-            {taskCount > 0 && <span className="top-icon-badge">{taskCount}</span>}
+            {activityBadgeCount > 0 && (
+              <span className={`top-icon-badge ${runningSubAgentCount > 0 ? 'is-live' : ''}`}>
+                {activityBadgeCount}
+              </span>
+            )}
           </button>
           <button
             className={`top-icon-btn ${!sidebarCollapsed ? 'active' : ''}`}
@@ -1265,25 +1306,21 @@ export function App() {
           </button>
         </div>
         )}
-        {!settingsActive && !scheduledActive && (
+        {!settingsActive && !scheduledActive && activeId && isSwarmMode && (
         <button
           className={`team-entry-btn ${view === 'team' ? 'active' : ''}`}
-          onClick={() => setView(v => (v === 'team' ? 'chat' : 'team'))}
-          disabled={!activeId || (swarmMemberCount === 0 && subAgentCount === 0)}
-          title={swarmMemberCount === 0 && subAgentCount === 0 ? '当前会话没有子 Agent 或团队' : 'Swarm / 团队'}
+          onClick={() => {
+            setSelectedAgent(null)
+            setView(v => (v === 'team' ? 'chat' : 'team'))
+          }}
+          title="Swarm 协作板"
         >
-          {swarmBucket.mode === 'swarm' ? <IconSwarm /> : <IconUsers />}
-          <span>{swarmBucket.mode === 'swarm' ? 'Swarm' : '团队'}</span>
-          {swarmBucket.mode === 'swarm' ? (
-            swarmMemberCount > 0 && (
-              <span className="team-entry-badge" title="成员数">
-                {swarmWorkingCount > 0 ? `${swarmWorkingCount}/${swarmMemberCount}` : swarmMemberCount}
-              </span>
-            )
-          ) : pendingPlans.length > 0 ? (
-            <span className="team-entry-badge pending" title="有待审阅的团队计划">{pendingPlans.length}</span>
-          ) : subAgentCount > 0 && (
-            <span className="team-entry-badge">{subAgentCount}</span>
+          <IconSwarm />
+          <span>Swarm</span>
+          {swarmMemberCount > 0 && (
+            <span className="team-entry-badge" title="Swarm 成员数">
+              {swarmWorkingCount > 0 ? `${swarmWorkingCount}/${swarmMemberCount}` : swarmMemberCount}
+            </span>
           )}
         </button>
         )}
@@ -1344,7 +1381,7 @@ export function App() {
         />
       )}
 
-      <div className={`main ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${activityOpen ? 'activity-open' : ''}`}>
+      <div className={`main ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${activityOpen ? 'activity-open' : ''} ${subagentDrawerVisible ? 'subagent-drawer-open' : ''}`}>
         {!sidebarCollapsed && (
         <ProjectSidebar
           onCollapse={() => setSidebarCollapsed(true)}
@@ -1572,23 +1609,13 @@ export function App() {
               void openHistorySession(sid)
             }}
           />
-        ) : view === 'team' && activeId ? (
+        ) : view === 'team' && activeId && isSwarmMode ? (
           <SwarmPage
             key={activeId}
             sessionId={activeId}
             baseUrl={baseUrl}
             onBack={() => setView('chat')}
             send={msg => activeSock()?.send(msg as never)}
-            legacy={{
-              leaderBusy: ['building_context', 'model_streaming', 'dispatching_tools', 'compacting', 'awaiting_permission'].includes(session.runStatus),
-              selectedAgent,
-              onSelectAgent: setSelectedAgent,
-              onSendAgent: text => selectedAgent && activeSock()?.send({ type: 'agent_reply', agentId: selectedAgent, text }),
-              onStopAgent: agentId => activeSock()?.send({ type: 'stop_agent', agentId }),
-              onStopTask: taskId => activeSock()?.send({ type: 'stop_task', taskId }),
-              onApprovePlan: planId => activeSock()?.send({ type: 'plan_approve', planId }),
-              onRejectPlan: (planId, feedback) => activeSock()?.send({ type: 'plan_reject', planId, feedback }),
-            }}
           />
         ) : (
         <SplitPane
@@ -1659,7 +1686,16 @@ export function App() {
                 return chatItems.map(item => {
                   if ('items' in item) {
                     return item.kind === 'agents'
-                      ? <SubagentGroup key={item.id} items={item.items} live={item === liveGroup || item.items.some(i => !i.result)} />
+                      ? (
+                        <SubagentGroup
+                          key={item.id}
+                          items={item.items}
+                          live={item === liveGroup || item.items.some(i => !i.result)}
+                          selectedAgentId={selectedAgent}
+                          onInspectAgent={openSubagentDrawer}
+                          onStopAgent={agentId => activeSock()?.send({ type: 'stop_agent', agentId })}
+                        />
+                      )
                       : <ActivityGroup key={item.id} items={item.items} live={item === liveGroup || item.items.some(i => !i.result)} />
                   }
                   if (item.kind === 'context_compacted') {
@@ -1832,13 +1868,24 @@ export function App() {
               <span>
                 团队计划「{pendingPlan.teamName}」待审阅（{pendingPlan.members.length} 名成员 / {pendingPlan.tasks.length} 个任务）
               </span>
-              <button className="plan-pending-go" onClick={() => setView('team')}>
-                去团队页审阅 →
+              <button
+                className="plan-pending-go"
+                onClick={() => {
+                  setSelectedAgent(null)
+                  setRightCollapsed(true)
+                  setActivityOpen(true)
+                }}
+              >
+                审阅计划 →
               </button>
             </div>
           )}
 
-          <TodoBar />
+          <TodoBar
+            selectedAgentId={selectedAgent}
+            onInspectAgent={openSubagentDrawer}
+            onStopAgent={agentId => activeSock()?.send({ type: 'stop_agent', agentId })}
+          />
           {/* 提问卡片：停靠在输入框上方常驻，避免被滚动/裁剪看不到 */}
           {session.pendingQuestion && activeId && (
             <div className="ask-dock">
@@ -2225,7 +2272,24 @@ export function App() {
         )}
         </div>
       </div>
-      <ActivityDialog open={activityOpen} onClose={() => setActivityOpen(false)} />
+      <ActivityDialog
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+        selectedAgentId={selectedAgent}
+        onInspectAgent={openSubagentDrawer}
+        onStopAgent={agentId => activeSock()?.send({ type: 'stop_agent', agentId })}
+        onApprovePlan={planId => activeSock()?.send({ type: 'plan_approve', planId })}
+        onRejectPlan={(planId, feedback) => activeSock()?.send({ type: 'plan_reject', planId, feedback })}
+      />
+      {subagentDrawerVisible && (
+        <SubagentDrawer
+          agentId={selectedAgent}
+          onClose={() => setSelectedAgent(null)}
+          onSelectAgent={id => setSelectedAgent(id)}
+          onSend={(agentId, text) => activeSock()?.send({ type: 'agent_reply', agentId, text })}
+          onStop={agentId => activeSock()?.send({ type: 'stop_agent', agentId })}
+        />
+      )}
       <ImageLightbox />
     </div>
   )

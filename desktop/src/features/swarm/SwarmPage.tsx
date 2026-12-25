@@ -1,8 +1,8 @@
 /**
- * SwarmPage —— 团队页主视图（对齐 Antigravity Swarm UI）
+ * SwarmPage —— 纯净的 Swarm 多 Agent 协作板视图（对齐 Antigravity Swarm UI）
  *
  * 页签：Overview / Board / Members / Graph / Raw。
- * 无 swarm 的会话默认落在 Graph（内嵌 legacy 画布/任务泳道/计划卡）。
+ * 与对话区原生并行 Subagent 彻底解耦：仅在会话处于 Swarm 模式时展示。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -15,28 +15,17 @@ import { SwarmBoard } from './SwarmBoard'
 import { SwarmMembers } from './SwarmMembers'
 import { SwarmRaw } from './SwarmRaw'
 import { SwarmGraph } from './SwarmGraph'
-import { LegacySwarmView } from './LegacySwarmView'
 
 export interface SwarmPageProps {
   sessionId: string
   baseUrl: string
   onBack: () => void
   send: (msg: Record<string, unknown>) => void
-  legacy: {
-    leaderBusy: boolean
-    selectedAgent: string | null
-    onSelectAgent: (id: string | null) => void
-    onSendAgent: (text: string) => void
-    onStopAgent?: (agentId: string) => void
-    onStopTask?: (taskId: string) => void
-    onApprovePlan?: (planId: string) => void
-    onRejectPlan?: (planId: string, feedback?: string) => void
-  }
 }
 
 type Tab = NonNullable<SwarmBucket['tab']>
 
-export function SwarmPage({ sessionId, baseUrl, onBack, send, legacy }: SwarmPageProps) {
+export function SwarmPage({ sessionId, baseUrl, onBack, send }: SwarmPageProps) {
   const bucket = useSwarmBucket()
   const [loading, setLoading] = useState(!bucket.loaded)
   const [error, setError] = useState<string | null>(null)
@@ -72,7 +61,7 @@ export function SwarmPage({ sessionId, baseUrl, onBack, send, legacy }: SwarmPag
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bucket.viewVersion])
 
-  const tab: Tab = bucket.tab ?? (bucket.mode === 'swarm' ? 'overview' : 'graph')
+  const tab: Tab = bucket.tab ?? 'overview'
   const setTab = (t: Tab) => useSwarmStore.getState().setTab(sessionId, t)
 
   const members = useMemo(() => Object.values(bucket.members), [bucket.members])
@@ -106,7 +95,6 @@ export function SwarmPage({ sessionId, baseUrl, onBack, send, legacy }: SwarmPag
     setSelectedMember(name)
   }
 
-  // 加载中 / 无 swarm：不展示 Swarm 页签，回落原团队页，避免把画布硬塞进页签导致布局错乱
   if (!bucket.loaded || bucket.mode === 'unknown') {
     return (
       <div className="swarm-page">
@@ -114,18 +102,22 @@ export function SwarmPage({ sessionId, baseUrl, onBack, send, legacy }: SwarmPag
       </div>
     )
   }
+
   if (bucket.mode === 'none') {
     return (
-      <LegacySwarmView
-        onBack={onBack}
-        legacy={{
-          leaderBusy: legacy.leaderBusy,
-          selectedAgent: legacy.selectedAgent,
-          onSelectAgent: legacy.onSelectAgent,
-          onSendAgent: legacy.onSendAgent,
-          onStopAgent: legacy.onStopAgent,
-        }}
-      />
+      <div className="swarm-page">
+        <header className="swarm-header">
+          <button className="swarm-back" onClick={onBack} title="返回对话 (Esc)">
+            ← 对话
+          </button>
+          <div className="swarm-title-wrap">
+            <span className="swarm-title">Swarm</span>
+          </div>
+        </header>
+        <div className="swarm-loading">
+          当前会话未开启 Swarm 协作模式。并行子代理已在对话区卡片、待办进度条与右侧抽屉中实时展示。
+        </div>
+      </div>
     )
   }
 
