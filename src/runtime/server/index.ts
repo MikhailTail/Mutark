@@ -45,6 +45,10 @@ import { ScheduledTaskService } from '../scheduled/store.js'
 import { handleVoiceHttp } from './voiceApi.js'
 import { VoiceService } from '../voice/service.js'
 import { handlePromptOptimizeHttp } from './promptOptimizeApi.js'
+import { ImConfigStore } from '../im/configStore.js'
+import { ImAdapterSupervisor } from '../im/supervisor.js'
+import { handleImAdaptersHttp } from './imAdaptersApi.js'
+import { parseImAdapterArg, runImAdapterWorker } from '../im/workerEntry.js'
 import { createWriteStream, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -157,6 +161,9 @@ interface BuiltRuntimeContext {
   h5Access: H5AccessService
   lanServer: LanAccessServer
   publicAccess: PublicAccessServer
+  imConfigStore: ImConfigStore
+  imSupervisor: ImAdapterSupervisor
+  setServerBaseUrl: (url: string) => void
 }
 
 function serverOptions(
@@ -563,6 +570,11 @@ function buildRuntimeContext(
       return json({ items: mgr.getSessionsActivity(), serverTime: Date.now() }, 200, corsHeaders)
     }
 
+    // --- 最近项目列表（供 IM `/projects` 指令使用） ---
+    if (url.pathname === '/api/sessions/recent-projects' && req.method === 'GET') {
+      return json({ projects: mgr.getRecentProjects() }, 200, corsHeaders)
+    }
+
     // --- 恢复历史会话 ---
     const restoreMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/restore$/)
     if (restoreMatch && req.method === 'POST') {
@@ -705,6 +717,8 @@ function buildRuntimeContext(
     if (storageRes) return storageRes
     const runtimeSettingsRes = await handleRuntimeSettingsHttp(req, url, corsHeaders)
     if (runtimeSettingsRes) return runtimeSettingsRes
+    const imRes = await handleImAdaptersHttp(req, url, corsHeaders, imConfigStore, imSupervisor, ctx.accessKind)
+    if (imRes) return imRes
     const memRes = await handleMemoryHttp(req, url, corsHeaders)
     if (memRes) return memRes
     const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)
@@ -737,6 +751,15 @@ function buildRuntimeContext(
     return new Response('not found', { status: 404, headers: corsHeaders })
   }
 
+  let runtimeServerBaseUrl = PORT > 0 ? `http://${HOST}:${PORT}` : ''
+  const imConfigStore = new ImConfigStore(extra?.h5HomeDir)
+  const imSupervisor = new ImAdapterSupervisor({
+    configStore: imConfigStore,
+    getServerBaseUrl: () => runtimeServerBaseUrl,
+    authToken,
+    isCompiledRuntime: IS_COMPILED_RUNTIME,
+  })
+
   const h5Access = new H5AccessService({ homeDir: extra?.h5HomeDir })
   const lanServer = new LanAccessServer({
     h5Access,
@@ -768,7 +791,17 @@ function buildRuntimeContext(
     sessionSockets,
   })
 
-  return { options, h5Access, lanServer, publicAccess }
+  return {
+    options,
+    h5Access,
+    lanServer,
+    publicAccess,
+    imConfigStore,
+    imSupervisor,
+    setServerBaseUrl: (u: string) => {
+      runtimeServerBaseUrl = u
+    },
+  }
 }
 
 function buildServerOptionsInner(deps: {
@@ -1161,6 +1194,12 @@ async function handleFsRaw(url: URL, corsHeaders: Record<string, string>, mgr: S
 }
 
 if (IS_COMPILED_RUNTIME || import.meta.main) {
+  // 自举 IM Worker 模式：单文件可执行文件直接以 --im-adapter <platform> 派生独立子进程
+  const imWorkerPlatform = parseImAdapterArg(process.argv)
+  if (imWorkerPlatform) {
+    await runImAdapterWorker(imWorkerPlatform)
+  }
+
   if (FAIL_CLOSED_AUTH) {
     console.error('[mutark] fatal: packaged runtime refuses to start without MUTARK_TOKEN (fail-closed)')
     process.exit(1)
@@ -1172,6 +1211,14 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
   const voiceService = new VoiceService()
   const built = buildRuntimeContext(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService)
   const server = Bun.serve<WsData>(built.options)
+  built.setServerBaseUrl(`http://${HOST}:${server.port}`)
+
+  // 自动拉起所有已配置且启用的 IM 平台 Worker（崩溃隔离、独立退避重启）
+  try {
+    built.imSupervisor.startAllEnabled()
+  } catch (err) {
+    console.error('[mutark] 启动 IM 适配器监督器失败:', err)
+  }
 
   // 若用户上次开启了局域网 H5 直连，随 runtime 自动恢复监听（端口冲突不阻断主服务启动）
   try {
@@ -1187,12 +1234,13 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
   console.log(`[mutark] runtime server listening on http://${HOST}:${server.port}`)
   console.log(`[mutark] health: http://${HOST}:${server.port}/health`)
 
-  // 进程信号退出时优雅回收定时任务、局域网/公网监听、MCP 子进程树与托管浏览器
+  // 进程信号退出时优雅回收定时任务、IM 子进程树、局域网/公网监听、MCP 子进程树与托管浏览器
   let shuttingDown = false
   const handleExitSignal = () => {
     if (shuttingDown) return
     shuttingDown = true
     scheduledService.stop()
+    built.imSupervisor.shutdown(true)
     built.lanServer.stop()
     built.publicAccess.disable()
     void Promise.allSettled([manager.shutdown(), closeManagedBrowser()]).finally(() => {

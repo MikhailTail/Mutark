@@ -20,6 +20,7 @@ import { StorageTab } from './StorageTab'
 import { VoiceInputSettings } from './VoiceInputSettings'
 import { SessionSettingsExtras } from './SessionSettingsExtras'
 import { MobileConnectTab } from './MobileConnectTab'
+import { ImAdaptersTab } from './ImAdaptersTab'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
@@ -105,6 +106,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const ALL_TABS = [
     { key: 'provider', label: '模型与供应商', icon: <IconChip size={15} /> },
     { key: 'mobile', label: '手机连接', icon: <IconSmartphone size={15} /> },
+    { key: 'im', label: 'IM 接入', icon: <IconChat size={15} /> },
     { key: 'skills', label: '技能', icon: <IconSkill size={15} /> },
     { key: 'memory', label: '记忆', icon: <IconBookmark size={15} /> },
     { key: 'plugins', label: '插件', icon: <IconPlug size={15} /> },
@@ -547,6 +549,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
           {activeTab === 'mobile' && (
             <MobileConnectTab baseUrl={props.baseUrl} onOpenNetworkSettings={() => setActiveTab('session')} />
+          )}
+
+          {activeTab === 'im' && (
+            <ImAdaptersTab baseUrl={props.baseUrl} defaultCwd={props.cwd} />
           )}
 
           {activeTab === 'skills' && <SkillsTab baseUrl={props.baseUrl} cwd={props.cwd} />}

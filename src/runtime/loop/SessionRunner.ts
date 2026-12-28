@@ -289,6 +289,8 @@ export class SessionRunner {
   private interruptedEmittedThisTurn = false
   /** 串行化的事件发射链，保证 seq 顺序与落盘完成 */
   private emitChain: Promise<void> = Promise.resolve()
+  /** 本会话内经用户选择「永久允许」自动放行的工具名 */
+  private sessionAllowedTools = new Set<string>()
   private pendingPermissions = new Map<
     string,
     {
@@ -823,6 +825,9 @@ export class SessionRunner {
     }
     clearTimeout(pending.timer)
     this.pendingPermissions.delete(resp.requestId)
+    if (resp.allowed && resp.alwaysAllow && pending.request.toolName) {
+      this.sessionAllowedTools.add(pending.request.toolName)
+    }
     pending.resolve({
       allowed: resp.allowed,
       updatedInput: resp.updatedInput,
@@ -870,6 +875,9 @@ export class SessionRunner {
   }): Promise<{ allowed: boolean; updatedInput?: Record<string, unknown>; denyMessage?: string }> {
     if (this.closed) {
       return Promise.resolve({ allowed: false, denyMessage: '会话已关闭' })
+    }
+    if (this.sessionAllowedTools.has(req.toolName)) {
+      return Promise.resolve({ allowed: true })
     }
     const requestId = randomUUID()
     const timeout = this.opts.permissionTimeoutMs ?? 5 * 60_000

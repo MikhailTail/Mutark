@@ -219,6 +219,8 @@ export interface AskUserResponsePayload {
 export interface PermissionResponsePayload {
   requestId: RequestId
   allowed: boolean
+  /** 此次会话内自动放行同类工具（如 IM 端「永久允许 / 回复 2」） */
+  alwaysAllow?: boolean
   /** 用户可能修改后的工具输入 */
   updatedInput?: Record<string, unknown>
   /** 拒绝时给模型的理由 */

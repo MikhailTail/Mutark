@@ -28,6 +28,7 @@ import {
   type DesktopPublicAccessConfiguration,
   type DesktopPublicAccessStatus,
 } from './api/mobileConnect'
+import { imAdaptersApi } from './api/imAdapters'
 import { SessionSocket } from './api/websocket'
 import { createWsHandler, type WsHandler } from './api/wsDispatcher'
 import { useMutarkSettings } from './hooks/useMutarkSettings'
@@ -287,18 +288,22 @@ export function App() {
   }, [baseUrl, runtimeToken])
   /** 侧栏「手机连接」实时指示灯（pending 待审批优先，其次 online 在线） */
   const [mobileConnectIndicator, setMobileConnectIndicator] = useState<'online' | 'pending' | null>(null)
+  /** 侧栏「IM 接入」实时指示灯（pending 存在异常/过期，online 至少一个平台在线） */
+  const [imConnectIndicator, setImConnectIndicator] = useState<'online' | 'pending' | null>(null)
   useEffect(() => {
     if (!baseUrl || !window.mutarkHost) {
       setMobileConnectIndicator(null)
+      setImConnectIndicator(null)
       return
     }
     let cancelled = false
     const poll = async () => {
       try {
-        const [desktopPa, serverPa, lan] = await Promise.all([
+        const [desktopPa, serverPa, lan, imRt] = await Promise.all([
           window.mutarkHost?.publicAccess?.getStatus?.().catch(() => null) ?? Promise.resolve(null),
           publicAccessApi.get(baseUrl).catch(() => null),
           h5AccessApi.get(baseUrl).catch(() => null),
+          imAdaptersApi.getRuntimeStatus(baseUrl).catch(() => null),
         ])
         if (cancelled) return
         if ((serverPa?.pending?.length ?? 0) > 0 || (lan?.pending?.length ?? 0) > 0) {
@@ -310,6 +315,14 @@ export function App() {
           setMobileConnectIndicator('online')
         } else {
           setMobileConnectIndicator(null)
+        }
+        const enabledIm = (imRt?.platforms ?? []).filter(p => p.configured && p.enabled)
+        if (enabledIm.some(p => p.state === 'error' || p.state === 'auth_expired')) {
+          setImConnectIndicator('pending')
+        } else if (enabledIm.some(p => p.state === 'online')) {
+          setImConnectIndicator('online')
+        } else {
+          setImConnectIndicator(null)
         }
       } catch {
         /* ignore */
@@ -1633,6 +1646,8 @@ export function App() {
           enabledScheduledCount={enabledScheduledCount}
           onOpenMobileConnect={isElectron ? () => openSettings('mobile') : undefined}
           mobileConnectIndicator={mobileConnectIndicator}
+          onOpenImConnect={isElectron ? () => openSettings('im') : undefined}
+          imConnectIndicator={imConnectIndicator}
           version={appVersion}
           width={sidebarWidth}
           onResizeWidth={setSidebarWidth}
@@ -1683,13 +1698,22 @@ export function App() {
               <IconClock size={15} />
             </button>
             {isElectron && (
-              <button
-                className="sidebar-rail-btn"
-                onClick={() => openSettings('mobile')}
-                title="手机连接"
-              >
-                <IconSmartphone size={15} />
-              </button>
+              <>
+                <button
+                  className="sidebar-rail-btn"
+                  onClick={() => openSettings('mobile')}
+                  title="手机连接"
+                >
+                  <IconSmartphone size={15} />
+                </button>
+                <button
+                  className="sidebar-rail-btn"
+                  onClick={() => openSettings('im')}
+                  title="IM 接入"
+                >
+                  <IconChat size={15} />
+                </button>
+              </>
             )}
             <button className="sidebar-rail-btn" onClick={() => openSettings()} title="设置">
               ⚙

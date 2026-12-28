@@ -843,6 +843,51 @@ export class SessionManager {
     return this.sessions.get(sessionId)
   }
 
+  /** 汇总所有历史会话涉及的最近项目目录（供 IM `/projects` 列表使用） */
+  getRecentProjects(): Array<{
+    projectPath: string
+    realPath: string
+    projectName: string
+    modifiedAt: string
+    sessionCount: number
+  }> {
+    const rows = this.listVisibleSessions()
+    const byDir = new Map<
+      string,
+      { projectPath: string; realPath: string; projectName: string; updatedAt: number; sessionCount: number }
+    >()
+    for (const row of rows) {
+      const cwd = (row.cwd || '').trim()
+      if (!cwd) continue
+      const normalized = resolve(cwd)
+      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+      const existing = byDir.get(key)
+      if (existing) {
+        existing.sessionCount += 1
+        if ((row.updatedAt ?? 0) > existing.updatedAt) existing.updatedAt = row.updatedAt ?? 0
+      } else {
+        const parts = normalized.split(/[\\/]+/).filter(Boolean)
+        byDir.set(key, {
+          projectPath: normalized,
+          realPath: normalized,
+          projectName: parts[parts.length - 1] || normalized,
+          updatedAt: row.updatedAt ?? 0,
+          sessionCount: 1,
+        })
+      }
+    }
+    return [...byDir.values()]
+      .filter(p => existsSync(p.realPath))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(p => ({
+        projectPath: p.projectPath,
+        realPath: p.realPath,
+        projectName: p.projectName,
+        modifiedAt: new Date(p.updatedAt || Date.now()).toISOString(),
+        sessionCount: p.sessionCount,
+      }))
+  }
+
   /** 汇总全部可见会话的实时活性（供手机端首页「等你决定 / 进行中 / 最近」分组） */
   getSessionsActivity(): Array<{
     sessionId: string

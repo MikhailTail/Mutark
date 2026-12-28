@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import type { SessionRow } from '../../api/client'
 import {
   IconArchive,
+  IconChat,
   IconChevron,
   IconClock,
   IconCopy,
@@ -54,6 +55,10 @@ interface Props {
   onOpenMobileConnect?: () => void
   /** 手机连接实时状态指示（在线/待审批） */
   mobileConnectIndicator?: 'online' | 'pending' | null
+  /** 打开「IM 接入」设置 */
+  onOpenImConnect?: () => void
+  /** IM 接入实时状态指示（在线/异常需关注） */
+  imConnectIndicator?: 'online' | 'pending' | null
   /** 应用版本号 */
   version?: string
   /** 侧栏宽度（可拖拽） */
@@ -119,6 +124,8 @@ export function ProjectSidebar({
   enabledScheduledCount,
   onOpenMobileConnect,
   mobileConnectIndicator,
+  onOpenImConnect,
+  imConnectIndicator,
   version,
   width,
   onResizeWidth,
@@ -414,8 +421,8 @@ export function ProjectSidebar({
         </div>
       </div>
 
-      {/* 左侧栏上部固定入口：定时任务 + 手机连接（参考 cc-haha 布局） */}
-      {(onOpenScheduled || onOpenMobileConnect) && (
+      {/* 左侧栏上部固定入口：定时任务 + 手机连接 + IM 接入 */}
+      {(onOpenScheduled || onOpenMobileConnect || onOpenImConnect) && (
         <div className="sidebar-nav-section">
           {onOpenScheduled && (
             <button
@@ -448,6 +455,25 @@ export function ProjectSidebar({
                 <span
                   className={`sidebar-nav-dot ${mobileConnectIndicator}`}
                   title={mobileConnectIndicator === 'pending' ? '有手机正在等待配对批准' : '手机连接在线'}
+                />
+              )}
+            </button>
+          )}
+          {onOpenImConnect && (
+            <button
+              type="button"
+              className="sidebar-nav-item"
+              onClick={onOpenImConnect}
+              title="IM 接入（飞书 / 钉钉 / 企业微信 / 微信 / Telegram / Slack / QQ）"
+            >
+              <span className="sidebar-nav-icon">
+                <IconChat size={15} />
+              </span>
+              <span className="sidebar-nav-label">IM 接入</span>
+              {imConnectIndicator && (
+                <span
+                  className={`sidebar-nav-dot ${imConnectIndicator}`}
+                  title={imConnectIndicator === 'pending' ? '有 IM 平台连接异常或认证过期' : 'IM 机器人在线'}
                 />
               )}
             </button>
