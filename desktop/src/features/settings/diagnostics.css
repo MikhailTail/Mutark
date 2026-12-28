@@ -1,0 +1,270 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   设置 → 诊断（Diagnostics & Doctor）样式（对齐 cc-haha DiagnosticsSettings）
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.diag-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.diag-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.diag-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.diag-block {
+  padding: 14px 16px;
+}
+.diag-block + .diag-block {
+  border-top: 1px solid var(--border);
+}
+
+.diag-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+
+.diag-metric {
+  min-width: 0;
+}
+.diag-metric dt {
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.diag-metric dd {
+  margin: 3px 0 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.diag-metric dd.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.diag-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.diag-banner.warn {
+  background: var(--yellow-soft);
+  color: var(--yellow);
+}
+.diag-banner.ok {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.diag-banner.err {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.diag-banner.info {
+  background: var(--surface);
+  color: var(--dim);
+}
+
+.diag-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.diag-section-head h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.diag-section-head p {
+  margin: 3px 0 0 0;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+
+.diag-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--faint);
+}
+.diag-dot.ok { background: var(--green); }
+.diag-dot.info { background: var(--accent); }
+.diag-dot.warn { background: var(--yellow); }
+.diag-dot.err { background: var(--red); }
+
+.diag-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.diag-badge.err { background: var(--red-soft); color: var(--red); }
+.diag-badge.warn { background: var(--yellow-soft); color: var(--yellow); }
+.diag-badge.neutral { background: var(--surface-2); color: var(--dim); }
+.diag-badge.ok { background: var(--green-soft); color: var(--green); }
+
+.diag-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.diag-path-line {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dim);
+  word-break: break-all;
+}
+
+.diag-event-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.diag-event-row + .diag-event-row {
+  border-top: 1px solid var(--border);
+}
+
+.diag-event-body {
+  flex: 1;
+  min-width: 0;
+}
+.diag-event-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.diag-event-type {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diag-event-time {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.diag-event-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  word-break: break-word;
+}
+.diag-event-id-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.diag-event-id-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.diag-event-pre {
+  margin: 6px 0 0 0;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diag-finding {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 9px 12px;
+  font-size: 12px;
+  background: var(--bg);
+}
+
+.diag-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: var(--overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.diag-modal {
+  width: min(440px, 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--panel);
+  box-shadow: var(--shadow-lg);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.diag-modal h4 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+.diag-modal p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.diag-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

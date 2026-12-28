@@ -19,7 +19,6 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react'
-import '@xterm/xterm/css/xterm.css'
 import {
   attachTerminalRuntime,
   createLocalTerminalRuntimeId,
@@ -302,6 +301,12 @@ export function TerminalView({
           activeTerminal.dispose()
           return
         }
+        const initialPalette = readTerminalPalette()
+        if (activeTerminal.element) {
+          activeTerminal.element.style.backgroundColor = initialPalette.background
+          const vp = activeTerminal.element.querySelector<HTMLElement>('.xterm-viewport')
+          if (vp) vp.style.backgroundColor = initialPalette.background
+        }
         updateTerminalRuntime(runtime, { terminal: activeTerminal, fit, search })
         if (host.clientWidth > 0 && host.clientHeight > 0) {
           fit.fit()
@@ -437,9 +442,15 @@ export function TerminalView({
   useEffect(() => {
     const terminal = runtime.terminal
     if (!terminal) return
-    terminal.options.theme = readTerminalPalette()
+    const palette = readTerminalPalette()
+    terminal.options.theme = palette
     terminal.options.fontFamily = readTerminalFontFamily(config.fontFamily)
     terminal.options.fontSize = config.fontSize
+    if (terminal.element) {
+      terminal.element.style.backgroundColor = palette.background
+      const vp = terminal.element.querySelector<HTMLElement>('.xterm-viewport')
+      if (vp) vp.style.backgroundColor = palette.background
+    }
     resizeSession()
   }, [runtime, runtime.terminal, themeRevision, config.fontFamily, config.fontSize, resizeSession])
 

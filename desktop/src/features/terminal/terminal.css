@@ -381,11 +381,57 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
+  background-color: var(--color-terminal-bg);
+}
+
+.terminal-host-el .xterm,
+.terminal-host-el .xterm .xterm-viewport,
+.terminal-host-el .xterm .xterm-scrollable-element,
+.terminal-host-el .xterm .xterm-screen {
+  background-color: var(--color-terminal-bg) !important;
 }
 
 .terminal-host-el .xterm {
   height: 100%;
   padding: 0;
+}
+
+.terminal-host-el .xterm-screen {
+  outline: none;
+}
+
+.terminal-host-el .xterm-scrollable-element > .shadow {
+  display: none !important;
+}
+
+.terminal-host-el .xterm-accessibility:not(.debug),
+.terminal-host-el .xterm-message {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  color: transparent;
+  pointer-events: none;
+}
+
+.terminal-host-el .xterm-accessibility-tree {
+  color: transparent;
+  pointer-events: none;
+}
+
+.terminal-host-el .xterm-helper-textarea {
+  position: absolute;
+  top: 0;
+  left: -9999em;
+  z-index: -5;
+  width: 0;
+  height: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  opacity: 0;
+  overflow: hidden;
+  resize: none;
+  white-space: nowrap;
 }
 
 .terminal-host-el .xterm-viewport {

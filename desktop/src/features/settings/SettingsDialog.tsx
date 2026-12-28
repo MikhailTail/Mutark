@@ -22,6 +22,7 @@ import { SessionSettingsExtras } from './SessionSettingsExtras'
 import { MobileConnectTab } from './MobileConnectTab'
 import { ImAdaptersTab } from './ImAdaptersTab'
 import { TerminalCliTab } from './TerminalCliTab'
+import { DiagnosticsTab } from './DiagnosticsTab'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
@@ -55,6 +56,7 @@ import {
   IconBookmark,
   IconSmartphone,
   IconTerminal,
+  IconHeartPulse,
 } from '../../components/icons'
 
 export interface SettingsDialogProps {
@@ -119,6 +121,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     { key: 'browser', label: '浏览器操控', icon: <IconGlobe size={15} /> },
     { key: 'computer', label: '操作电脑', icon: <IconMonitor size={15} /> },
     { key: 'agents', label: 'Agents', icon: <IconUsers size={15} /> },
+    { key: 'diagnostics', label: '诊断', icon: <IconHeartPulse size={15} /> },
     { key: 'session', label: '会话', icon: <IconChat size={15} /> },
   ]
   type TabKey = (typeof ALL_TABS)[number]['key']
@@ -579,6 +582,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
           {activeTab === 'agents' && (
             <AgentsTab baseUrl={props.baseUrl} modelOptions={props.modelOptions} providers={props.providers} />
           )}
+
+          {activeTab === 'diagnostics' && <DiagnosticsTab baseUrl={props.baseUrl} cwd={props.cwd} />}
 
           {activeTab === 'session' && (
           <section className="settings-section">

@@ -93,6 +93,7 @@ import { RequestTrace } from './features/workspace/RequestTrace'
 import { SettingsDialog } from './features/settings/SettingsDialog'
 import { TurnMinimap } from './features/chat/TurnMinimap'
 import { TerminalDock } from './features/terminal/TerminalDock'
+import { installClientDiagnosticsCapture } from './lib/diagnosticsCapture'
 import {
   useTerminalStore,
   type CliPathStatus,
@@ -709,7 +710,10 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (baseUrl) setRuntimeBaseUrl(baseUrl)
+    if (baseUrl) {
+      setRuntimeBaseUrl(baseUrl)
+      installClientDiagnosticsCapture()
+    }
   }, [baseUrl])
 
   // 接入主进程 runtime 崩溃自动重启/彻底宕机通知，端口变更后自动切换全部活跃连接

@@ -3,6 +3,7 @@
  */
 
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { reportReactError } from '../lib/diagnosticsCapture'
 
 interface State {
   error: Error | null
@@ -17,6 +18,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[Mutark UI crash]', error, info.componentStack)
+    reportReactError(error, info)
   }
 
   render() {

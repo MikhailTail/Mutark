@@ -638,3 +638,11 @@ export const IconUnplug = ({ size = 15 }: { size?: number }) => (
     <path d="M12.5 6.5l2-2M15.5 9.5l2-2" />
   </Svg>
 )
+
+/** 诊断 / 健康脉冲 */
+export const IconHeartPulse = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+    <path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27" />
+  </Svg>
+)

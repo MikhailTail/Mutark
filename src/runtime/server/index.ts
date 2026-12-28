@@ -48,6 +48,8 @@ import { handlePromptOptimizeHttp } from './promptOptimizeApi.js'
 import { ImConfigStore } from '../im/configStore.js'
 import { ImAdapterSupervisor } from '../im/supervisor.js'
 import { handleImAdaptersHttp } from './imAdaptersApi.js'
+import { DiagnosticsService } from '../diagnostics/service.js'
+import { handleDiagnosticsHttp } from './diagnosticsApi.js'
 import { parseImAdapterArg, runImAdapterWorker } from '../im/workerEntry.js'
 import { isCliInvocation } from '../../cli/args.js'
 import { createWriteStream, mkdirSync, rmSync } from 'node:fs'
@@ -164,6 +166,7 @@ interface BuiltRuntimeContext {
   publicAccess: PublicAccessServer
   imConfigStore: ImConfigStore
   imSupervisor: ImAdapterSupervisor
+  diagnostics: DiagnosticsService
   setServerBaseUrl: (url: string) => void
 }
 
@@ -173,7 +176,7 @@ function serverOptions(
   mgr: SessionManager,
   sched: ScheduledTaskService,
   voice: VoiceService,
-  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string },
+  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string; diagnostics?: DiagnosticsService },
 ) {
   return buildRuntimeContext(authToken, rawAllowedOrigins, mgr, sched, voice, extra).options
 }
@@ -184,7 +187,7 @@ function buildRuntimeContext(
   mgr: SessionManager,
   sched: ScheduledTaskService,
   voice: VoiceService,
-  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string },
+  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string; diagnostics?: DiagnosticsService },
 ): BuiltRuntimeContext {
   const allowedOrigins = normalizeAllowedOrigins(rawAllowedOrigins)
   /** 单会话只读 /api/fs/raw 预览子令牌（绝不暴露主 AUTH_TOKEN 给不可信 HTML 预览） */
@@ -758,6 +761,8 @@ function buildRuntimeContext(
     if (runtimeSettingsRes) return runtimeSettingsRes
     const imRes = await handleImAdaptersHttp(req, url, corsHeaders, imConfigStore, imSupervisor, ctx.accessKind)
     if (imRes) return imRes
+    const diagRes = await handleDiagnosticsHttp(req, url, corsHeaders, diagnostics, mgr, ctx.accessKind === 'local-desktop')
+    if (diagRes) return diagRes
     const memRes = await handleMemoryHttp(req, url, corsHeaders)
     if (memRes) return memRes
     const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)
@@ -791,6 +796,7 @@ function buildRuntimeContext(
   }
 
   let runtimeServerBaseUrl = PORT > 0 ? `http://${HOST}:${PORT}` : ''
+  const diagnostics = extra?.diagnostics ?? new DiagnosticsService({ homeDir: extra?.h5HomeDir })
   const imConfigStore = new ImConfigStore(extra?.h5HomeDir)
   const imSupervisor = new ImAdapterSupervisor({
     configStore: imConfigStore,
@@ -839,6 +845,7 @@ function buildRuntimeContext(
     publicAccess,
     imConfigStore,
     imSupervisor,
+    diagnostics,
     setServerBaseUrl: (u: string) => {
       runtimeServerBaseUrl = u
     },
@@ -969,6 +976,7 @@ export interface RuntimeServerOptions {
   h5HomeDir?: string
   publicAccessStorePath?: string
   staticDistDir?: string
+  diagnostics?: DiagnosticsService
 }
 
 /**
@@ -988,6 +996,7 @@ export function startServer(opts: RuntimeServerOptions = {}): ReturnType<typeof 
     h5HomeDir: opts.h5HomeDir,
     publicAccessStorePath: opts.publicAccessStorePath,
     staticDistDir: opts.staticDistDir,
+    diagnostics: opts.diagnostics,
   })
   const server = Bun.serve<WsData>({
     ...built.options,
@@ -1252,6 +1261,8 @@ export async function startHeadlessRuntimeServer(): Promise<void> {
   scheduledService.start()
   const voiceService = new VoiceService()
   const built = buildRuntimeContext(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService)
+  built.diagnostics.installConsoleCapture()
+  built.diagnostics.installProcessCapture()
   const server = Bun.serve<WsData>({ ...built.options, port, hostname: host })
   built.setServerBaseUrl(`http://${host}:${server.port}`)
 
