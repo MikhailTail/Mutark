@@ -346,6 +346,7 @@ export class SessionManager {
       permissionMode: params.permissionMode,
       contextWindow,
       summarize,
+      getSessionProvider: () => ({ provider: clientRef.provider, model: clientRef.model }),
       // 团队计划变更 → 事件 + sqlite（team_plans 表）
       emitPlanChanged: p => {
         void emitOrch('plan_changed', {
@@ -428,6 +429,7 @@ export class SessionManager {
       externalSignal: sessionAbort.signal,
       // 计划批准等运行时自发的模式切换：落盘 + 同步子 agent/swarm + 通知前端
       onPermissionModeChanged: mode => this.setPermissionMode(sessionId, mode),
+      getSessionProvider: () => ({ provider: clientRef.provider, model: clientRef.model }),
     }
 
     const runner = new SessionRunner(opts)
@@ -461,6 +463,7 @@ export class SessionManager {
           contextWindow,
           permissionMode: params.permissionMode,
           summarize,
+          getSessionProvider: () => ({ provider: clientRef.provider, model: clientRef.model }),
           requestPermission: req =>
             runnerRef
               ? runnerRef.requestPermission(req)

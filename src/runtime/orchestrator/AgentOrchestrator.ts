@@ -96,6 +96,8 @@ export interface OrchestratorDeps {
   contextWindow?: number
   /** 摘要器（子 agent 压缩用） */
   summarize?: (msgs: ChatMessage[]) => Promise<string>
+  /** 读取当前会话实时供应商与模型（供子 agent 内 WebSearch/WebFetch 调用模型自带搜索） */
+  getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
   signal: AbortSignal
 }
 
@@ -438,6 +440,7 @@ export class AgentOrchestrator {
     try {
       await runAgentTurn({
         modelClient: this.deps.modelClient,
+        getSessionProvider: this.deps.getSessionProvider,
         allTools: tools,
         toolSpec: effectiveToolSpec,
         isSubAgent: true,

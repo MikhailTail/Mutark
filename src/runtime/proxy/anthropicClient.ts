@@ -108,7 +108,7 @@ export class AnthropicModelClient implements ModelClient {
           break
         }
         case 'content_block_start': {
-          const block = event.content_block
+          const block = event.content_block as unknown as Record<string, unknown>
           const idx = event.index
           if (block.type === 'text') {
             yield { type: 'content_start', blockIndex: idx, blockType: 'text' }
@@ -117,9 +117,21 @@ export class AnthropicModelClient implements ModelClient {
           } else if (block.type === 'redacted_thinking') {
             yield { type: 'redacted_thinking', blockIndex: idx, data: (block as { data?: string }).data ?? '' }
           } else if (block.type === 'tool_use') {
-            toolMeta.set(idx, { id: block.id, name: block.name })
+            const id = String(block.id ?? '')
+            const name = String(block.name ?? '')
+            toolMeta.set(idx, { id, name })
             toolJsonAcc.set(idx, '')
-            yield { type: 'tool_use_start', blockIndex: idx, id: block.id, name: block.name }
+            yield { type: 'tool_use_start', blockIndex: idx, id, name }
+          } else if (block.type === 'web_search_tool_result' && Array.isArray(block.content)) {
+            // 若上游服务端主动返回了原生 web_search 结果块，将其来源链接优雅转成可读引用而非丢弃
+            const items = (block.content as Array<Record<string, unknown>>)
+              .filter(it => it.type === 'web_search_result' && typeof it.url === 'string')
+              .slice(0, 6)
+              .map(it => `- [${String(it.title ?? it.url)}](${String(it.url)})`)
+            if (items.length > 0) {
+              yield { type: 'content_start', blockIndex: idx, blockType: 'text' }
+              yield { type: 'text_delta', blockIndex: idx, delta: `\n> 参考来源：\n${items.join('\n')}\n\n` }
+            }
           }
           break
         }

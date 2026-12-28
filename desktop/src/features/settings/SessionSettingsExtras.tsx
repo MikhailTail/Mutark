@@ -19,8 +19,8 @@ const PROXY_LABELS: Record<RuntimeProxyMode, string> = {
 }
 
 const SEARCH_LABELS: Record<RuntimeWebSearchMode, string> = {
-  auto: '自动（优先模型/已配 Key，降级 DuckDuckGo）',
-  anthropic: '优先模型自带搜索（降级 DuckDuckGo）',
+  auto: '自动（优先模型自带搜索 → 已配 Key → 免费搜索）',
+  anthropic: '优先模型自带搜索（Claude / GLM / Kimi / OpenAI / DeepSeek）',
   tavily: 'Tavily API',
   brave: 'Brave Search API',
   deepseek: 'DeepSeek Search API',
@@ -106,11 +106,18 @@ export function SessionSettingsExtras({ baseUrl }: { baseUrl: string }) {
           onChange={v => setProxyMode(v as RuntimeProxyMode)}
           triggerLabel={PROXY_LABELS[proxyMode]}
           options={[
-            { value: 'system', label: '跟随系统代理', description: '沿用系统/启动环境中的 HTTP_PROXY / HTTPS_PROXY' },
+            { value: 'system', label: '跟随系统代理', description: '自动读取 Windows 系统代理及 HTTP_PROXY / HTTPS_PROXY' },
             { value: 'direct', label: '直连（不使用代理）', description: '清空代理环境变量，直连目标服务' },
             { value: 'manual', label: '手动代理', description: '自定义代理地址，如 http://127.0.0.1:7890' },
           ]}
         />
+        {proxyMode === 'system' && (
+          <small className="provider-desc">
+            {snap?.detectedSystemProxy
+              ? `已自动探测到系统代理：${snap.detectedSystemProxy}`
+              : '当前未探测到系统代理（将直连网络；若使用 Clash/v2rayN 请开启系统代理或改用手动代理）'}
+          </small>
+        )}
       </div>
 
       {proxyMode === 'manual' && (
@@ -148,11 +155,11 @@ export function SessionSettingsExtras({ baseUrl }: { baseUrl: string }) {
           onChange={v => setSearchMode(v as RuntimeWebSearchMode)}
           triggerLabel={SEARCH_LABELS[searchMode]}
           options={[
-            { value: 'auto', label: '自动（推荐）', description: '优先使用已配置的独立供应商，失败或未配置自动降级 DuckDuckGo' },
-            { value: 'anthropic', label: '优先模型自带搜索', description: '不支持或失败时自动降级到已配置供应商 / DuckDuckGo' },
+            { value: 'auto', label: '自动（推荐）', description: '优先调用当前模型自带搜索（Claude / GLM / Kimi / DeepSeek / OpenAI / Qwen / Gemini），不支持时降级到已配 Key 或 DuckDuckGo / Bing' },
+            { value: 'anthropic', label: '优先模型自带搜索', description: '优先使用当前会话模型的原生联网搜索，失败时附原因并自动降级' },
             { value: 'tavily', label: 'Tavily API', description: '使用下方 Tavily API Key' },
             { value: 'brave', label: 'Brave Search API', description: '使用下方 Brave Search API Key' },
-            { value: 'deepseek', label: 'DeepSeek Search API', description: '使用下方 DeepSeek Search API Key' },
+            { value: 'deepseek', label: 'DeepSeek Search API', description: '使用下方 DeepSeek API Key（留空时自动复用当前 DeepSeek 供应商 Key）' },
             { value: 'duckduckgo', label: '仅 DuckDuckGo', description: '免费使用 DuckDuckGo HTML 搜索，无需 API Key' },
             { value: 'disabled', label: '禁用 WebSearch', description: '禁用网络搜索工具' },
           ]}

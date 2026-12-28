@@ -12,7 +12,7 @@ import { dirname, resolve, isAbsolute, relative, sep } from 'node:path'
 import { lookup } from 'node:dns/promises'
 import { spawn } from 'node:child_process'
 import { Glob } from 'bun'
-import type { Tool, ToolResult } from './Tool.js'
+import type { Tool, ToolContext, ToolResult } from './Tool.js'
 import { sanitizedChildEnv } from '../shared/childEnv.js'
 
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024
@@ -820,29 +820,69 @@ export const TodoWriteTool: Tool<TodoInput> = {
 // WebFetch —— 获取网页正文（转为 Markdown/纯文本）
 // ---------------------------------------------------------------------------
 
-/** 粗略地把 HTML 转为可读纯文本（去标签、折叠空白、截断） */
+/** 粗略地把 HTML 转为可读纯文本（去标签、折叠空白、解码实体） */
 function htmlToText(html: string): string {
-  // 去掉 script/style/head 块及其内容
   let text = html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<head[\s\S]*?<\/head>/gi, '')
-  // 块级元素换行
-  text = text.replace(/<\/?(p|div|h[1-6]|li|tr|br|hr)[^>]*>/gi, '\n')
-  // 去掉其余标签
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
+  text = text.replace(/<\/?(p|div|section|article|main|h[1-6]|li|tr|br|hr|blockquote|pre)[^>]*>/gi, '\n')
   text = text.replace(/<[^>]+>/g, '')
-  // 解码基础 HTML 实体
   text = text
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-  // 折叠多余空白行与尾行空格
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _
+    })
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _
+    })
   text = text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
   return text
+}
+
+const WEBFETCH_BROWSER_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+}
+
+function detectCharset(contentType: string, rawBytes: Uint8Array): string {
+  const fromHeader = contentType.match(/charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i)?.[1]
+  if (fromHeader) return fromHeader.toLowerCase()
+  const headAscii = new TextDecoder('latin1').decode(rawBytes.subarray(0, Math.min(2048, rawBytes.length)))
+  const fromMeta =
+    headAscii.match(/<meta[^>]+charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i)?.[1] ??
+    headAscii.match(/<meta[^>]+content\s*=\s*["'][^"']*charset=([a-zA-Z0-9_-]+)/i)?.[1]
+  return fromMeta ? fromMeta.toLowerCase() : 'utf-8'
+}
+
+function decodeBoundedBytes(bytes: Uint8Array, contentType: string): string {
+  const cs = detectCharset(contentType, bytes)
+  const normalized = cs === 'gb2312' || cs === 'gbk' ? 'gb18030' : cs
+  try {
+    return new TextDecoder(normalized, { fatal: false }).decode(bytes)
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  }
+}
+
+function looksLikeJsBlockedPage(bodyText: string, rawHtml: string): boolean {
+  if (/just a moment\.\.\.|checking your browser|enable javascript and cookies|cf-browser-verification|captcha/i.test(rawHtml)) {
+    return bodyText.length < 1200
+  }
+  if (rawHtml.length > 1500 && bodyText.length < 140) return true
+  return false
 }
 
 type WebFetchInput = { url: string; maxChars?: number }
@@ -963,10 +1003,11 @@ export function isBlockedIPv6(ip: string): boolean {
 }
 
 /**
- * 校验 URL 可被安全抓取：仅 http(s)，且解析出的所有地址都不在
- * 回环/私网/链路本地范围内。DNS 重绑定无法完全防御，但已覆盖常见 SSRF 目标。
+ * 校验 URL 可被安全抓取：仅 http(s)，拒绝本地/保留域名与所有私网/回环/元数据 IP 字面量。
+ * 未走代理时强制做本地 DNS 解析检查；当明确经由 HTTP/SOCKS 代理出网且目标为公网域名时，
+ * 跳过本地 DNS 解析（避免代理环境下本机 DNS 污染或无法解析导致全部公网抓取失败）。
  */
-export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
+export async function assertPublicHttpUrl(rawUrl: string, opts?: { viaProxy?: boolean }): Promise<URL> {
   let u: URL
   try {
     u = new URL(rawUrl)
@@ -985,8 +1026,17 @@ export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   ) {
     throw new Error(`拒绝访问本地域名: ${host}`)
   }
-  const numeric = host.includes(':') ? [{ address: host }] : /^\d+\.\d+\.\d+\.\d+$/.test(host) ? [{ address: host }] : null
-  const addrs = numeric ?? (await lookup(host, { all: true }).catch(() => []))
+  const isNumeric = host.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(host)
+  if (isNumeric) {
+    const blocked = host.includes(':') ? isBlockedIPv6(host) : isBlockedIPv4(host)
+    if (blocked) throw new Error(`拒绝访问内网/保留地址: ${host}`)
+    return u
+  }
+  if (opts?.viaProxy) {
+    // 经由代理请求公网域名时由代理侧做 DNS 解析（数字 IP 与本地域名已在上方严格拦截）
+    return u
+  }
+  const addrs = await lookup(host, { all: true }).catch(() => [])
   if (addrs.length === 0) throw new Error(`域名无法解析: ${host}`)
   for (const a of addrs) {
     const blocked = a.address.includes(':') ? isBlockedIPv6(a.address) : isBlockedIPv4(a.address)
@@ -995,8 +1045,12 @@ export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   return u
 }
 
-/** 流式读取响应文本并强制限制最大字节数，防止超大响应导致 OOM */
-async function readBoundedText(resp: Response, maxBytes: number): Promise<{ text: string; truncatedBytes: boolean }> {
+/** 流式读取响应文本并强制限制最大字节数，防止超大响应导致 OOM，同时自动识别 GBK/GB18030 编码 */
+async function readBoundedText(
+  resp: Response,
+  maxBytes: number,
+  contentType = '',
+): Promise<{ text: string; truncatedBytes: boolean }> {
   const declared = Number(resp.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > maxBytes * 4) {
     await resp.body?.cancel().catch(() => {})
@@ -1032,13 +1086,64 @@ async function readBoundedText(resp: Response, maxBytes: number): Promise<{ text
     merged.set(c, offset)
     offset += c.byteLength
   }
-  return { text: new TextDecoder('utf-8', { fatal: false }).decode(merged), truncatedBytes }
+  return { text: decodeBoundedBytes(merged, contentType), truncatedBytes }
+}
+
+/** 在系统代理模式下若运行期间新开启了 Windows 系统代理，动态同步一次代理环境 */
+function syncSystemProxyIfNeeded(): void {
+  const rt = loadRuntimeSettings()
+  if (rt.proxyMode === 'system' && !getActiveProxyUrl('https:')) {
+    applyProxyEnv(rt)
+  }
+}
+
+/** 公网 URL 在直连遭遇反爬 403/429/JS 壳时的安全兜底（仅对已通过 SSRF 校验的公网 URL 调用） */
+async function fallbackPublicWebFetch(
+  targetUrl: string,
+  maxChars: number,
+  ctx: ToolContext,
+): Promise<{ content: string; source: string } | null> {
+  // 1) 优先尝试当前会话模型的原生 web_fetch（如 Anthropic web_fetch_20250910）
+  const active = ctx.getSessionProvider?.()
+  if (active) {
+    try {
+      const nativeBody = await fetchWithAnthropicNativeWebFetch(targetUrl, active, maxChars, ctx.signal)
+      if (nativeBody && nativeBody.trim().length > 40) {
+        return { content: nativeBody, source: 'Anthropic 原生 WebFetch' }
+      }
+    } catch {
+      /* 降级到下一步 */
+    }
+  }
+  // 2) Jina Reader 渲染提取公开网页为纯净 Markdown（可穿透常见 SPA 与反爬页）
+  try {
+    const readerUrl = `https://r.jina.ai/${targetUrl}`
+    const r = await fetch(readerUrl, {
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(22_000)]),
+      headers: {
+        ...WEBFETCH_BROWSER_HEADERS,
+        Accept: 'text/plain, text/markdown;q=0.9, */*;q=0.8',
+      },
+      redirect: 'follow',
+    })
+    if (r.ok) {
+      const read = await readBoundedText(r, WEBFETCH_MAX_BYTES, r.headers.get('content-type') ?? '')
+      if (read.text.trim().length > 60) {
+        return { content: read.text.trim(), source: 'Reader 渲染提取' }
+      }
+    } else {
+      await r.body?.cancel().catch(() => {})
+    }
+  } catch {
+    /* 兜底失败，回吐直连原因 */
+  }
+  return null
 }
 
 export const WebFetchTool: Tool<WebFetchInput> = {
   name: 'WebFetch',
   description:
-    '获取指定 URL 的网页内容，将 HTML 转换为可读纯文本后返回。适合获取文档、API 参考、代码示例等。maxChars 默认 20000，最大 100000。',
+    '获取指定 URL 的网页内容，将 HTML 转换为可读纯文本/Markdown 返回。自动适配系统代理，遇到反爬或纯 JS 页面时自动尝试模型原生抓取或 Reader 渲染。maxChars 默认 20000，最大 100000。',
   category: 'read',
   isReadOnly: true,
   inputSchema: z.object({
@@ -1047,17 +1152,23 @@ export const WebFetchTool: Tool<WebFetchInput> = {
   }),
   displayName: i => `WebFetch ${i.url}`,
   async execute(input, ctx): Promise<ToolResult> {
+    syncSystemProxyIfNeeded()
     const maxChars = Math.min(input.maxChars ?? 20_000, 100_000)
     // 手动跟随重定向（最多 5 跳），每一跳都重新做 SSRF 校验并施加单跳超时
     let current = input.url
     let resp: Response | null = null
+    let validatedPublic = false
+    let directErrMsg = ''
     try {
       for (let hop = 0; hop <= 5; hop++) {
-        await assertPublicHttpUrl(current)
+        const parsedPreview = new URL(current)
+        const viaProxy = Boolean(getActiveProxyUrl(parsedPreview.protocol === 'http:' ? 'http:' : 'https:'))
+        await assertPublicHttpUrl(current, { viaProxy })
+        validatedPublic = true
         const hopSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(WEBFETCH_TIMEOUT_MS)])
         const r = await fetch(current, {
           signal: hopSignal,
-          headers: { 'User-Agent': 'Mutark/1.0 (+https://github.com/mutark/mutark)' },
+          headers: WEBFETCH_BROWSER_HEADERS,
           redirect: 'manual',
         })
         if (r.status >= 300 && r.status < 400) {
@@ -1066,86 +1177,82 @@ export const WebFetchTool: Tool<WebFetchInput> = {
           if (!loc) return { content: `HTTP ${r.status} 重定向但缺少 Location`, isError: true }
           if (hop === 5) return { content: '重定向次数过多（>5）', isError: true }
           current = new URL(loc, current).href
+          validatedPublic = false
           continue
         }
         resp = r
         break
       }
     } catch (err: any) {
-      return { content: `请求失败: ${err?.message ?? err}`, isError: true }
+      directErrMsg = err?.message ?? String(err)
+      // 若尚未通过公网 URL 校验（例如非法/内网/回环地址），绝不触发任何外部兜底
+      if (!validatedPublic) {
+        return { content: `请求失败: ${directErrMsg}`, isError: true }
+      }
     }
+
     if (!resp || !resp.ok) {
+      const statusCode = resp?.status
+      const statusText = resp?.statusText ?? ''
       await resp?.body?.cancel().catch(() => {})
-      return { content: `HTTP ${resp?.status ?? '?'} ${resp?.statusText ?? ''}`.trim(), isError: true }
+      if (validatedPublic) {
+        const fb = await fallbackPublicWebFetch(current, maxChars, ctx)
+        if (fb) {
+          let content = fb.content
+          if (content.length > maxChars) {
+            content = content.slice(0, maxChars) + `\n\n... [内容过长，已截断 ${content.length - maxChars} 字符]`
+          }
+          return { content: `URL: ${current}\n[抓取方式: ${fb.source}]\n\n${content}`, isError: false }
+        }
+      }
+      if (directErrMsg) return { content: `请求失败: ${directErrMsg}`, isError: true }
+      return { content: `HTTP ${statusCode ?? '?'} ${statusText}`.trim(), isError: true }
     }
+
     const contentType = resp.headers.get('content-type') ?? ''
     let rawText: string
     let truncatedBytes = false
     try {
-      const read = await readBoundedText(resp, WEBFETCH_MAX_BYTES)
+      const read = await readBoundedText(resp, WEBFETCH_MAX_BYTES, contentType)
       rawText = read.text
       truncatedBytes = read.truncatedBytes
     } catch (err: any) {
       return { content: `读取响应失败: ${err?.message ?? err}`, isError: true }
     }
-    let body = contentType.includes('text/html') ? htmlToText(rawText) : rawText
+    const isHtml = contentType.includes('text/html') || /^\s*<!doctype\s+html|<html[\s>]/i.test(rawText.slice(0, 512))
+    let body = isHtml ? htmlToText(rawText) : rawText
+    let sourceTag = ''
+    if (isHtml && looksLikeJsBlockedPage(body, rawText)) {
+      const fb = await fallbackPublicWebFetch(current, maxChars, ctx)
+      if (fb && fb.content.length > body.length) {
+        body = fb.content
+        sourceTag = `\n[抓取方式: ${fb.source}]`
+      }
+    }
     if (body.length > maxChars) {
       body = body.slice(0, maxChars) + `\n\n... [内容过长，已截断 ${body.length - maxChars} 字符]`
     } else if (truncatedBytes) {
       body += `\n\n... [原始响应超过 ${Math.round(WEBFETCH_MAX_BYTES / (1024 * 1024))} MB 上限，已截断]`
     }
-    return { content: `URL: ${input.url}\n\n${body}`, isError: false }
+    return { content: `URL: ${current}${sourceTag}\n\n${body}`, isError: false }
   },
 }
 
 // ---------------------------------------------------------------------------
-// WebSearch —— 调用 DuckDuckGo Instant Answer API 进行网页搜索
+// WebSearch —— 优先模型自带搜索 → 独立搜索 API → 免费兜底（DuckDuckGo / Bing）
 // ---------------------------------------------------------------------------
-
-/** DDG HTML 搜索结果条目 */
-interface DdgResult {
-  title: string
-  url: string
-  snippet: string
-}
-
-/** 从 DuckDuckGo HTML 搜索页面解析前 N 条结果 */
-function parseDdgHtml(html: string, maxResults: number): DdgResult[] {
-  const results: DdgResult[] = []
-  // 匹配 <a class="result__a" href="...">标题</a> 与其后的 snippet
-  const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi
-  const snippetRe = /<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi
-  const links: { url: string; title: string }[] = []
-  let m: RegExpExecArray | null
-  while ((m = linkRe.exec(html)) !== null) {
-    const url = m[1] ?? ''
-    const rawTitle = m[2] ?? ''
-    const title = rawTitle.replace(/<[^>]+>/g, '').trim()
-    if (url && title) links.push({ url, title })
-    if (links.length >= maxResults * 2) break
-  }
-  const snippets: string[] = []
-  while ((m = snippetRe.exec(html)) !== null) {
-    const raw = m[1] ?? ''
-    snippets.push(raw.replace(/<[^>]+>/g, '').trim())
-  }
-  for (let i = 0; i < Math.min(links.length, maxResults); i++) {
-    const link = links[i]
-    if (!link) continue
-    results.push({ title: link.title, url: link.url, snippet: snippets[i] ?? '' })
-  }
-  return results
-}
 
 type WebSearchInput = { query: string; maxResults?: number }
 
-import { loadRuntimeSettings } from '../persist/runtimeSettings.js'
-
-interface SearchHit {
-  title: string
-  url: string
-  snippet: string
-}
+import { applyProxyEnv, getActiveProxyUrl, loadRuntimeSettings } from '../persist/runtimeSettings.js'
+import {
+  fetchWithAnthropicNativeWebFetch,
+  searchWithActiveModel,
+  searchWithBing,
+  searchWithDeepSeekApi,
+  searchWithDuckDuckGo,
+  type SearchHit,
+} from './webSearchProviders.js'
 
 async function searchWithTavily(query: string, apiKey: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
   const resp = await fetch('https://api.tavily.com/search', {
@@ -1186,48 +1293,28 @@ async function searchWithBrave(query: string, apiKey: string, n: number, signal:
     .map(r => ({ title: r.title!, url: r.url!, snippet: typeof r.description === 'string' ? r.description : '' }))
 }
 
-async function searchWithDeepSeek(query: string, apiKey: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
-  if (!query.trim() || Array.from(query).length > 128) {
-    throw new Error('DeepSeek 搜索查询词长度需在 1–128 字符之间')
-  }
-  const resp = await fetch('https://api.deepseek.com/v1/tools/search', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, count: n, need_content: false }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-  })
-  if (!resp.ok) {
-    const reason = resp.status === 401 ? 'API Key 无效' : resp.status === 402 ? '余额不足' : resp.status === 429 ? '请求过于频繁' : '请求失败'
-    throw new Error(`DeepSeek 搜索失败: HTTP ${resp.status} (${reason})`)
-  }
-  const body = (await resp.json()) as { results?: Array<{ title?: string; url?: string; summary?: string; snippet?: string }> }
-  return (body.results ?? [])
-    .filter(r => typeof r.title === 'string' && typeof r.url === 'string')
-    .slice(0, n)
-    .map(r => ({ title: r.title!, url: r.url!, snippet: (r.summary || r.snippet || '').slice(0, 600) }))
-}
-
-async function searchWithDuckDuckGo(query: string, n: number, signal: AbortSignal): Promise<SearchHit[]> {
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
-  const resp = await fetch(url, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Mutark/1.0)', Accept: 'text/html' },
-    redirect: 'follow',
-  })
-  if (!resp.ok) throw new Error(`DuckDuckGo 搜索失败: HTTP ${resp.status}`)
-  const html = await resp.text()
-  return parseDdgHtml(html, n)
-}
-
-function formatSearchHits(provider: string, query: string, results: SearchHit[]): ToolResult {
+function formatSearchHits(
+  provider: string,
+  query: string,
+  results: SearchHit[],
+  opts?: { summary?: string; fallbackNote?: string },
+): ToolResult {
+  const headerNote = opts?.fallbackNote ? `${opts.fallbackNote}\n\n` : ''
+  const summaryBlock = opts?.summary ? `${opts.summary}\n\n` : ''
   if (results.length === 0) {
-    return { content: `[${provider}] 未找到与「${query}」相关的结果。`, isError: false }
+    if (opts?.summary) {
+      return {
+        content: `${headerNote}[${provider}] 搜索「${query}」结果：\n\n${opts.summary}`,
+        isError: false,
+      }
+    }
+    return { content: `${headerNote}[${provider}] 未找到与「${query}」相关的结果。`, isError: false }
   }
   const lines = results.map(
     (r, i) => `${i + 1}. **${r.title}**\n   ${r.url}\n   ${r.snippet || '（无摘要）'}`,
   )
   return {
-    content: `[${provider}] 搜索「${query}」共返回 ${results.length} 条结果：\n\n${lines.join('\n\n')}`,
+    content: `${headerNote}[${provider}] 搜索「${query}」共返回 ${results.length} 条结果：\n\n${summaryBlock}${lines.join('\n\n')}`,
     isError: false,
   }
 }
@@ -1235,7 +1322,7 @@ function formatSearchHits(provider: string, query: string, results: SearchHit[])
 export const WebSearchTool: Tool<WebSearchInput> = {
   name: 'WebSearch',
   description:
-    '搜索网络并返回前 N 条结果（标题、URL、摘要）。默认按「已配置的独立搜索供应商（Tavily/Brave/DeepSeek）→ 自动降级 DuckDuckGo」策略执行，可在「设置 → 会话」中配置搜索引擎与 API Key。',
+    '搜索网络并返回前 N 条结果（标题、URL、摘要）。默认优先调用当前会话模型自带的联网搜索能力（Claude / GLM / Kimi / DeepSeek / OpenAI / Qwen / Gemini），不支持或失败时按「已配置的独立搜索 API（Tavily / Brave / DeepSeek）→ 免费搜索（DuckDuckGo / Bing）」顺序自动降级。',
   category: 'read',
   isReadOnly: true,
   inputSchema: z.object({
@@ -1244,9 +1331,11 @@ export const WebSearchTool: Tool<WebSearchInput> = {
   }),
   displayName: i => `WebSearch: ${i.query}`,
   async execute(input, ctx): Promise<ToolResult> {
+    syncSystemProxyIfNeeded()
     const n = Math.min(input.maxResults ?? 8, 20)
     const ws = loadRuntimeSettings().webSearch
     const mode = ws.mode ?? 'auto'
+    const active = ctx.getSessionProvider?.()
 
     if (mode === 'disabled') {
       return { content: 'WebSearch 已在「设置 → 会话」中禁用。', isError: true }
@@ -1262,29 +1351,70 @@ export const WebSearchTool: Tool<WebSearchInput> = {
         return formatSearchHits('Brave', input.query, await searchWithBrave(input.query, ws.braveApiKey, n, ctx.signal))
       }
       if (mode === 'deepseek') {
-        if (!ws.deepseekApiKey) return { content: '未配置 DeepSeek Search API Key，请在「设置 → 会话」中填写。', isError: true }
-        return formatSearchHits('DeepSeek', input.query, await searchWithDeepSeek(input.query, ws.deepseekApiKey, n, ctx.signal))
+        const key =
+          ws.deepseekApiKey ||
+          (active && (active.provider.providerId === 'deepseek' || (active.provider.baseURL || '').includes('deepseek.com'))
+            ? active.provider.apiKey
+            : undefined)
+        if (!key) return { content: '未配置 DeepSeek Search API Key，请在「设置 → 会话」中填写。', isError: true }
+        return formatSearchHits('DeepSeek', input.query, await searchWithDeepSeekApi(input.query, key, n, ctx.signal))
       }
       if (mode === 'duckduckgo') {
         return formatSearchHits('DuckDuckGo', input.query, await searchWithDuckDuckGo(input.query, n, ctx.signal))
       }
 
-      // auto / anthropic：优先尝试已配置 API Key 的供应商，均未配置或失败时自动降级到 DuckDuckGo
+      // auto / anthropic：
+      // 1) 优先调用当前会话模型自带的联网搜索（Claude / GLM / Kimi / DeepSeek / OpenAI / Qwen / OpenRouter / Gemini）
+      let nativeFailReason = ''
+      if (active) {
+        try {
+          const nativeRes = await searchWithActiveModel(input.query, n, active, ctx.signal)
+          if (nativeRes.hits.length > 0 || (nativeRes.summary && nativeRes.summary.length > 0)) {
+            return formatSearchHits(nativeRes.providerLabel, input.query, nativeRes.hits, {
+              summary: nativeRes.summary,
+            })
+          }
+          nativeFailReason = '模型未返回搜索结果'
+        } catch (err) {
+          nativeFailReason = err instanceof Error ? err.message : String(err)
+        }
+      }
+
+      // 2) 回退到已配置 API Key 的独立搜索供应商，再回退到免费搜索（DuckDuckGo / Bing）
       const candidates: Array<{ name: string; run: () => Promise<SearchHit[]> }> = []
       if (ws.tavilyApiKey) candidates.push({ name: 'Tavily', run: () => searchWithTavily(input.query, ws.tavilyApiKey!, n, ctx.signal) })
       if (ws.braveApiKey) candidates.push({ name: 'Brave', run: () => searchWithBrave(input.query, ws.braveApiKey!, n, ctx.signal) })
-      if (ws.deepseekApiKey) candidates.push({ name: 'DeepSeek', run: () => searchWithDeepSeek(input.query, ws.deepseekApiKey!, n, ctx.signal) })
+      if (ws.deepseekApiKey) {
+        candidates.push({ name: 'DeepSeek', run: () => searchWithDeepSeekApi(input.query, ws.deepseekApiKey!, n, ctx.signal) })
+      }
       candidates.push({ name: 'DuckDuckGo', run: () => searchWithDuckDuckGo(input.query, n, ctx.signal) })
+      candidates.push({ name: 'Bing', run: () => searchWithBing(input.query, n, ctx.signal) })
 
-      let lastErr: unknown
+      const errors: string[] = []
+      let emptyProvider: string | null = null
       for (const c of candidates) {
         try {
-          return formatSearchHits(c.name, input.query, await c.run())
+          const hits = await c.run()
+          if (hits.length === 0) {
+            if (!emptyProvider) emptyProvider = c.name
+            continue
+          }
+          const fallbackNote = nativeFailReason
+            ? `[注: 模型自带搜索未生效（${nativeFailReason.slice(0, 140)}），已自动回退到 ${c.name}]`
+            : undefined
+          return formatSearchHits(c.name, input.query, hits, { fallbackNote })
         } catch (err) {
-          lastErr = err
+          errors.push(`${c.name}: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-      return { content: `搜索请求失败: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`, isError: true }
+      if (emptyProvider) {
+        const fallbackNote = nativeFailReason
+          ? `[注: 模型自带搜索未生效（${nativeFailReason.slice(0, 140)}），已自动回退到 ${emptyProvider}]`
+          : undefined
+        return formatSearchHits(emptyProvider, input.query, [], { fallbackNote })
+      }
+      const prefix = nativeFailReason ? `模型自带搜索(${nativeFailReason}); ` : ''
+      return { content: `所有搜索引擎均失败: ${prefix}${errors.join('; ')}`, isError: true }
     } catch (err: any) {
       return { content: `搜索请求失败: ${err?.message ?? err}`, isError: true }
     }

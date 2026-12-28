@@ -6,6 +6,7 @@
  */
 
 import {
+  getDetectedSystemProxySummary,
   loadRuntimeSettings,
   saveRuntimeSettings,
   type RuntimeSettings,
@@ -31,6 +32,7 @@ function serializeSettings(s: RuntimeSettings) {
   return {
     proxyMode: s.proxyMode,
     proxyUrl: s.proxyUrl ?? '',
+    detectedSystemProxy: getDetectedSystemProxySummary(),
     requestTimeoutSec: s.requestTimeoutSec,
     webSearch: {
       mode: s.webSearch.mode,

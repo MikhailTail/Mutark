@@ -248,6 +248,7 @@ export type RuntimeWebSearchMode =
 export interface RuntimeSettingsSnapshot {
   proxyMode: RuntimeProxyMode
   proxyUrl: string
+  detectedSystemProxy?: string
   requestTimeoutSec: number
   webSearch: {
     mode: RuntimeWebSearchMode

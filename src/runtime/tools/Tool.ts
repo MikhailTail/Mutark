@@ -56,6 +56,8 @@ export interface ToolContext {
   requestPlanApproval?: (plan: string) => Promise<{ approved: boolean; feedback?: string }>
   /** 待办清单更新回调（TodoWrite 用）：把最新 todos 推给 UI 活动面板 */
   emitTodo?: (todos: Array<{ id: string; content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'high' | 'medium' | 'low' }>) => void
+  /** 读取当前会话活跃的供应商配置与模型（供 WebSearch / WebFetch 优先调用模型原生搜索/抓取能力） */
+  getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
 }
 
 export interface ToolResult {

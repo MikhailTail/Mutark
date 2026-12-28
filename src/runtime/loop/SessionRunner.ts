@@ -275,6 +275,8 @@ export interface SessionRunnerOptions {
    * 用户主动切换走 setPermissionMode，不触发此回调，避免回环。
    */
   onPermissionModeChanged?: (mode: import('../permissions/mode.js').PermissionMode) => void
+  /** 读取当前会话实时供应商配置与模型（供 WebSearch/WebFetch 调用模型自带搜索） */
+  getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
 }
 
 export class SessionRunner {
@@ -741,6 +743,7 @@ export class SessionRunner {
         askUser: req => this.requestAskUser(req),
         requestPlanApproval: plan => this.requestPlanApproval(plan),
         emitTodo: todos => this.enqueueEmit('todo_updated', { todos }),
+        getSessionProvider: this.opts.getSessionProvider,
         permissionMode: this.permissionMode,
         getPermissionMode: () => this.permissionMode,
         emit: e => this.handleLoopEvent(e),

@@ -62,6 +62,7 @@ export interface SwarmDeps {
   contextWindow: number
   permissionMode?: PermissionMode
   summarize?: (msgs: ChatMessage[]) => Promise<string>
+  getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
   requestPermission: NonNullable<import('../tools/Tool.js').ToolContext['requestPermission']>
   runner: SessionRunner
   signal: AbortSignal
@@ -1745,6 +1746,7 @@ export class SwarmManager {
       contextWindow: this.deps.contextWindow,
       maxSteps: rec.maxTurns,
       summarize: this.deps.summarize,
+      getSessionProvider: this.deps.getSessionProvider,
       requestPermission: req => this.deps.requestPermission({ ...req, agentId: `swarm:${rec.name}` }),
       permissionMode: this.deps.permissionMode,
       signal: abort.signal,

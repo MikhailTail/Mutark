@@ -30,6 +30,7 @@ export interface MemberRuntimeDeps {
   /** 本成员每回合最大轮数（缺省不限制） */
   maxSteps?: number
   summarize?: (msgs: ChatMessage[]) => Promise<string>
+  getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
   requestPermission: NonNullable<import('../tools/Tool.js').ToolContext['requestPermission']>
   permissionMode?: PermissionMode
   signal: AbortSignal
@@ -104,6 +105,7 @@ export class MemberRuntime {
     try {
       outcome = await runAgentTurn({
         modelClient: deps.modelClient,
+        getSessionProvider: deps.getSessionProvider,
         allTools: deps.allTools,
         toolSpec: deps.toolSpec,
         isSubAgent: true,

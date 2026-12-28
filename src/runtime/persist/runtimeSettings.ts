@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -205,6 +206,107 @@ export function saveRuntimeSettings(patch: RuntimeSettingsPatch, homeDir = homed
   return next
 }
 
+export interface ParsedWindowsProxy {
+  http?: string
+  https?: string
+  all?: string
+  bypass?: string
+}
+
+function normalizeProxyEndpoint(raw: string, defaultScheme = 'http'): string | undefined {
+  const s = raw.trim()
+  if (!s) return undefined
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s
+  return `${defaultScheme}://${s}`
+}
+
+/** 解析 Windows 注册表 Internet Settings 的 ProxyServer 字符串（支持单地址或 http=...;https=...;socks=... 分协议映射） */
+export function parseWindowsProxyServer(raw: string): ParsedWindowsProxy {
+  const s = raw.trim()
+  if (!s) return {}
+  if (!s.includes('=')) {
+    const url = normalizeProxyEndpoint(s, 'http')
+    return url ? { http: url, https: url, all: url } : {}
+  }
+  const out: ParsedWindowsProxy = {}
+  for (const part of s.split(';')) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) continue
+    const k = part.slice(0, eq).trim().toLowerCase()
+    const v = part.slice(eq + 1).trim()
+    if (!v) continue
+    if (k === 'http') out.http = normalizeProxyEndpoint(v, 'http')
+    else if (k === 'https') out.https = normalizeProxyEndpoint(v, 'http')
+    else if (k === 'socks' || k === 'socks5') out.all = normalizeProxyEndpoint(v, 'socks5')
+    else if (k === 'socks4') out.all = normalizeProxyEndpoint(v, 'socks4')
+  }
+  if (!out.https && out.http) out.https = out.http
+  if (!out.http && out.https) out.http = out.https
+  if (!out.all) out.all = out.https ?? out.http
+  return out
+}
+
+/** 读取 Windows 系统代理（HKCU Internet Settings）；未开启或非 Windows 返回 null */
+export function detectWindowsSystemProxy(): ParsedWindowsProxy | null {
+  if (process.platform !== 'win32') return null
+  try {
+    const res = spawnSync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      { encoding: 'utf-8', timeout: 1500, windowsHide: true },
+    )
+    if (res.status !== 0 || !res.stdout) return null
+    const text = res.stdout
+    const enableMatch = text.match(/^\s*ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/im)
+    if (!enableMatch || parseInt(enableMatch[1]!, 16) === 0) return null
+    const serverMatch = text.match(/^\s*ProxyServer\s+REG_SZ\s+(.+)$/im)
+    if (!serverMatch) return null
+    const parsed = parseWindowsProxyServer(serverMatch[1]!)
+    if (!parsed.http && !parsed.https && !parsed.all) return null
+    const overrideMatch = text.match(/^\s*ProxyOverride\s+REG_SZ\s+(.+)$/im)
+    if (overrideMatch) {
+      const cleaned = overrideMatch[1]!
+        .split(';')
+        .map(x => x.trim())
+        .filter(x => x && x.toLowerCase() !== '<local>')
+        // 将 Windows 风格通配符（*.local / *zhihu.com）转为 POSIX NO_PROXY 兼容后缀（.local / .zhihu.com），跳过带尾部 * 的 IP 段通配
+        .map(x => (x.startsWith('*.') ? x.slice(1) : x.startsWith('*') && !x.endsWith('*') ? `.${x.slice(1)}` : x))
+        .filter(x => !x.includes('*'))
+        .join(',')
+      if (cleaned) parsed.bypass = cleaned
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/** 获取当前进程实际生效的代理地址（含系统环境变量、手动代理或自动探测到的 Windows 系统代理） */
+export function getActiveProxyUrl(protocol: 'http:' | 'https:' = 'https:'): string | undefined {
+  const candidates =
+    protocol === 'https:'
+      ? [process.env.HTTPS_PROXY, process.env.https_proxy, process.env.ALL_PROXY, process.env.all_proxy, process.env.HTTP_PROXY, process.env.http_proxy]
+      : [process.env.HTTP_PROXY, process.env.http_proxy, process.env.ALL_PROXY, process.env.all_proxy, process.env.HTTPS_PROXY, process.env.https_proxy]
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim()
+  }
+  return undefined
+}
+
+/** 供设置页展示：返回当前探测到的系统代理摘要（含启动环境变量或 Windows 注册表代理） */
+export function getDetectedSystemProxySummary(): string {
+  const fromEnv =
+    ORIGINAL_PROXY_ENV.HTTPS_PROXY ||
+    ORIGINAL_PROXY_ENV.https_proxy ||
+    ORIGINAL_PROXY_ENV.HTTP_PROXY ||
+    ORIGINAL_PROXY_ENV.http_proxy ||
+    ORIGINAL_PROXY_ENV.ALL_PROXY ||
+    ORIGINAL_PROXY_ENV.all_proxy
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim()
+  const win = detectWindowsSystemProxy()
+  return win?.https || win?.http || win?.all || ''
+}
+
 /** 将代理策略应用到当前进程的环境变量（影响 Bun/Node fetch 与子进程） */
 export function applyProxyEnv(settings: RuntimeSettings = loadRuntimeSettings()): void {
   const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
@@ -220,10 +322,38 @@ export function applyProxyEnv(settings: RuntimeSettings = loadRuntimeSettings())
     process.env.no_proxy = '*'
     return
   }
-  // system：恢复进程启动时的原始代理环境变量
+  // system：先恢复启动环境变量；若环境变量未配置，则在 Windows 下自动读取系统代理（Clash/v2rayN/WinINET）
   for (const [k, v] of Object.entries(ORIGINAL_PROXY_ENV)) {
     if (v === undefined) delete process.env[k]
     else process.env[k] = v
+  }
+  const hasEnvProxy = Boolean(
+    process.env.HTTP_PROXY ||
+      process.env.HTTPS_PROXY ||
+      process.env.ALL_PROXY ||
+      process.env.http_proxy ||
+      process.env.https_proxy ||
+      process.env.all_proxy,
+  )
+  if (!hasEnvProxy) {
+    const winProxy = detectWindowsSystemProxy()
+    if (winProxy) {
+      if (winProxy.http) {
+        process.env.HTTP_PROXY = winProxy.http
+        process.env.http_proxy = winProxy.http
+      }
+      if (winProxy.https) {
+        process.env.HTTPS_PROXY = winProxy.https
+        process.env.https_proxy = winProxy.https
+      }
+      if (winProxy.all) {
+        process.env.ALL_PROXY = winProxy.all
+        process.env.all_proxy = winProxy.all
+      }
+      const noProxy = ['127.0.0.1', 'localhost', '::1', ...(winProxy.bypass ? [winProxy.bypass] : [])].join(',')
+      process.env.NO_PROXY = noProxy
+      process.env.no_proxy = noProxy
+    }
   }
 }
 
