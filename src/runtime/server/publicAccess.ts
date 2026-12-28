@@ -24,6 +24,7 @@ const COOKIE = '__Host-mutark-remote'
 const NATIVE_TOKEN_PREFIX = 'native_'
 const PAIR_TTL_MS = 5 * 60_000
 const SESSION_TTL_MS = 30 * 24 * 60 * 60_000
+const ONLINE_IDLE_MS = 45_000
 
 const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex')
 const randomSecret = () => randomBytes(32).toString('base64url')
@@ -183,6 +184,7 @@ export class PublicAccessServer {
   private pairing: { hash: string; expiresAt: number } | null = null
   private pending = new Map<string, PendingPair>()
   private sockets = new Set<ServerWebSocket<RemoteSocketData>>()
+  private lastSeenAt = new Map<string, number>()
   private timer: ReturnType<typeof setInterval> | null = null
   private rates = new Map<string, { start: number; count: number }>()
   private readonly now: () => number
@@ -217,6 +219,7 @@ export class PublicAccessServer {
 
   status() {
     this.prune()
+    const now = this.now()
     return {
       enabled: this.server !== null,
       port: this.server?.port ?? null,
@@ -225,12 +228,23 @@ export class PublicAccessServer {
       pending: [...this.pending.values()]
         .filter(p => p.status === 'pending')
         .map(({ id, name }) => ({ id, name })),
-      devices: this.stored.devices.map(({ id, name, createdAt, expiresAt }) => ({
-        id,
-        name,
-        createdAt,
-        expiresAt,
-      })),
+      devices: this.stored.devices.map(({ id, name, createdAt, expiresAt }) => {
+        let activeConnections = 0
+        for (const ws of this.sockets) {
+          if (ws.data.remoteDeviceId === id) activeConnections++
+        }
+        const seen = this.lastSeenAt.get(id) ?? null
+        const online = this.server !== null && (activeConnections > 0 || (seen !== null && now - seen < ONLINE_IDLE_MS))
+        return {
+          id,
+          name,
+          createdAt,
+          expiresAt,
+          online,
+          activeConnections,
+          lastSeenAt: seen,
+        }
+      }),
     }
   }
 
@@ -241,7 +255,10 @@ export class PublicAccessServer {
     const before = this.stored.devices
     this.stored.devices = before.filter(d => d.expiresAt > now)
     for (const d of before) {
-      if (!this.stored.devices.includes(d)) this.deps.terminateDeviceStreams?.(d.id)
+      if (!this.stored.devices.includes(d)) {
+        this.lastSeenAt.delete(d.id)
+        this.deps.terminateDeviceStreams?.(d.id)
+      }
     }
     for (const ws of [...this.sockets]) {
       if (!this.authorizedDevice(ws.data.remoteDeviceId)) {
@@ -279,7 +296,9 @@ export class PublicAccessServer {
     if (!token || token.length > 128 || !this.server) return undefined
     const h = sha256Hex(token)
     const now = this.now()
-    return this.stored.devices.find(d => d.expiresAt > now && safeHexEqual(d.tokenHash, h))
+    const matched = this.stored.devices.find(d => d.expiresAt > now && safeHexEqual(d.tokenHash, h))
+    if (matched) this.lastSeenAt.set(matched.id, now)
+    return matched
   }
 
   private rate(key: string, limit: number): boolean {
@@ -347,6 +366,7 @@ export class PublicAccessServer {
             return
           }
           self.sockets.add(ws)
+          self.lastSeenAt.set(ws.data.remoteDeviceId, self.now())
           self.deps.websocket.open(ws)
         },
         message(ws, message) {
@@ -354,6 +374,7 @@ export class PublicAccessServer {
             self.closeTerminal(ws, 1008, 'Remote access revoked')
             return
           }
+          self.lastSeenAt.set(ws.data.remoteDeviceId, self.now())
           if (!self.rate(`ws:${ws.data.remoteDeviceId}`, 600)) {
             ws.close(1008, 'Remote rate limit')
             return
@@ -392,7 +413,10 @@ export class PublicAccessServer {
       }
     }
     this.sockets.clear()
-    if (!options.restart) this.terminateAllStreams()
+    if (!options.restart) {
+      this.lastSeenAt.clear()
+      this.terminateAllStreams()
+    }
     try { listener?.stop(true) } catch { /* ignore */ }
     return this.status()
   }
@@ -450,7 +474,10 @@ export class PublicAccessServer {
       if (route === 'revoke' && request.method === 'POST') {
         this.stored.devices = this.stored.devices.filter(d => d.id !== id)
         this.persist()
-        if (id) this.deps.terminateDeviceStreams?.(id)
+        if (id) {
+          this.lastSeenAt.delete(id)
+          this.deps.terminateDeviceStreams?.(id)
+        }
         this.prune()
         return respond(this.status())
       }
@@ -552,6 +579,7 @@ export class PublicAccessServer {
             throw err
           }
           this.pending.delete(p.id)
+          this.lastSeenAt.set(device.id, this.now())
           if (p.clientType === 'native') {
             return jsonRes({
               status: 'approved',

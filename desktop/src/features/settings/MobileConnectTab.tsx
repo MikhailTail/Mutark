@@ -9,7 +9,7 @@
  *      重新生成令牌、Wi-Fi 切换失效 IP 警告与一键切换建议 IP、高级设置（主机/固定端口热生效/断连保活秒数/令牌显隐）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import {
   DEFAULT_PUBLIC_ACCESS_PORT,
@@ -22,6 +22,8 @@ import {
   type DesktopPublicAccessStatus,
   type H5AccessDiagnostics,
   type H5AccessSettings,
+  type H5AccessSnapshot,
+  type PublicAccessDevice,
   type PublicAccessServerStatus,
 } from '../../api/mobileConnect'
 import { copyText } from '../../utils/clipboard'
@@ -45,21 +47,16 @@ const PRIVACY_TEXT = [
 ].join('\n\n')
 
 const LAN_CONFIRM_TEXT =
-  '开启后，同一局域网内持有访问令牌或扫码链接的设备都可以操作本机的会话、发送指令与审批请求。\n\n请仅在家庭或可信办公 Wi-Fi 下开启，切勿将扫码链接分享到群聊或公开页面；离开局域网请改用「外出连接（Cloudflare）」。'
+  '开启后，同一局域网内的手机可扫描本页 5 分钟一次性二维码提交配对请求，经你在这台电脑上点击「允许配对」后才能连接与操作会话。\n\n请仅在家庭或可信办公 Wi-Fi 下开启，切勿将一次性配对链接或备用访问令牌分享给他人；离开局域网请改用「外出连接（Cloudflare）」。'
 
-function buildLanLaunchUrl(baseUrl: string | null, token: string | null): string | null {
-  if (!baseUrl) return null
+function buildLanPairUrl(baseUrl: string | null, secret: string | null): string | null {
+  if (!baseUrl || !secret) return null
   try {
     const url = new URL(baseUrl)
-    if (token) {
-      url.searchParams.set('serverUrl', baseUrl)
-      url.searchParams.set('h5Token', token)
-    }
-    return url.toString().replace(/\/$/, '')
+    url.hash = new URLSearchParams({ lanPair: secret }).toString()
+    return url.toString()
   } catch {
-    return token
-      ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}serverUrl=${encodeURIComponent(baseUrl)}&h5Token=${encodeURIComponent(token)}`
-      : baseUrl
+    return `${baseUrl.replace(/\/+$/, '')}/#lanPair=${encodeURIComponent(secret)}`
   }
 }
 
@@ -170,7 +167,7 @@ export function MobileConnectTab({ baseUrl, onOpenNetworkSettings }: MobileConne
       <p className="mc-method-hint">
         {method === 'remote'
           ? '离开家或办公室后使用蜂窝网络或其他 Wi-Fi 连接电脑；桌面端自动管理 Cloudflare 隧道与独立受限网关。'
-          : '手机和电脑连着同一个可信 Wi-Fi 时直接访问，零公网延迟，打开即扫即连。'}
+          : '手机和电脑连着同一个可信 Wi-Fi 时直接访问，零公网延迟，扫码申请配对并在本页批准后即可连接。'}
       </p>
 
       {method === 'remote' && hasPublicBridge ? (
@@ -763,35 +760,18 @@ function PublicAccessPanel({
           </div>
         )}
 
-        {/* 已配对设备 */}
-        {server && server.devices.length > 0 && (
-          <div className="mc-sublist">
-            <div className="mc-sublist-title">已配对设备（{server.devices.length}）</div>
-            {server.devices.map(dev => (
-              <div key={dev.id} className="mc-device-row">
-                <div className="mc-device-info">
-                  <strong>{dev.name}</strong>
-                  <span>
-                    配对于 {formatDateTime(dev.createdAt)} · 有效期至 {formatDateTime(dev.expiresAt)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="settings-btn danger"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      await publicAccessApi.revoke(baseUrl, dev.id)
-                      onToast(`已撤销「${dev.name}」的访问权限`)
-                    })
-                  }
-                >
-                  撤销
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        {/* 已配对与当前连接设备（始终可见，实时显示在线状态） */}
+        <ConnectedDevicesSection
+          devices={server?.devices ?? []}
+          busy={busy}
+          emptyText="暂无已配对的外出设备。手机扫码提交配对并在本页批准后，已连接设备及实时在线状态会显示在这里。"
+          onRevoke={dev =>
+            void runAction(async () => {
+              await publicAccessApi.revoke(baseUrl, dev.id)
+              onToast(`已撤销「${dev.name}」的访问权限`)
+            })
+          }
+        />
 
         {/* 选项开关 */}
         <div className="mc-switches">
@@ -870,66 +850,213 @@ function PublicAccessPanel({
 }
 
 // ===========================================================================
-// 2. 同一 Wi-Fi（局域网直连 H5）面板
+// 共享：当前已连接与已配对设备列表（外出连接 & 同一 Wi-Fi 共用）
+// ===========================================================================
+
+function ConnectedDevicesSection({
+  devices,
+  busy,
+  emptyText,
+  onRevoke,
+  manualSession,
+  onRegenerateManual,
+}: {
+  devices: PublicAccessDevice[]
+  busy: boolean
+  emptyText: string
+  onRevoke: (dev: PublicAccessDevice) => void
+  manualSession?: { online: boolean; activeConnections: number; lastSeenAt: number | null } | null
+  onRegenerateManual?: () => void
+}) {
+  const onlineCount = devices.filter(d => d.online).length + (manualSession?.online ? 1 : 0)
+  const totalCount = devices.length + (manualSession?.online ? 1 : 0)
+
+  return (
+    <div className="mc-sublist">
+      <div className="mc-sublist-head">
+        <div className="mc-sublist-title">
+          已配对与当前连接设备（{totalCount}）
+        </div>
+        <span className={`mc-online-badge ${onlineCount > 0 ? 'online' : ''}`}>
+          {onlineCount > 0 ? `${onlineCount} 台在线` : '暂无在线'}
+        </span>
+      </div>
+
+      {totalCount === 0 ? (
+        <div className="mc-empty-devices">{emptyText}</div>
+      ) : (
+        <>
+          {devices.map(dev => {
+            const isOnline = Boolean(dev.online)
+            const activeConns = dev.activeConnections ?? 0
+            const activityLabel = isOnline
+              ? activeConns > 0
+                ? `当前在线（${activeConns} 条实时通道）`
+                : '当前在线（页面活跃）'
+              : dev.lastSeenAt
+                ? `离线 · 最近活跃 ${formatDateTime(dev.lastSeenAt)}`
+                : '离线 · 尚未建立连接'
+            return (
+              <div key={dev.id} className={`mc-device-row ${isOnline ? 'online' : ''}`}>
+                <div className="mc-device-info">
+                  <div className="mc-device-head">
+                    <strong>{dev.name}</strong>
+                    <span className={`mc-online-badge ${isOnline ? 'online' : ''}`}>
+                      {isOnline ? '在线' : '离线'}
+                    </span>
+                  </div>
+                  <span>
+                    {activityLabel} · 配对于 {formatDateTime(dev.createdAt)} · 有效期至 {formatDateTime(dev.expiresAt)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="settings-btn danger"
+                  disabled={busy}
+                  onClick={() => onRevoke(dev)}
+                >
+                  撤销
+                </button>
+              </div>
+            )
+          })}
+
+          {manualSession?.online && (
+            <div className="mc-device-row online">
+              <div className="mc-device-info">
+                <div className="mc-device-head">
+                  <strong>手动令牌连接（高级）</strong>
+                  <span className="mc-online-badge online">在线</span>
+                </div>
+                <span>
+                  通过备用主令牌接入
+                  {manualSession.activeConnections > 0 ? `（${manualSession.activeConnections} 条实时通道）` : ''}
+                </span>
+              </div>
+              {onRegenerateManual && (
+                <button
+                  type="button"
+                  className="settings-btn danger"
+                  disabled={busy}
+                  onClick={onRegenerateManual}
+                >
+                  重置令牌断开
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+// ===========================================================================
+// 2. 同一 Wi-Fi（局域网直连 H5 —— 5 分钟一次性扫码配对审批 + 实时已连接设备）
 // ===========================================================================
 
 function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: string) => void }) {
   const [settings, setSettings] = useState<H5AccessSettings | null>(null)
   const [diagnostics, setDiagnostics] = useState<H5AccessDiagnostics | null>(null)
+  const [pending, setPending] = useState<Array<{ id: string; name: string; createdAt: number }>>([])
+  const [devices, setDevices] = useState<PublicAccessDevice[]>([])
+  const [manualSession, setManualSession] = useState<H5AccessSnapshot['manualSession'] | null>(null)
   const [hostDraft, setHostDraft] = useState('')
   const [fixedPortDraft, setFixedPortDraft] = useState('')
   const [graceDraft, setGraceDraft] = useState('')
   const [tokenVisible, setTokenVisible] = useState(false)
   const [enableConfirmOpen, setEnableConfirmOpen] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
+  const [pairExpiresAt, setPairExpiresAt] = useState<number | null>(null)
+  const [countdownSec, setCountdownSec] = useState(0)
   const [busy, setBusy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const draftsInitRef = useRef(false)
+  const autoIssuedUrlRef = useRef<string | null>(null)
 
-  const applySnapshot = useCallback((snap: { settings: H5AccessSettings; diagnostics: H5AccessDiagnostics }) => {
+  const applySnapshot = useCallback((snap: H5AccessSnapshot, syncDrafts = false) => {
     setSettings(snap.settings)
     setDiagnostics(snap.diagnostics)
-    setHostDraft(extractLanHostDraft(snap.settings.publicBaseUrl))
-    setFixedPortDraft(snap.settings.fixedPort != null ? String(snap.settings.fixedPort) : '')
-    setGraceDraft(snap.settings.disconnectGraceSeconds != null ? String(snap.settings.disconnectGraceSeconds) : '')
+    setPending(snap.pending ?? [])
+    setDevices(snap.devices ?? [])
+    setManualSession(snap.manualSession ?? null)
+    if (syncDrafts || !draftsInitRef.current) {
+      draftsInitRef.current = true
+      setHostDraft(extractLanHostDraft(snap.settings.publicBaseUrl))
+      setFixedPortDraft(snap.settings.fixedPort != null ? String(snap.settings.fixedPort) : '')
+      setGraceDraft(snap.settings.disconnectGraceSeconds != null ? String(snap.settings.disconnectGraceSeconds) : '')
+    }
   }, [])
 
+  // 每秒实时轮询局域网待审批请求与已连接设备在线状态（与外出连接一致）
   useEffect(() => {
     if (!baseUrl) return
     let active = true
-    void h5AccessApi
-      .get(baseUrl)
-      .then(snap => {
-        if (active) applySnapshot(snap)
-      })
-      .catch(err => {
-        if (active) setErrorMsg((err as Error).message)
-      })
+    const poll = async (initial = false) => {
+      try {
+        const snap = await h5AccessApi.get(baseUrl)
+        if (active) applySnapshot(snap, initial)
+      } catch (err) {
+        if (active && initial) setErrorMsg((err as Error).message)
+      }
+    }
+    void poll(true)
+    const timer = setInterval(() => void poll(false), 1000)
     return () => {
       active = false
+      clearInterval(timer)
     }
   }, [baseUrl, applySnapshot])
 
   const lanUrl = settings?.publicBaseUrl ?? diagnostics?.effectivePublicBaseUrl ?? null
   const token = settings?.token ?? null
-  const launchUrl = useMemo(() => buildLanLaunchUrl(lanUrl, token), [lanUrl, token])
 
+  const issueLanPairingQr = useCallback(
+    async (targetUrl: string): Promise<string | null> => {
+      const pair = await h5AccessApi.pairing(baseUrl)
+      const pairUrl = buildLanPairUrl(targetUrl, pair.secret)
+      if (!pairUrl) return null
+      const img = await QRCode.toDataURL(pairUrl, { margin: 1, width: 196 })
+      setQrDataUrl(img)
+      setPairExpiresAt(pair.expiresAt)
+      return pairUrl
+    },
+    [baseUrl],
+  )
+
+  // 开启局域网且拿到有效局域网地址时，自动签发首张 5 分钟一次性配对二维码
   useEffect(() => {
-    let cancelled = false
-    if (!settings?.enabled || !launchUrl || !token) {
+    if (!settings?.enabled || !lanUrl) {
+      autoIssuedUrlRef.current = null
       setQrDataUrl(null)
+      setPairExpiresAt(null)
       return
     }
-    QRCode.toDataURL(launchUrl, { margin: 1, width: 196 })
-      .then(img => {
-        if (!cancelled) setQrDataUrl(img)
-      })
-      .catch(() => {
-        if (!cancelled) setQrDataUrl(null)
-      })
-    return () => {
-      cancelled = true
+    if (autoIssuedUrlRef.current === lanUrl) return
+    autoIssuedUrlRef.current = lanUrl
+    void issueLanPairingQr(lanUrl).catch(() => {
+      /* 可通过按钮手动生成 */
+    })
+  }, [settings?.enabled, lanUrl, issueLanPairingQr])
+
+  // 5 分钟配对二维码倒计时，到期自动清空防止扫描失效码
+  useEffect(() => {
+    if (!pairExpiresAt) {
+      setCountdownSec(0)
+      return
     }
-  }, [settings?.enabled, launchUrl, token])
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((pairExpiresAt - Date.now()) / 1000))
+      setCountdownSec(left)
+      if (left <= 0) {
+        setQrDataUrl(null)
+        setPairExpiresAt(null)
+      }
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [pairExpiresAt])
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true)
@@ -973,26 +1100,30 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
   const handleEnable = () =>
     void run(async () => {
       const snap = await h5AccessApi.enable(baseUrl)
-      applySnapshot(snap)
+      autoIssuedUrlRef.current = null
+      applySnapshot(snap, true)
       setEnableConfirmOpen(false)
       setTokenVisible(false)
-      onToast('局域网直连已开启')
+      onToast('局域网连接已开启，请扫码并在本页批准设备')
     })
 
   const handleDisable = () =>
     void run(async () => {
       const snap = await h5AccessApi.disable(baseUrl)
-      applySnapshot(snap)
+      autoIssuedUrlRef.current = null
+      setQrDataUrl(null)
+      setPairExpiresAt(null)
+      applySnapshot(snap, true)
       setTokenVisible(false)
-      onToast('局域网直连已关闭')
+      onToast('局域网连接已关闭')
     })
 
   const handleRegenerate = () =>
     void run(async () => {
       const snap = await h5AccessApi.regenerate(baseUrl)
-      applySnapshot(snap)
+      applySnapshot(snap, true)
       setTokenVisible(false)
-      onToast('已重新生成访问令牌，旧二维码已作废')
+      onToast('已重置备用访问令牌')
     })
 
   const handleSave = () => {
@@ -1003,7 +1134,8 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
         fixedPort: parsedPort,
         disconnectGraceSeconds: parsedGrace,
       })
-      applySnapshot(snap)
+      autoIssuedUrlRef.current = null
+      applySnapshot(snap, true)
       onToast('局域网设置已保存')
     })
   }
@@ -1015,7 +1147,8 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
     const nextUrl = port ? `http://${host}:${port}` : `http://${host}`
     void run(async () => {
       const snap = await h5AccessApi.update(baseUrl, { publicBaseUrl: nextUrl })
-      applySnapshot(snap)
+      autoIssuedUrlRef.current = null
+      applySnapshot(snap, true)
       onToast(`已切换到 ${host}`)
     })
   }
@@ -1034,7 +1167,7 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
                 </span>
               </div>
               <div className="mc-card-sub">
-                手机和电脑在同一可信 Wi-Fi 下扫码直连；关闭开关立即释放局域网端口，重新开启保留原令牌。
+                手机和电脑在同一可信 Wi-Fi 下扫码申请配对，须在本页批准后才可访问；关闭开关立即释放局域网端口。
               </div>
             </div>
           </div>
@@ -1075,51 +1208,129 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
           </div>
         )}
 
-        {/* 局域网二维码 */}
+        {/* 局域网 5 分钟一次性配对二维码 */}
         {settings?.enabled && (
           <div className="mc-qr-panel">
             <div className="mc-qr-box">
               {qrDataUrl ? (
-                <img src={qrDataUrl} width={196} height={196} alt="局域网扫码连接二维码" />
+                <img src={qrDataUrl} width={196} height={196} alt="局域网扫码配对二维码" />
               ) : (
                 <div className="mc-qr-empty">
                   <IconQrCode size={36} />
-                  <span>{lanUrl ? '请先生成访问令牌' : '未检测到可用的局域网 IPv4 网卡'}</span>
+                  <span>{lanUrl ? '点击右侧按钮生成新配对码' : '未检测到可用的局域网 IPv4 网卡'}</span>
                 </div>
               )}
             </div>
             <div className="mc-qr-info">
               {lanUrl && <div className="mc-url-chip">{lanUrl}</div>}
               <p className="mc-note">
-                用手机相机扫码，在 Safari、Chrome 或系统浏览器中打开。首次验证通过后会自动保存凭据并从地址栏清除令牌。
+                {qrDataUrl
+                  ? `配对二维码 5 分钟内有效（剩余 ${Math.floor(countdownSec / 60)}:${String(countdownSec % 60).padStart(2, '0')}），仅可使用一次。手机扫码提交设备名后，请在本页点击「允许配对」。`
+                  : '上一次配对二维码已过期或已被使用，点击「生成配对二维码」重新签发。'}
               </p>
               <div className="mc-btn-row">
                 <button
                   type="button"
                   className="settings-btn primary"
-                  disabled={!launchUrl || !token}
+                  disabled={busy || !lanUrl}
                   onClick={() =>
-                    launchUrl &&
-                    void copyText(launchUrl).then(ok => {
-                      if (ok) onToast('已复制局域网扫码链接')
+                    lanUrl &&
+                    void run(async () => {
+                      await issueLanPairingQr(lanUrl)
+                      onToast('已生成新的局域网配对二维码')
+                    })
+                  }
+                >
+                  <IconRefresh size={13} />
+                  {qrDataUrl ? '刷新配对二维码' : '生成配对二维码'}
+                </button>
+                <button
+                  type="button"
+                  className="settings-btn"
+                  disabled={busy || !lanUrl}
+                  onClick={() =>
+                    lanUrl &&
+                    void run(async () => {
+                      const link = await issueLanPairingQr(lanUrl)
+                      if (link) {
+                        const ok = await copyText(link)
+                        if (ok) onToast('已复制一次性局域网配对链接')
+                      }
                     })
                   }
                 >
                   <IconCopy size={13} />
-                  复制扫码链接
-                </button>
-                <button type="button" className="settings-btn" disabled={busy} onClick={handleRegenerate}>
-                  <IconRefresh size={13} />
-                  {token ? '重新生成令牌' : '生成令牌'}
+                  复制配对链接
                 </button>
               </div>
             </div>
           </div>
         )}
 
+        {/* 局域网待批准配对请求 */}
+        {pending.length > 0 && (
+          <div className="mc-sublist">
+            <div className="mc-sublist-title warn">待确认的局域网配对请求（{pending.length}）</div>
+            {pending.map(req => (
+              <div key={req.id} className="mc-device-row pending">
+                <div className="mc-device-info">
+                  <strong>{req.name}</strong>
+                  <span>正在同一 Wi-Fi 浏览器等待本机批准</span>
+                </div>
+                <div className="mc-btn-row">
+                  <button
+                    type="button"
+                    className="settings-btn primary"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        const snap = await h5AccessApi.approve(baseUrl, req.id)
+                        applySnapshot(snap)
+                        onToast(`已批准「${req.name}」`)
+                      })
+                    }
+                  >
+                    允许配对
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        const snap = await h5AccessApi.reject(baseUrl, req.id)
+                        applySnapshot(snap)
+                        onToast(`已拒绝「${req.name}」`)
+                      })
+                    }
+                  >
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 局域网已配对与当前连接设备（始终可见，实时显示在线状态） */}
+        <ConnectedDevicesSection
+          devices={devices}
+          busy={busy}
+          manualSession={manualSession}
+          onRegenerateManual={handleRegenerate}
+          emptyText="暂无已配对的局域网设备。手机扫码提交配对并在本页批准后，已连接设备及实时在线状态会显示在这里。"
+          onRevoke={dev =>
+            void run(async () => {
+              const snap = await h5AccessApi.revoke(baseUrl, dev.id)
+              applySnapshot(snap)
+              onToast(`已撤销「${dev.name}」的局域网访问权限`)
+            })
+          }
+        />
+
         {/* 高级连接设置 */}
         <details className="mc-details">
-          <summary>高级连接设置（主机 / 固定端口 / 断连保活 / 令牌）</summary>
+          <summary>高级连接设置（主机 / 固定端口 / 断连保活 / 备用令牌）</summary>
           <div className="mc-details-body">
             <div className="mc-field-row">
               <div className="mc-field-label">
@@ -1180,7 +1391,7 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
             {settings?.enabled && (
               <div className="mc-field-row">
                 <div className="mc-field-label">
-                  <span>当前访问令牌</span>
+                  <span>备用访问令牌（手动连接）</span>
                   <small className="mc-mono-preview">
                     {tokenVisible && token ? token : settings.tokenPreview || '未生成'}
                   </small>
@@ -1202,12 +1413,16 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
                     onClick={() =>
                       token &&
                       void copyText(token).then(ok => {
-                        if (ok) onToast('已复制令牌')
+                        if (ok) onToast('已复制备用令牌')
                       })
                     }
                   >
                     <IconCopy size={13} />
-                    复制令牌
+                    复制
+                  </button>
+                  <button type="button" className="settings-btn" disabled={busy} onClick={handleRegenerate}>
+                    <IconRefresh size={13} />
+                    重置
                   </button>
                 </div>
               </div>
@@ -1227,7 +1442,7 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
         </details>
 
         <p className="mc-note mc-safety-foot">
-          局域网直连仅限可信网络使用，语音输入需 HTTPS（外出连接下可用）。若怀疑令牌泄露请立即点击「重新生成令牌」。
+          局域网直连采用 5 分钟一次性扫码 + 电脑端人工审批，语音输入需 HTTPS（外出连接下可用）。随时可撤销单个设备权限。
         </p>
       </div>
 

@@ -184,7 +184,7 @@ export function RemoteAccessGate({ children }: { children: ReactNode }) {
     <main className="m-gate-shell">
       <div className="m-gate-card">
         <div className="m-gate-brand">
-          <div className={`m-gate-logo ${state === 'pending' ? 'pulsing' : ''}`}>M</div>
+          <img className={`m-gate-logo ${state === 'pending' ? 'pulsing' : ''}`} src="./icon-256.png" alt="Mutark" />
           <h1>{state === 'pending' ? '去电脑上批准这台手机' : 'Mutark 手机连接'}</h1>
         </div>
 

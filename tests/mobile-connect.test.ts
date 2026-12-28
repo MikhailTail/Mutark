@@ -311,6 +311,98 @@ describe('LanAccessServer — 局域网白名单、热启停与静态 H5 托管'
       expect(lan.listening).toBe(false)
     }
   })
+
+  test('局域网 5 分钟一次性扫码配对审批 -> 签发设备专属 mh5d_ 令牌 -> 实时在线状态 -> 单设备撤销断流', async () => {
+    const home = makeTempDir('mutark-lan-pair-')
+    const h5 = new H5AccessService({ homeDir: home })
+    h5.enable()
+    const terminated: string[] = []
+    const lan = new LanAccessServer({
+      h5Access: h5,
+      hostname: '127.0.0.1',
+      verifyPreviewToken: () => false,
+      terminateDeviceStreams: id => terminated.push(id),
+      handleBusinessRequest: async (_req, url) =>
+        new Response(JSON.stringify({ ok: true, path: url.pathname }), {
+          headers: { 'content-type': 'application/json' },
+        }),
+      websocket: { open() {}, message() {}, close() {} },
+    })
+
+    const port = lan.start(0)
+    const base = `http://127.0.0.1:${port}`
+    try {
+      // 1. 电脑签发一次性局域网配对码
+      const { secret } = h5.issuePairingCode()
+      expect(secret.length).toBeGreaterThan(20)
+
+      // 2. 手机扫码提交设备名申请配对
+      const pairRes = await fetch(`${base}/api/h5-access/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ secret, name: '我的 iPhone 16' }),
+      })
+      expect(pairRes.status).toBe(200)
+      const { id, claimSecret } = (await pairRes.json()) as { id: string; claimSecret: string }
+      expect(h5.listPending().map(p => p.name)).toEqual(['我的 iPhone 16'])
+
+      // 同一配对码二次使用立即 401
+      const replay = await fetch(`${base}/api/h5-access/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ secret, name: '陌生手机' }),
+      })
+      expect(replay.status).toBe(401)
+
+      // 3. 电脑未批准前 claim 保持 pending
+      const pendingRes = await fetch(`${base}/api/h5-access/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, claimSecret }),
+      })
+      expect((await pendingRes.json()).status).toBe('pending')
+
+      // 4. 电脑点击「允许配对」后领取设备专属 mh5d_ 令牌
+      expect(h5.decidePair(id, 'approved')).toBe(true)
+      const claimRes = await fetch(`${base}/api/h5-access/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, claimSecret }),
+      })
+      const claimed = (await claimRes.json()) as { status: string; token: string; deviceId: string; deviceName: string }
+      expect(claimed.status).toBe('approved')
+      expect(claimed.token.startsWith('mh5d_')).toBe(true)
+      expect(claimed.deviceName).toBe('我的 iPhone 16')
+
+      // 5. 持设备令牌访问业务接口，实时在线状态为 true
+      const sessRes = await fetch(`${base}/api/h5-access/session`, {
+        headers: { Authorization: `Bearer ${claimed.token}` },
+      })
+      expect((await sessRes.json()).authenticated).toBe(true)
+      const apiRes = await fetch(`${base}/api/sessions`, {
+        headers: { Authorization: `Bearer ${claimed.token}` },
+      })
+      expect(apiRes.status).toBe(200)
+      const presence = lan.getDevicePresence(claimed.deviceId)
+      expect(presence.online).toBe(true)
+      expect(presence.lastSeenAt).not.toBeNull()
+
+      // 6. 电脑端撤销单台设备：立即断流且令牌失效
+      expect(h5.revokeDevice(claimed.deviceId)).toBe(true)
+      lan.disconnectDevice(claimed.deviceId)
+      expect(terminated).toContain(claimed.deviceId)
+      const afterRevoke = await fetch(`${base}/api/sessions`, {
+        headers: { Authorization: `Bearer ${claimed.token}` },
+      })
+      expect(afterRevoke.status).toBe(401)
+      const afterSession = await fetch(`${base}/api/h5-access/session`, {
+        headers: { Authorization: `Bearer ${claimed.token}` },
+      })
+      expect((await afterSession.json()).authenticated).toBe(false)
+    } finally {
+      lan.stop()
+    }
+  })
 })
 
 describe('createResumableSocketHandler — 断线续传补帧、命令去重与设备撤销终结', () => {
@@ -552,11 +644,15 @@ describe('PublicAccessServer — 公网网关配对全流程、Cookie/Native Bea
       expect(setCookie).toContain('SameSite=Strict')
       const cookiePair = setCookie.split(';')[0]!
 
-      // 7. 已配对浏览器访问白名单放行、访问敏感接口 403
+      // 7. 已配对浏览器访问白名单放行、实时在线状态为 true、访问敏感接口 403
       const okProviders = await fetch(`${base}/api/providers`, {
         headers: { Cookie: cookiePair },
       })
       expect(okProviders.status).toBe(200)
+      const liveStatus = pa.status()
+      const matchedDev = liveStatus.devices.find(d => d.id === id)
+      expect(matchedDev?.online).toBe(true)
+      expect(matchedDev?.lastSeenAt).not.toBeNull()
       const blockedMcp = await fetch(`${base}/api/mcp`, {
         headers: { Cookie: cookiePair },
       })
@@ -791,5 +887,14 @@ describe('移动端布局判定、只读目录浏览与随包 cloudflared 定位
   test('resolveBundledCloudflared 能找到已预置的 Windows cloudflared 可执行文件', () => {
     const resolved = resolveBundledCloudflared({ appPath: path.resolve(import.meta.dir, '..') })
     expect(resolved).toContain('cloudflared-x86_64-pc-windows-msvc.exe')
+  })
+
+  test('styles.css 与 mobile.css 锁定 iOS Safari text-size-adjust 防止宽表文字自动放大', () => {
+    const rootDir = path.resolve(import.meta.dir, '..')
+    const stylesCss = readFileSync(path.join(rootDir, 'desktop', 'src', 'styles.css'), 'utf-8')
+    const mobileCss = readFileSync(path.join(rootDir, 'desktop', 'src', 'mobile.css'), 'utf-8')
+    expect(stylesCss).toContain('-webkit-text-size-adjust: 100%')
+    expect(mobileCss).toContain('.m-msg.assistant .msg-markdown table')
+    expect(mobileCss).toContain('-webkit-text-size-adjust: 100%')
   })
 })

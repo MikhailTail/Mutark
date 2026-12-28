@@ -301,7 +301,7 @@ export function App() {
           h5AccessApi.get(baseUrl).catch(() => null),
         ])
         if (cancelled) return
-        if ((serverPa?.pending?.length ?? 0) > 0) {
+        if ((serverPa?.pending?.length ?? 0) > 0 || (lan?.pending?.length ?? 0) > 0) {
           setMobileConnectIndicator('pending')
         } else if (
           desktopPa?.state === 'online' ||

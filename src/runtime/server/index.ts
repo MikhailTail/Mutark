@@ -742,6 +742,7 @@ function buildRuntimeContext(
     h5Access,
     handleBusinessRequest: (req, url, corsHeaders, ctx) => handleBusinessRequest(req, url, corsHeaders, ctx, false),
     websocket: sessionSockets as any,
+    terminateDeviceStreams: deviceId => sessionSockets.terminateIdentity(deviceId),
     verifyPreviewToken,
     staticDistDir: extra?.staticDistDir,
   })

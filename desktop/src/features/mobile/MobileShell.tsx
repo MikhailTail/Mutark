@@ -363,7 +363,7 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
     <div className="m-home">
       <header className="m-home-top">
         <div className="m-home-brand">
-          <div className="m-brand-mark">M</div>
+          <img className="m-brand-mark" src="./icon-256.png" alt="Mutark" />
           <div>
             <h1>Mutark</h1>
             <div className="m-home-conn-sub">
@@ -642,7 +642,7 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
 
     return (
       <div className="m-tablet-placeholder">
-        <div className="m-brand-mark lg">M</div>
+        <img className="m-brand-mark lg" src="./icon-256.png" alt="Mutark" />
         <h3>选择左侧任务，或点击「新任务」开始</h3>
         <p>电脑端执行任务，手机随时值守查看进度与审批。</p>
       </div>

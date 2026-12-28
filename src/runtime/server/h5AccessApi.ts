@@ -2,14 +2,35 @@
  * 局域网 H5 访问控制面 HTTP API（仅限本地桌面端主服务调用，/verify 允许持有效 H5 令牌调用）
  */
 
-import type { H5AccessService } from '../persist/h5Access.js'
+import { LanPairingError, type H5AccessService } from '../persist/h5Access.js'
 import type { LanAccessServer } from './lanAccessServer.js'
 
 function json(data: unknown, status = 200, corsHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json', ...corsHeaders },
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...corsHeaders },
   })
+}
+
+function buildSnapshot(h5Access: H5AccessService, lanServer: LanAccessServer, extra: Record<string, unknown> = {}) {
+  const port = lanServer.activePort
+  const devices = h5Access.listDevices().map(dev => {
+    const presence = lanServer.getDevicePresence(dev.id)
+    return {
+      ...dev,
+      online: presence.online,
+      activeConnections: presence.activeConnections,
+      lastSeenAt: presence.lastSeenAt,
+    }
+  })
+  return {
+    settings: h5Access.getSettings(port),
+    diagnostics: h5Access.getDiagnostics(port, lanServer.listening),
+    pending: h5Access.listPending(),
+    devices,
+    manualSession: lanServer.getManualSessionPresence(),
+    ...extra,
+  }
 }
 
 export async function handleH5AccessHttp(
@@ -26,15 +47,7 @@ export async function handleH5AccessHttp(
 
   try {
     if (sub === '' && req.method === 'GET') {
-      const port = lanServer.activePort
-      return json(
-        {
-          settings: h5Access.getSettings(port),
-          diagnostics: h5Access.getDiagnostics(port, lanServer.listening),
-        },
-        200,
-        corsHeaders,
-      )
+      return json(buildSnapshot(h5Access, lanServer), 200, corsHeaders)
     }
 
     if (sub === '' && req.method === 'PUT') {
@@ -57,7 +70,6 @@ export async function handleH5AccessHttp(
         try {
           lanServer.start(updated.fixedPort)
         } catch (err) {
-          // 端口被占时回滚 fixedPort 并明确告知用户
           h5Access.updateSettings({ fixedPort: prev.fixedPort }, lanServer.activePort)
           return json(
             { error: `无法绑定端口 ${updated.fixedPort ?? '自动'}：${(err as Error).message}` },
@@ -66,15 +78,7 @@ export async function handleH5AccessHttp(
           )
         }
       }
-      const port = lanServer.activePort
-      return json(
-        {
-          settings: h5Access.getSettings(port),
-          diagnostics: h5Access.getDiagnostics(port, lanServer.listening),
-        },
-        200,
-        corsHeaders,
-      )
+      return json(buildSnapshot(h5Access, lanServer), 200, corsHeaders)
     }
 
     if (sub === 'enable' && req.method === 'POST') {
@@ -90,45 +94,47 @@ export async function handleH5AccessHttp(
         )
       }
       const result = h5Access.enable(activePort)
-      return json(
-        {
-          ...result,
-          diagnostics: h5Access.getDiagnostics(lanServer.activePort, lanServer.listening),
-        },
-        200,
-        corsHeaders,
-      )
+      return json(buildSnapshot(h5Access, lanServer, { token: result.token }), 200, corsHeaders)
     }
 
     if (sub === 'disable' && req.method === 'POST') {
       lanServer.stop()
-      const settings = h5Access.disable(null)
-      return json(
-        {
-          settings,
-          diagnostics: h5Access.getDiagnostics(null, false),
-        },
-        200,
-        corsHeaders,
-      )
+      h5Access.disable(null)
+      return json(buildSnapshot(h5Access, lanServer), 200, corsHeaders)
     }
 
     if (sub === 'regenerate' && req.method === 'POST') {
       const before = h5Access.getSettings(lanServer.activePort)
       lanServer.disconnectAllSockets(1008, 'H5 token regenerated')
-      let activePort = lanServer.activePort
       if (!lanServer.listening) {
-        activePort = lanServer.start(before.fixedPort)
+        lanServer.start(before.fixedPort)
       }
-      const result = h5Access.regenerateToken(activePort)
-      return json(
-        {
-          ...result,
-          diagnostics: h5Access.getDiagnostics(lanServer.activePort, lanServer.listening),
-        },
-        200,
-        corsHeaders,
-      )
+      const result = h5Access.regenerateToken(lanServer.activePort)
+      return json(buildSnapshot(h5Access, lanServer, { token: result.token }), 200, corsHeaders)
+    }
+
+    if (sub === 'pairing' && req.method === 'POST') {
+      const pair = h5Access.issuePairingCode()
+      return json(pair, 200, corsHeaders)
+    }
+
+    if ((sub === 'approve' || sub === 'reject') && req.method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+      const id = typeof body.id === 'string' ? body.id : ''
+      if (!id || !h5Access.decidePair(id, sub === 'approve' ? 'approved' : 'rejected')) {
+        return json({ error: '配对请求已过期或不存在' }, 404, corsHeaders)
+      }
+      return json(buildSnapshot(h5Access, lanServer), 200, corsHeaders)
+    }
+
+    if (sub === 'revoke' && req.method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+      const id = typeof body.id === 'string' ? body.id : ''
+      if (id) {
+        h5Access.revokeDevice(id)
+        lanServer.disconnectDevice(id)
+      }
+      return json(buildSnapshot(h5Access, lanServer), 200, corsHeaders)
     }
 
     if (sub === 'verify' && req.method === 'POST') {
@@ -141,6 +147,7 @@ export async function handleH5AccessHttp(
 
     return json({ error: `Unknown h5-access endpoint: ${sub}` }, 404, corsHeaders)
   } catch (err) {
-    return json({ error: (err as Error).message || '请求失败' }, 400, corsHeaders)
+    const status = err instanceof LanPairingError ? err.status : 400
+    return json({ error: (err as Error).message || '请求失败' }, status, corsHeaders)
   }
 }

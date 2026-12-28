@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { H5ConnectionView } from './features/mobile/H5ConnectionView'
+import { LanAccessGate } from './features/mobile/LanAccessGate'
 import { MobileShell } from './features/mobile/MobileShell'
 import { RemoteAccessGate } from './features/mobile/RemoteAccessGate'
 import { useMobileShellLayout } from './features/mobile/useMobileShellLayout'
@@ -11,6 +12,7 @@ import {
   bootstrapBrowserConnection,
   H5ConnectionRequiredError,
   isElectronDesktop,
+  isLanPairingPath,
   isPublicAccessPath,
   type BrowserBootstrapResult,
 } from './lib/mobileRuntime'
@@ -66,7 +68,7 @@ function BrowserEntry() {
       <main className="m-gate-shell">
         <section className="m-gate-card">
           <div className="m-gate-brand">
-            <div className="m-gate-logo">M</div>
+            <img className="m-gate-logo" src="./icon-256.png" alt="Mutark" />
             <h1>Mutark</h1>
             <p className="m-gate-sub">正在连接电脑端运行时…</p>
           </div>
@@ -112,6 +114,13 @@ function RootEntry() {
       <RemoteAccessGate>
         <BrowserEntry />
       </RemoteAccessGate>
+    )
+  }
+  if (isLanPairingPath()) {
+    return (
+      <LanAccessGate>
+        <BrowserEntry />
+      </LanAccessGate>
     )
   }
   return <BrowserEntry />

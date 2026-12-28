@@ -35,11 +35,57 @@ export interface H5AccessDiagnostics {
   lanListening: boolean
 }
 
+export interface LanPairedDevice {
+  id: string
+  name: string
+  createdAt: number
+  expiresAt: number
+  tokenHash: string
+}
+
+export interface LanPublicDevice {
+  id: string
+  name: string
+  createdAt: number
+  expiresAt: number
+}
+
+export interface LanPendingPairView {
+  id: string
+  name: string
+  createdAt: number
+}
+
+interface LanPendingPair {
+  id: string
+  name: string
+  createdAt: number
+  expiresAt: number
+  claimHash: string
+  status: 'pending' | 'approved' | 'rejected'
+}
+
+export type LanAuthResult =
+  | { kind: 'device'; device: { id: string; name: string; expiresAt: number } }
+  | { kind: 'master' }
+
+export class LanPairingError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message)
+    this.name = 'LanPairingError'
+  }
+}
+
 interface StoredH5AccessSettings extends H5AccessSettings {
   tokenHash: string | null
+  devices: LanPairedDevice[]
 }
 
 export const DEFAULT_DISCONNECT_GRACE_MS = 30_000
+export const LAN_PAIR_TTL_MS = 5 * 60_000
+export const LAN_DEVICE_TTL_MS = 30 * 24 * 60 * 60_000
+const MAX_LAN_DEVICES = 32
+const MAX_LAN_PENDING = 8
 const MIN_FIXED_PORT = 1024
 const MAX_FIXED_PORT = 65535
 const MIN_DISCONNECT_GRACE_SECONDS = 5
@@ -65,6 +111,7 @@ const DEFAULT_STORED: StoredH5AccessSettings = {
   publicBaseUrl: null,
   fixedPort: null,
   disconnectGraceSeconds: null,
+  devices: [],
 }
 
 export function getH5AccessConfigPath(homeDir = os.homedir()): string {
@@ -87,6 +134,14 @@ function safeEqualHex(a: string, b: string): boolean {
 
 function createToken(): string {
   return `mh5_${randomBytes(32).toString('base64url')}`
+}
+
+function createDeviceToken(): string {
+  return `mh5d_${randomBytes(32).toString('base64url')}`
+}
+
+function randomSecret(): string {
+  return randomBytes(32).toString('base64url')
 }
 
 function createTokenPreview(token: string): string {
@@ -234,6 +289,21 @@ function normalizeStored(raw: unknown): StoredH5AccessSettings {
     v.disconnectGraceSeconds <= MAX_DISCONNECT_GRACE_SECONDS
       ? v.disconnectGraceSeconds
       : null
+  const devices: LanPairedDevice[] = Array.isArray(v.devices)
+    ? v.devices.filter((item): item is LanPairedDevice => {
+        if (!item || typeof item !== 'object') return false
+        const d = item as LanPairedDevice
+        return (
+          typeof d.id === 'string' &&
+          d.id.length > 0 &&
+          typeof d.name === 'string' &&
+          d.name.length > 0 &&
+          Number.isFinite(d.createdAt) &&
+          Number.isFinite(d.expiresAt) &&
+          TOKEN_HASH_RE.test(d.tokenHash)
+        )
+      })
+    : []
   return {
     enabled: v.enabled === true && tokenHash !== null,
     token,
@@ -243,19 +313,25 @@ function normalizeStored(raw: unknown): StoredH5AccessSettings {
     publicBaseUrl,
     fixedPort,
     disconnectGraceSeconds,
+    devices,
   }
 }
 
 export class H5AccessService {
   private readonly filePath: string
   private readonly getNetworkInterfaces: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>
+  private readonly now: () => number
+  private pairing: { hash: string; expiresAt: number } | null = null
+  private pending = new Map<string, LanPendingPair>()
 
   constructor(options: {
     homeDir?: string
     networkInterfaces?: () => NodeJS.Dict<os.NetworkInterfaceInfo[]>
+    now?: () => number
   } = {}) {
     this.filePath = getH5AccessConfigPath(options.homeDir)
     this.getNetworkInterfaces = options.networkInterfaces ?? os.networkInterfaces
+    this.now = options.now ?? Date.now
   }
 
   private readStored(): StoredH5AccessSettings {
@@ -359,6 +435,8 @@ export class H5AccessService {
 
   disable(activePort: number | null = null): H5AccessSettings {
     const cur = this.readStored()
+    this.pairing = null
+    this.pending.clear()
     const next: StoredH5AccessSettings = { ...cur, enabled: false }
     this.writeStored(next)
     return this.getSettings(activePort)
@@ -453,11 +531,153 @@ export class H5AccessService {
     return cur.disconnectGraceSeconds !== null ? cur.disconnectGraceSeconds * 1000 : DEFAULT_DISCONNECT_GRACE_MS
   }
 
-  validateToken(token: string | null | undefined): boolean {
-    if (!token) return false
+  private prunePendingAndDevices(): StoredH5AccessSettings {
+    const now = this.now()
+    if (this.pairing && this.pairing.expiresAt <= now) this.pairing = null
+    for (const [id, p] of this.pending) {
+      if (p.expiresAt <= now) this.pending.delete(id)
+    }
     const cur = this.readStored()
-    if (!cur.enabled || !cur.tokenHash) return false
-    return safeEqualHex(hashToken(token), cur.tokenHash)
+    const alive = cur.devices.filter(d => d.expiresAt > now)
+    if (alive.length !== cur.devices.length) {
+      const updated = { ...cur, devices: alive }
+      this.writeStored(updated)
+      return updated
+    }
+    return cur
+  }
+
+  /** 签发 5 分钟一次性局域网配对码（用于二维码，防止扫码无约束直连） */
+  issuePairingCode(): { secret: string; expiresAt: number } {
+    const cur = this.prunePendingAndDevices()
+    if (!cur.enabled) throw new LanPairingError(409, '请先开启局域网手机连接')
+    const secret = randomSecret()
+    const expiresAt = this.now() + LAN_PAIR_TTL_MS
+    this.pairing = { hash: hashToken(secret), expiresAt }
+    return { secret, expiresAt }
+  }
+
+  /** 手机扫码后提交设备名申请配对（消费一次性配对码，等待电脑人工批准） */
+  requestPair(secret: string, rawName: string): { id: string; claimSecret: string } {
+    const cur = this.prunePendingAndDevices()
+    if (!cur.enabled) throw new LanPairingError(503, '电脑端已关闭局域网连接')
+    if (
+      !this.pairing ||
+      this.pairing.expiresAt <= this.now() ||
+      typeof secret !== 'string' ||
+      !secret ||
+      !safeEqualHex(hashToken(secret), this.pairing.hash)
+    ) {
+      throw new LanPairingError(401, '配对二维码已过期或已被使用，请在电脑端重新生成')
+    }
+    if (cur.devices.length >= MAX_LAN_DEVICES || this.pending.size >= MAX_LAN_PENDING) {
+      throw new LanPairingError(429, '已配对设备或待审批请求数量已达上限')
+    }
+    const expiresAt = this.pairing.expiresAt
+    this.pairing = null // 一次性消费
+    const id = randomSecret()
+    const claimSecret = randomSecret()
+    const cleanName =
+      (typeof rawName === 'string' ? rawName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '') ||
+      '局域网手机浏览器'
+    this.pending.set(id, {
+      id,
+      name: cleanName,
+      createdAt: this.now(),
+      expiresAt,
+      claimHash: hashToken(claimSecret),
+      status: 'pending',
+    })
+    return { id, claimSecret }
+  }
+
+  /** 电脑端批准或拒绝待配对请求 */
+  decidePair(id: string, decision: 'approved' | 'rejected'): boolean {
+    this.prunePendingAndDevices()
+    const p = this.pending.get(id)
+    if (!p || p.status !== 'pending') return false
+    p.status = decision
+    return true
+  }
+
+  /** 手机轮询审批结果；获批后签发设备专属 mh5d_ 令牌并落盘 */
+  claimPair(
+    id: string,
+    claimSecret: string,
+  ):
+    | { status: 'pending' | 'rejected' }
+    | { status: 'approved'; token: string; deviceId: string; deviceName: string; expiresAt: number } {
+    const cur = this.prunePendingAndDevices()
+    const p = typeof id === 'string' ? this.pending.get(id) : undefined
+    if (!p || typeof claimSecret !== 'string' || !safeEqualHex(hashToken(claimSecret), p.claimHash)) {
+      throw new LanPairingError(401, '配对请求已过期或无效')
+    }
+    if (p.status !== 'approved') return { status: p.status }
+
+    const token = createDeviceToken()
+    const now = this.now()
+    const device: LanPairedDevice = {
+      id: p.id,
+      name: p.name,
+      createdAt: now,
+      expiresAt: now + LAN_DEVICE_TTL_MS,
+      tokenHash: hashToken(token),
+    }
+    this.writeStored({ ...cur, devices: [...cur.devices, device] })
+    this.pending.delete(p.id)
+    return {
+      status: 'approved',
+      token,
+      deviceId: device.id,
+      deviceName: device.name,
+      expiresAt: device.expiresAt,
+    }
+  }
+
+  listPending(): LanPendingPairView[] {
+    this.prunePendingAndDevices()
+    return [...this.pending.values()]
+      .filter(p => p.status === 'pending')
+      .map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+  }
+
+  listDevices(): LanPublicDevice[] {
+    const cur = this.prunePendingAndDevices()
+    return cur.devices.map(({ id, name, createdAt, expiresAt }) => ({
+      id,
+      name,
+      createdAt,
+      expiresAt,
+    }))
+  }
+
+  revokeDevice(id: string): boolean {
+    const cur = this.prunePendingAndDevices()
+    const next = cur.devices.filter(d => d.id !== id)
+    if (next.length === cur.devices.length) return false
+    this.writeStored({ ...cur, devices: next })
+    return true
+  }
+
+  authenticateToken(token: string | null | undefined): LanAuthResult | null {
+    if (!token) return null
+    const cur = this.readStored()
+    if (!cur.enabled) return null
+    const hashed = hashToken(token)
+    const now = this.now()
+    for (const dev of cur.devices) {
+      if (dev.expiresAt > now && safeEqualHex(hashed, dev.tokenHash)) {
+        return { kind: 'device', device: { id: dev.id, name: dev.name, expiresAt: dev.expiresAt } }
+      }
+    }
+    if (cur.tokenHash && safeEqualHex(hashed, cur.tokenHash)) {
+      return { kind: 'master' }
+    }
+    return null
+  }
+
+  validateToken(token: string | null | undefined): boolean {
+    return this.authenticateToken(token) !== null
   }
 
   getAllowedOrigins(): string[] {

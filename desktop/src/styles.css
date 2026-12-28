@@ -118,6 +118,12 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* 全局滚动条（cc-haha 风格）：细、无箭头、默认隐藏，悬停容器时才显示 */
 ::-webkit-scrollbar {
   width: 8px;
@@ -3125,10 +3131,14 @@ body:has(.split.dragging) {
   color: #c2410c;
 }
 /* 表格 */
-/* 表格包装层：提供横向滚动，table 保持整宽 */
+/* 表格包装层：提供横向滚动，table 保持整宽；显式锁定 text-size-adjust 防止 iOS Safari 对宽表触发自动放大字体 */
 .md-table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
   margin: 0.7em 0;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 .msg-markdown table {
   /* 圆角表格：separate + border-spacing:0，圆角落在四角单元格上（cc-haha 风格）。
@@ -3141,6 +3151,9 @@ body:has(.split.dragging) {
   border-collapse: separate;
   border-spacing: 0;
   font-size: var(--fs-md);
+  line-height: 1.55;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
@@ -3151,6 +3164,16 @@ body:has(.split.dragging) {
   border-right: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  vertical-align: top;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.msg-markdown table code {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 /* 去掉最右列与最后一行的重复边框（外框已由 table 提供） */
 .msg-markdown th:last-child,

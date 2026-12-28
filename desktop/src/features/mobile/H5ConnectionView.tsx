@@ -53,7 +53,7 @@ export function H5ConnectionView({ initialServerUrl, error: initialError, onConn
     <main className="m-gate-shell">
       <section className="m-gate-card">
         <div className="m-gate-brand">
-          <div className="m-gate-logo">M</div>
+          <img className="m-gate-logo" src="./icon-256.png" alt="Mutark" />
           <h1>连接 Mutark 电脑端</h1>
           <p className="m-gate-sub">输入电脑「设置 → 手机连接 → 同一 Wi-Fi」中的服务器地址和访问令牌，或直接扫码。</p>
         </div>

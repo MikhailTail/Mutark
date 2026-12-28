@@ -449,8 +449,23 @@
   font-weight: 600;
   color: var(--dim);
 }
+.mc-sublist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .mc-sublist-title.warn {
   color: var(--yellow);
+}
+.mc-empty-devices {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dim);
 }
 .mc-device-row {
   display: flex;
@@ -462,6 +477,9 @@
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
+.mc-device-row.online {
+  border-color: rgba(31, 157, 85, 0.35);
+}
 .mc-device-row.pending {
   border-color: rgba(194, 124, 14, 0.45);
   background: var(--yellow-soft);
@@ -469,8 +487,14 @@
 .mc-device-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+}
+.mc-device-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
 }
 .mc-device-info strong {
   font-size: 13px;
@@ -479,6 +503,28 @@
 .mc-device-info span {
   font-size: 11.5px;
   color: var(--dim);
+}
+.mc-online-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: var(--r-full);
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-2);
+  color: var(--dim);
+}
+.mc-online-badge.online {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.mc-online-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .mc-switches {
@@ -673,29 +719,24 @@
 }
 .m-gate-logo,
 .m-brand-mark {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 13px;
-  background: var(--text);
-  color: var(--panel);
-  font-weight: 700;
-  font-size: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  object-fit: cover;
+  background: transparent;
+  box-shadow: var(--shadow-sm);
   flex: none;
 }
 .m-brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  font-size: 16px;
+  border-radius: 9px;
 }
 .m-brand-mark.lg {
-  width: 52px;
-  height: 52px;
+  width: 56px;
+  height: 56px;
   border-radius: 16px;
-  font-size: 24px;
 }
 .m-gate-logo.pulsing {
   box-shadow: 0 0 0 8px var(--accent-soft);
@@ -1273,10 +1314,44 @@
   word-break: break-word;
 }
 .m-msg.assistant {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   font-size: 15px;
   line-height: 1.65;
   color: var(--text);
   word-break: break-word;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.m-msg.assistant .msg-markdown {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.m-msg.assistant .md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.m-msg.assistant .msg-markdown table,
+.m-msg.assistant .msg-markdown th,
+.m-msg.assistant .msg-markdown td {
+  font-size: 13px !important;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.m-msg.assistant .msg-markdown table code {
+  font-size: 12px !important;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 .m-msg-atts {
   display: flex;

@@ -73,6 +73,13 @@ export interface H5AccessSnapshot {
   settings: H5AccessSettings
   diagnostics: H5AccessDiagnostics
   token?: string
+  pending?: Array<{ id: string; name: string; createdAt: number }>
+  devices?: PublicAccessDevice[]
+  manualSession?: {
+    online: boolean
+    activeConnections: number
+    lastSeenAt: number | null
+  }
 }
 
 export interface PublicAccessDevice {
@@ -80,6 +87,9 @@ export interface PublicAccessDevice {
   name: string
   createdAt: number
   expiresAt: number
+  online?: boolean
+  activeConnections?: number
+  lastSeenAt?: number | null
 }
 
 export interface PublicAccessServerStatus {
@@ -196,6 +206,74 @@ export const h5AccessApi = {
     authJson<H5AccessSnapshot>(`${baseUrl}/api/h5-access/disable`, { method: 'POST' }, '关闭局域网连接失败'),
   regenerate: (baseUrl: string) =>
     authJson<H5AccessSnapshot>(`${baseUrl}/api/h5-access/regenerate`, { method: 'POST' }, '重新生成令牌失败'),
+  pairing: (baseUrl: string) =>
+    authJson<{ secret: string; expiresAt: number }>(
+      `${baseUrl}/api/h5-access/pairing`,
+      { method: 'POST' },
+      '生成局域网配对码失败',
+    ),
+  approve: (baseUrl: string, id: string) =>
+    authJson<H5AccessSnapshot>(
+      `${baseUrl}/api/h5-access/approve`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) },
+      '批准局域网设备失败',
+    ),
+  reject: (baseUrl: string, id: string) =>
+    authJson<H5AccessSnapshot>(
+      `${baseUrl}/api/h5-access/reject`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) },
+      '拒绝局域网设备失败',
+    ),
+  revoke: (baseUrl: string, id: string) =>
+    authJson<H5AccessSnapshot>(
+      `${baseUrl}/api/h5-access/revoke`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) },
+      '撤销局域网设备失败',
+    ),
+}
+
+// ---------------------------------------------------------------------------
+// 手机浏览器局域网配对 API（在局域网 H5 页面上调用，不依赖主控 token）
+// ---------------------------------------------------------------------------
+
+async function lanPairRequest<T>(baseUrl: string, subPath: string, opts: { body?: unknown; token?: string | null } = {}): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15_000)
+  try {
+    const headers: Record<string, string> = {}
+    if (opts.body !== undefined) headers['content-type'] = 'application/json'
+    if (opts.token) headers.authorization = `Bearer ${opts.token}`
+    const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/h5-access/${subPath}`, {
+      signal: controller.signal,
+      method: opts.body === undefined ? 'GET' : 'POST',
+      cache: 'no-store',
+      headers,
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    })
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null
+      throw new RemoteApiError(res.status, errBody?.error || '局域网配对请求失败')
+    }
+    return (await res.json()) as T
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const lanPairApi = {
+  session: (baseUrl: string, token?: string | null) =>
+    lanPairRequest<{ authenticated: boolean; kind?: 'device' | 'master'; deviceId?: string; deviceName?: string; expiresAt?: number }>(
+      baseUrl,
+      'session',
+      { token },
+    ),
+  pair: (baseUrl: string, secret: string, name: string) =>
+    lanPairRequest<{ id: string; claimSecret: string }>(baseUrl, 'pair', { body: { secret, name } }),
+  claim: (baseUrl: string, id: string, claimSecret: string) =>
+    lanPairRequest<
+      | { status: 'pending' | 'rejected' }
+      | { status: 'approved'; token: string; deviceId: string; deviceName: string; expiresAt: number }
+    >(baseUrl, 'claim', { body: { id, claimSecret } }),
 }
 
 // ---------------------------------------------------------------------------

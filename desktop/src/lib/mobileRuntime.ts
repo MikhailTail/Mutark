@@ -92,17 +92,31 @@ export function clearStoredH5Connection(): void {
   setRuntimeToken('')
 }
 
-function rememberVerifiedH5Connection(serverUrl: string, token: string): void {
+export function rememberVerifiedH5Connection(serverUrl: string, token: string): void {
   if (typeof window === 'undefined') return
+  const normUrl = normalizeUrl(serverUrl) ?? serverUrl.replace(/\/+$/, '')
+  const normToken = normalizeToken(token)
+  if (!normToken) return
   try {
-    if (readStoredH5Connection().serverUrl !== serverUrl) {
+    if (readStoredH5Connection().serverUrl !== normUrl) {
       window.localStorage.removeItem(H5_TOKEN_KEY)
     }
-    window.localStorage.setItem(H5_SERVER_URL_KEY, serverUrl)
-    window.localStorage.setItem(H5_TOKEN_KEY, token)
+    window.localStorage.setItem(H5_SERVER_URL_KEY, normUrl)
+    window.localStorage.setItem(H5_TOKEN_KEY, normToken)
   } catch {
     /* 私密模式允许仅在内存中继续使用 */
   }
+  setRuntimeBaseUrl(normUrl)
+  setRuntimeToken(normToken)
+}
+
+export function isLanPairingPath(): boolean {
+  if (typeof window === 'undefined' || isElectronDesktop() || isPublicAccessPath()) return false
+  const hashPair = new URLSearchParams(window.location.hash.slice(1)).get('lanPair')
+  const queryPair = new URLSearchParams(window.location.search).get('lanPair')
+  if (hashPair || queryPair) return true
+  if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return false
+  return !isLoopbackHostname(window.location.hostname)
 }
 
 function forgetRejectedToken(serverUrl: string, token: string): void {
