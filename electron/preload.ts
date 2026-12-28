@@ -13,8 +13,58 @@ contextBridge.exposeInMainWorld('mutarkHost', {
   pickDir: (): Promise<string | null> => ipcRenderer.invoke('mutark:pick-dir'),
   openDir: (dir: string): Promise<boolean> => ipcRenderer.invoke('mutark:open-dir', dir),
   openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('mutark:open-external', url),
-  // 写系统剪贴板（file:// 下 navigator.clipboard 被拒，统一走主进程）
+  // 写/读系统剪贴板（file:// 与沙箱下 navigator.clipboard 受限，统一走主进程）
   copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('mutark:copy-text', text),
+  readText: (): Promise<string> => ipcRenderer.invoke('mutark:read-text'),
+  pickShellFile: (title?: string): Promise<string | null> =>
+    ipcRenderer.invoke('mutark:pick-shell-file', title),
+  terminal: {
+    spawn: (input: {
+      requestId?: string
+      cols?: number
+      rows?: number
+      cwd?: string
+      profile?: string
+      mode?: 'shell' | 'cli'
+      cliArgs?: string[]
+    }) => ipcRenderer.invoke('mutark:terminal-spawn', input),
+    write: (sessionId: number, data: string): Promise<void> =>
+      ipcRenderer.invoke('mutark:terminal-write', { sessionId, data }),
+    resize: (sessionId: number, cols: number, rows: number): Promise<void> =>
+      ipcRenderer.invoke('mutark:terminal-resize', { sessionId, cols, rows }),
+    kill: (sessionId: number): Promise<void> =>
+      ipcRenderer.invoke('mutark:terminal-kill', { sessionId }),
+    getConfig: () => ipcRenderer.invoke('mutark:terminal-get-config'),
+    setConfig: (patch: Record<string, unknown>) =>
+      ipcRenderer.invoke('mutark:terminal-set-config', patch),
+    listShells: () => ipcRenderer.invoke('mutark:terminal-list-shells'),
+    onOutput: (
+      cb: (payload: { requestId?: string; sessionId: number; data: string }) => void,
+    ): (() => void) => {
+      const listener = (
+        _e: unknown,
+        payload: { requestId?: string; sessionId: number; data: string },
+      ) => cb(payload)
+      ipcRenderer.on('mutark:terminal-output', listener)
+      return () => ipcRenderer.removeListener('mutark:terminal-output', listener)
+    },
+    onExit: (
+      cb: (payload: { requestId?: string; sessionId: number; code: number; signal: string | null }) => void,
+    ): (() => void) => {
+      const listener = (
+        _e: unknown,
+        payload: { requestId?: string; sessionId: number; code: number; signal: string | null },
+      ) => cb(payload)
+      ipcRenderer.on('mutark:terminal-exit', listener)
+      return () => ipcRenderer.removeListener('mutark:terminal-exit', listener)
+    },
+  },
+  cli: {
+    getStatus: () => ipcRenderer.invoke('mutark:cli-status'),
+    installToPath: () => ipcRenderer.invoke('mutark:cli-install-path'),
+    uninstallFromPath: () => ipcRenderer.invoke('mutark:cli-uninstall-path'),
+    refreshShims: () => ipcRenderer.invoke('mutark:cli-refresh-shims'),
+  },
   getVersion: (): Promise<string> => ipcRenderer.invoke('mutark:version'),
   getCloseAction: (): Promise<'tray' | 'quit'> => ipcRenderer.invoke('mutark:get-close-action'),
   setCloseAction: (action: 'tray' | 'quit'): Promise<boolean> =>

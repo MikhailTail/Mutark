@@ -8,7 +8,9 @@
 
 import { z } from 'zod'
 import { readFile, writeFile, mkdir, realpath, stat } from 'node:fs/promises'
-import { dirname, resolve, isAbsolute, relative, sep } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve, isAbsolute, relative, sep } from 'node:path'
 import { lookup } from 'node:dns/promises'
 import { spawn } from 'node:child_process'
 import { Glob } from 'bun'
@@ -639,6 +641,22 @@ function powerShellFailureHint(stderr: string, command: string): string {
   return hints.length > 0 ? `\n[提示] ${hints.join(' ')}` : ''
 }
 
+/** 若 Windows 用户在「设置 → 终端与 CLI」配置了有效的 Bash 可执行路径（如 Git Bash），供 BashTool 使用 */
+function readConfiguredWindowsBashPath(): string | null {
+  if (!IS_WIN) return null
+  try {
+    const file = join(homedir(), '.mutark', 'terminal-config.json')
+    if (!existsSync(file)) return null
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as { bashPath?: unknown }
+    if (typeof parsed.bashPath === 'string' && parsed.bashPath.trim() && existsSync(parsed.bashPath.trim())) {
+      return parsed.bashPath.trim()
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
 export const BashTool: Tool<{ command: string; description?: string; timeout?: number }> = {
   name: 'Bash',
   description: IS_WIN
@@ -667,17 +685,25 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
         isError: true,
       }
     }
-    // 平台感知：Windows 用原生 PowerShell 5.1（并强制 UTF-8 输出避免中文乱码）；非 Windows 用 bash。
-    const psScript = IS_WIN
+    // 平台感知：Windows 若配置了 Git Bash 路径则使用该 Bash（对标 cc-haha 终端 Bash 路径设置），
+    // 否则默认使用原生 PowerShell 5.1（强制 UTF-8 输出避免中文乱码）；非 Windows 用 bash。
+    const configuredWinBash = readConfiguredWindowsBashPath()
+    const psScript = IS_WIN && !configuredWinBash
       ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${input.command}`
       : input.command
     const argv = IS_WIN
-      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', psScript]
+      ? configuredWinBash
+        ? [configuredWinBash, '-lc', input.command]
+        : ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', psScript]
       : ['bash', '-lc', input.command]
     if (ctx.signal.aborted) return { content: '已中止', isError: true }
+    const childEnv = sanitizedChildEnv()
+    if (configuredWinBash && /\bwsl(\.exe)?\b/i.test(input.command)) {
+      childEnv.MSYS2_ARG_CONV_EXCL = '*'
+    }
     const proc = Bun.spawn(argv, {
       cwd: ctx.cwd,
-      env: sanitizedChildEnv(),
+      env: childEnv,
       stdout: 'pipe',
       stderr: 'pipe',
     })

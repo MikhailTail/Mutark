@@ -66,7 +66,7 @@ import { useComposerDictation } from './features/voiceInput/useComposerDictation
 import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
 import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, IconUndo, FileIcon } from './components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, IconUndo, IconTerminal, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
@@ -92,6 +92,14 @@ import { TrajectoryView } from './features/workspace/TrajectoryView'
 import { RequestTrace } from './features/workspace/RequestTrace'
 import { SettingsDialog } from './features/settings/SettingsDialog'
 import { TurnMinimap } from './features/chat/TurnMinimap'
+import { TerminalDock } from './features/terminal/TerminalDock'
+import {
+  useTerminalStore,
+  type CliPathStatus,
+  type DetectedShellProfile,
+  type TerminalConfigState,
+} from './stores/terminalStore'
+import './features/terminal/terminal.css'
 
 declare global {
   interface Window {
@@ -103,6 +111,33 @@ declare global {
       openDir?: (dir: string) => Promise<boolean>
       openExternal?: (url: string) => Promise<boolean>
       copyText?: (text: string) => Promise<boolean>
+      readText?: () => Promise<string>
+      pickShellFile?: (title?: string) => Promise<string | null>
+      terminal?: {
+        spawn: (input: {
+          requestId?: string
+          cols?: number
+          rows?: number
+          cwd?: string
+          profile?: string
+          mode?: 'shell' | 'cli'
+          cliArgs?: string[]
+        }) => Promise<{ sessionId: number; shell: string; cwd: string; mode: 'shell' | 'cli' }>
+        write: (sessionId: number, data: string) => Promise<void>
+        resize: (sessionId: number, cols: number, rows: number) => Promise<void>
+        kill: (sessionId: number) => Promise<void>
+        getConfig: () => Promise<TerminalConfigState>
+        setConfig: (patch: Partial<TerminalConfigState>) => Promise<TerminalConfigState>
+        listShells: () => Promise<DetectedShellProfile[]>
+        onOutput: (cb: (payload: { requestId?: string; sessionId: number; data: string }) => void) => () => void
+        onExit: (cb: (payload: { requestId?: string; sessionId: number; code: number; signal: string | null }) => void) => () => void
+      }
+      cli?: {
+        getStatus: () => Promise<CliPathStatus>
+        installToPath: () => Promise<CliPathStatus>
+        uninstallFromPath: () => Promise<CliPathStatus>
+        refreshShims: () => Promise<CliPathStatus>
+      }
       getVersion?: () => Promise<string>
       getCloseAction?: () => Promise<'tray' | 'quit'>
       setCloseAction?: (action: 'tray' | 'quit') => Promise<boolean>
@@ -431,7 +466,7 @@ export function App() {
       return next
     })
   /** 右侧标签页 */
-  const [rightTab, setRightTab] = useState<'files' | 'preview' | 'browser' | 'requests'>('files')
+  const [rightTab, setRightTab] = useState<'files' | 'preview' | 'browser' | 'terminal' | 'requests'>('files')
   const [previewPath, setPreviewPath] = useState<string | null>(null)
   /** 内置浏览器当前地址（点击回复里的外链会切到浏览器 tab 并打开它） */
   const [browserUrl, setBrowserUrl] = useState<string>('')
@@ -463,6 +498,77 @@ export function App() {
   // 当前激活会话的数据（均已按 activeId 隔离，后台 Tab 变更不触发前台重渲染）
   const session = useActiveBucket()
   const activeId = useSessionStore(s => s.activeId)
+  const terminalSessionKey = activeId ?? '__default__'
+  const terminalCwd = sessions.find(s => s.id === activeId)?.cwd ?? cwd
+  const terminalSessionState = useTerminalStore(s => s.bySession[terminalSessionKey])
+  const terminalBottomHeight = useTerminalStore(s => s.bottomHeight)
+  const terminalBottomTabs = (terminalSessionState?.tabs ?? []).filter(t => t.dock === 'bottom')
+  const terminalSideTabs = (terminalSessionState?.tabs ?? []).filter(t => t.dock === 'side')
+  const terminalBottomOpen = Boolean(isElectron && terminalSessionState?.bottomOpen)
+  const hasBottomTerminalTabs = isElectron && terminalBottomTabs.length > 0
+  const hasSideTerminalTabs = isElectron && terminalSideTabs.length > 0
+  const liveTerminalCount = (terminalSessionState?.tabs ?? []).filter(t => t.status === 'live').length
+  const [terminalDragging, setTerminalDragging] = useState(false)
+
+  // Electron 启动后加载终端配置与 CLI PATH 状态
+  useEffect(() => {
+    if (!isElectron) return
+    void useTerminalStore.getState().loadConfig()
+    void useTerminalStore.getState().refreshCliStatus()
+  }, [isElectron])
+
+  // 全局终端快捷键：Ctrl+` 切换底部终端、Ctrl+Shift+` 新建终端、Ctrl+J（非终端聚焦时）切换底部面板
+  useEffect(() => {
+    if (!isElectron) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (settingsActive || scheduledActive) return
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      const inTerminal = Boolean(document.activeElement?.closest('[data-terminal-focus-zone="true"]'))
+      if (e.ctrlKey && !e.metaKey && !e.altKey && (key === '`' || e.code === 'Backquote')) {
+        e.preventDefault()
+        if (e.shiftKey) {
+          useTerminalStore.getState().openTerminal(terminalSessionKey, { cwd: terminalCwd, dock: 'bottom' })
+        } else {
+          useTerminalStore.getState().toggleBottomPanel(terminalSessionKey, terminalCwd)
+        }
+        return
+      }
+      const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
+      const primary = isMac ? e.metaKey : e.ctrlKey
+      if (!inTerminal && primary && !e.shiftKey && !e.altKey && key === 'j') {
+        const tag = document.activeElement?.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return
+        e.preventDefault()
+        useTerminalStore.getState().toggleBottomPanel(terminalSessionKey, terminalCwd)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isElectron, settingsActive, scheduledActive, terminalSessionKey, terminalCwd])
+
+  const sendTerminalSelectionToChat = (selectedText: string) => {
+    const snippet = `\`\`\`\n${selectedText}\n\`\`\`\n`
+    setInput(prev => (prev.trim() ? `${prev.trimEnd()}\n\n${snippet}` : snippet))
+    requestAnimationFrame(() => composerInputRef.current?.focus())
+  }
+
+  const startTerminalBottomResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startY = e.clientY
+    const startHeight = useTerminalStore.getState().bottomHeight
+    setTerminalDragging(true)
+    const onMove = (ev: PointerEvent) => {
+      const delta = startY - ev.clientY
+      useTerminalStore.getState().setBottomHeight(startHeight + delta)
+    }
+    const onUp = () => {
+      setTerminalDragging(false)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
   const tabs = useSessionStore(s => s.tabs)
   /** 设置与定时任务作为伪 tab，参与统一拖拽排序 */
   const SETTINGS_TAB = '__settings__'
@@ -1626,6 +1732,18 @@ export function App() {
         <div className="spacer" />
         {!settingsActive && !scheduledActive && (
         <div className="top-icon-group">
+          {isElectron && (
+            <button
+              className={`top-icon-btn ${terminalBottomOpen || (!rightCollapsed && rightTab === 'terminal') ? 'active' : ''}`}
+              onClick={() => useTerminalStore.getState().toggleBottomPanel(terminalSessionKey, terminalCwd)}
+              title="内置终端 (Ctrl+`)"
+            >
+              <IconTerminal size={15} />
+              {liveTerminalCount > 0 && (
+                <span className="top-icon-badge is-live">{liveTerminalCount}</span>
+              )}
+            </button>
+          )}
           <button
             className={`top-icon-btn ${activityOpen ? 'active' : ''}`}
             onClick={toggleActivity}
@@ -1777,6 +1895,7 @@ export function App() {
             useTeamStore.getState().removeSession(sessionId)
             usePlanStore.getState().removeSession(sessionId)
             useSwarmStore.getState().removeSession(sessionId)
+            useTerminalStore.getState().clearSession(sessionId)
             setSessions(prev => prev.filter(s => s.id !== sessionId))
             if (useSessionStore.getState().tabs.length === 0) {
               setConnected(false)
@@ -2674,6 +2793,33 @@ export function App() {
           )}
           </>
           )}
+          {(hasBottomTerminalTabs || terminalBottomOpen) && (
+            <div
+              className={`terminal-bottom-dock ${terminalBottomOpen ? '' : 'is-hidden'}`}
+              style={{ height: terminalBottomOpen ? terminalBottomHeight : 0 }}
+            >
+              {terminalBottomOpen && (
+                <div
+                  className={`terminal-resize-handle ${terminalDragging ? 'is-dragging' : ''}`}
+                  title="拖动调整终端高度"
+                  onPointerDown={startTerminalBottomResize}
+                />
+              )}
+              <TerminalDock
+                sessionKey={terminalSessionKey}
+                activeSessionId={activeId}
+                dock="bottom"
+                cwd={terminalCwd}
+                visible={terminalBottomOpen}
+                onMoveToSide={() => {
+                  setRightCollapsed(false)
+                  setRightTab('terminal')
+                }}
+                onSendSelectionToChat={sendTerminalSelectionToChat}
+                onCollapseBottom={() => useTerminalStore.getState().setBottomOpen(terminalSessionKey, false)}
+              />
+            </div>
+          )}
             </section>
           }
           second={
@@ -2684,6 +2830,7 @@ export function App() {
                 ['files', '文件'],
                 ['preview', '预览'],
                 ['browser', '浏览器'],
+                ...(isElectron ? ([['terminal', '终端']] as const) : []),
                 ['requests', '请求'],
               ] as const).map(([key, label]) => (
                 <button
@@ -2719,6 +2866,18 @@ export function App() {
           {browserMounted && (
             <div style={{ display: rightTab === 'browser' ? 'contents' : 'none' }}>
               <BrowserPreview url={browserUrl} />
+            </div>
+          )}
+          {isElectron && (hasSideTerminalTabs || rightTab === 'terminal') && (
+            <div style={{ display: rightTab === 'terminal' ? 'flex' : 'none', flex: 1, minHeight: 0, flexDirection: 'column' }}>
+              <TerminalDock
+                sessionKey={terminalSessionKey}
+                activeSessionId={activeId}
+                dock="side"
+                cwd={terminalCwd}
+                visible={!rightCollapsed && rightTab === 'terminal'}
+                onSendSelectionToChat={sendTerminalSelectionToChat}
+              />
             </div>
           )}
           {rightTab === 'requests' && (

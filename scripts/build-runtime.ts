@@ -9,6 +9,7 @@
  * 运行时通过 MUTARK_PORT / MUTARK_HOST 环境变量通信（与开发态一致）。
  */
 import { mkdirSync } from 'node:fs'
+import { assertWindowsConsoleSubsystem } from './assert-windows-console-subsystem.ts'
 
 const outDir = 'dist-runtime'
 mkdirSync(outDir, { recursive: true })
@@ -28,5 +29,9 @@ const result = await Bun.build({
 if (!result.success) {
   console.error(result.logs)
   process.exit(1)
+}
+if (process.platform === 'win32') {
+  const header = new Uint8Array(await Bun.file(outfile).slice(0, 4096).arrayBuffer())
+  assertWindowsConsoleSubsystem(header, 'mutark-runtime.exe')
 }
 console.log(`[build-runtime] done → ${outfile}`)

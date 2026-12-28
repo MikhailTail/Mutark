@@ -49,6 +49,7 @@ import { ImConfigStore } from '../im/configStore.js'
 import { ImAdapterSupervisor } from '../im/supervisor.js'
 import { handleImAdaptersHttp } from './imAdaptersApi.js'
 import { parseImAdapterArg, runImAdapterWorker } from '../im/workerEntry.js'
+import { isCliInvocation } from '../../cli/args.js'
 import { createWriteStream, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -1237,14 +1238,11 @@ async function handleFsRaw(url: URL, corsHeaders: Record<string, string>, mgr: S
   }
 }
 
-if (IS_COMPILED_RUNTIME || import.meta.main) {
-  // 自举 IM Worker 模式：单文件可执行文件直接以 --im-adapter <platform> 派生独立子进程
-  const imWorkerPlatform = parseImAdapterArg(process.argv)
-  if (imWorkerPlatform) {
-    await runImAdapterWorker(imWorkerPlatform)
-  }
-
-  if (FAIL_CLOSED_AUTH) {
+/** 启动 Runtime HTTP/WS 服务（供桌面端与 `mutark server start` 共用） */
+export async function startHeadlessRuntimeServer(): Promise<void> {
+  const port = Number(process.env.MUTARK_PORT ?? PORT)
+  const host = process.env.MUTARK_HOST ?? HOST
+  if (isCompiledRuntimeFailClosed(AUTH_TOKEN, process.env)) {
     console.error('[mutark] fatal: packaged runtime refuses to start without MUTARK_TOKEN (fail-closed)')
     process.exit(1)
   }
@@ -1254,8 +1252,8 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
   scheduledService.start()
   const voiceService = new VoiceService()
   const built = buildRuntimeContext(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService)
-  const server = Bun.serve<WsData>(built.options)
-  built.setServerBaseUrl(`http://${HOST}:${server.port}`)
+  const server = Bun.serve<WsData>({ ...built.options, port, hostname: host })
+  built.setServerBaseUrl(`http://${host}:${server.port}`)
 
   // 自动拉起所有已配置且启用的 IM 平台 Worker（崩溃隔离、独立退避重启）
   try {
@@ -1275,8 +1273,8 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
     console.error('[mutark] 恢复局域网 H5 监听失败:', err)
   }
 
-  console.log(`[mutark] runtime server listening on http://${HOST}:${server.port}`)
-  console.log(`[mutark] health: http://${HOST}:${server.port}/health`)
+  console.log(`[mutark] runtime server listening on http://${host}:${server.port}`)
+  console.log(`[mutark] health: http://${host}:${server.port}/health`)
 
   // 进程信号退出时优雅回收定时任务、IM 子进程树、局域网/公网监听、MCP 子进程树与托管浏览器
   let shuttingDown = false
@@ -1294,4 +1292,26 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
   }
   process.on('SIGINT', handleExitSignal)
   process.on('SIGTERM', handleExitSignal)
+}
+
+if (IS_COMPILED_RUNTIME || import.meta.main) {
+  // 自举 CLI 模式：单文件 mutark-runtime.exe 通过 --cli 或 mutark/mtk 命令名直接运行 CLI（跳过服务端鉴权门禁）
+  const cliDispatch = isCliInvocation(process.argv, process.execPath)
+  if (cliDispatch.isCli) {
+    const { runMutarkCli } = await import('../../cli/index.js')
+    const exitCode = await runMutarkCli(cliDispatch.cliArgs)
+    process.exit(exitCode)
+  }
+
+  // 自举 IM Worker 模式：单文件可执行文件直接以 --im-adapter <platform> 派生独立子进程
+  const imWorkerPlatform = parseImAdapterArg(process.argv)
+  if (imWorkerPlatform) {
+    await runImAdapterWorker(imWorkerPlatform)
+  }
+
+  if (FAIL_CLOSED_AUTH) {
+    console.error('[mutark] fatal: packaged runtime refuses to start without MUTARK_TOKEN (fail-closed)')
+    process.exit(1)
+  }
+  await startHeadlessRuntimeServer()
 }

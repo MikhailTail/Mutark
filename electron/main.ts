@@ -20,6 +20,19 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { extractAppOrigin, isTrustedAppUrl, MUTARK_APP_ORIGIN } from './origin'
 import { PublicAccessManager, readPublicAccessControlResponse } from './services/publicAccess'
 import type { DesktopPublicAccessConfiguration } from './services/publicAccessConfiguration'
+import {
+  ElectronTerminalService,
+  type TerminalConfigPatch,
+  type TerminalSpawnInput,
+} from './services/terminal'
+import {
+  ensureCliShims,
+  getCliPathStatus,
+  installCliToUserPath,
+  resolveCliTarget,
+  uninstallCliFromUserPath,
+  type CliTargetSpec,
+} from './services/cliShim'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -44,6 +57,8 @@ let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 /** Cloudflare 外出连接状态机（Electron 主进程持有，负责隧道进程、防休眠与休眠唤醒恢复） */
 let publicAccessManager: PublicAccessManager | null = null
+/** 内置交互式终端 PTY 服务（Electron 主进程持有 node-pty） */
+let terminalService: ElectronTerminalService | null = null
 /** 真正退出时置位，让窗口 close 放行 */
 let isQuitting = false
 /** 首次升级从旧 file:// 源迁移 localStorage 期间，防止临时隐藏窗口关闭触发 window-all-closed 退出应用 */
@@ -130,6 +145,31 @@ function resolveBun(): string {
   return 'bun' // 回退到 PATH
 }
 
+function getCliTarget(): CliTargetSpec {
+  return resolveCliTarget({
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    bunExecutable: app.isPackaged ? undefined : resolveBun(),
+  })
+}
+
+function getTerminalService(): ElectronTerminalService {
+  if (terminalService) return terminalService
+  terminalService = new ElectronTerminalService({
+    nodePtySourceDir: app.isPackaged
+      ? join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', 'node-pty')
+      : undefined,
+    nodePtyCacheDir: join(
+      app.getPath('userData'),
+      'native',
+      `node-pty-${process.platform}-${process.arch}-${app.getVersion()}`,
+    ),
+    cliTarget: getCliTarget(),
+  })
+  return terminalService
+}
+
 function getPublicAccessManager(): PublicAccessManager {
   if (publicAccessManager) return publicAccessManager
   publicAccessManager = new PublicAccessManager({
@@ -189,14 +229,14 @@ function startRuntime(): Promise<string> {
         process.platform === 'win32' ? 'mutark-runtime.exe' : 'mutark-runtime',
       )
       console.log('[mutark] spawning packaged runtime:', exe)
-      proc = spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      proc = spawn(exe, [], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     } else {
       const bunPath = resolveBun()
       const bunDir = bunPath !== 'bun' ? bunPath.replace(/[\\/][^\\/]+$/, '') : ''
       if (bunDir) env.PATH = `${bunDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`
       const script = join(app.getAppPath(), 'src', 'runtime', 'server', 'index.ts')
       console.log('[mutark] using bun:', bunPath)
-      proc = spawn(bunPath, ['run', script], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      proc = spawn(bunPath, ['run', script], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     }
     runtimeProc = proc
 
@@ -703,6 +743,92 @@ app.whenReady().then(async () => {
     clipboard.writeText(text)
     return true
   })
+  // 读系统剪贴板（供内置终端粘贴快捷键使用，受信任主窗口帧专属）
+  ipcMain.handle('mutark:read-text', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) return ''
+    return clipboard.readText()
+  })
+  // 选择 Shell / Bash 可执行文件（供终端设置浏览按钮使用）
+  ipcMain.handle('mutark:pick-shell-file', async (e, title?: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return null
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: typeof title === 'string' && title.trim() ? title.trim() : '选择 Shell 可执行文件',
+      properties: ['openFile'],
+      filters: process.platform === 'win32'
+        ? [
+            { name: '可执行文件', extensions: ['exe', 'cmd', 'bat', 'ps1'] },
+            { name: '所有文件', extensions: ['*'] },
+          ]
+        : undefined,
+    })
+    return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+  // 内置交互式终端（PTY）IPC
+  ipcMain.handle('mutark:terminal-spawn', async (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const input = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as TerminalSpawnInput)
+      : {}
+    return getTerminalService().spawn(input, e.sender)
+  })
+  ipcMain.handle('mutark:terminal-write', (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const p = payload as { sessionId?: unknown; data?: unknown } | null
+    if (!p || typeof p.sessionId !== 'number' || typeof p.data !== 'string') throw new Error('Invalid terminal write payload')
+    getTerminalService().write(p.sessionId, p.data, e.sender)
+  })
+  ipcMain.handle('mutark:terminal-resize', (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const p = payload as { sessionId?: unknown; cols?: unknown; rows?: unknown } | null
+    if (!p || typeof p.sessionId !== 'number' || typeof p.cols !== 'number' || typeof p.rows !== 'number') {
+      throw new Error('Invalid terminal resize payload')
+    }
+    getTerminalService().resize(p.sessionId, p.cols, p.rows, e.sender)
+  })
+  ipcMain.handle('mutark:terminal-kill', (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const sessionId = typeof payload === 'number'
+      ? payload
+      : (payload && typeof payload === 'object' ? (payload as { sessionId?: unknown }).sessionId : undefined)
+    if (typeof sessionId !== 'number') throw new Error('Invalid terminal kill payload')
+    getTerminalService().kill(sessionId, e.sender)
+  })
+  ipcMain.handle('mutark:terminal-get-config', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getTerminalService().getConfig()
+  })
+  ipcMain.handle('mutark:terminal-set-config', (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const patch = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as TerminalConfigPatch)
+      : {}
+    return getTerminalService().setConfig(patch)
+  })
+  ipcMain.handle('mutark:terminal-list-shells', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getTerminalService().getAvailableShells()
+  })
+  // CLI Shim 与系统用户 PATH 管理 IPC
+  ipcMain.handle('mutark:cli-status', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const target = getCliTarget()
+    try { ensureCliShims(target) } catch { /* ignore */ }
+    return getCliPathStatus(target)
+  })
+  ipcMain.handle('mutark:cli-install-path', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return installCliToUserPath(getCliTarget())
+  })
+  ipcMain.handle('mutark:cli-uninstall-path', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return uninstallCliFromUserPath(getCliTarget())
+  })
+  ipcMain.handle('mutark:cli-refresh-shims', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    const target = getCliTarget()
+    ensureCliShims(target)
+    return getCliPathStatus(target)
+  })
   // 应用版本号（侧栏底部展示）
   ipcMain.handle('mutark:version', e => (isTrustedSenderFrame(e.senderFrame) ? app.getVersion() : ''))
   // 自绘窗口控制（顶栏的 — ▢ ✕）
@@ -769,6 +895,13 @@ app.whenReady().then(async () => {
     publicAccessManager?.systemResumed()
   })
 
+  // 自动幂等刷新 ~/.mutark/bin 下 mutark / mtk 命令包装器（版本升级或换目录后永不断链）
+  try {
+    ensureCliShims(getCliTarget())
+  } catch (err) {
+    console.warn('[mutark] 刷新 CLI shim 失败:', err)
+  }
+
   try {
     runtimeToken = randomBytes(32).toString('hex')
     runtimeBaseUrl = await startRuntime()
@@ -817,6 +950,7 @@ app.on('window-all-closed', () => {
   // 有托盘常驻时不退出；仅当关闭行为=直接退出（无托盘需求）且非 macOS 时退出
   if (process.platform === 'darwin') return
   if (isQuitting || loadCloseAction() === 'quit') {
+    terminalService?.killAll()
     killRuntimeTree()
     app.quit()
   }
@@ -824,6 +958,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  terminalService?.killAll()
   void publicAccessManager?.dispose().catch(() => {})
   killRuntimeTree()
 })

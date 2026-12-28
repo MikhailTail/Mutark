@@ -12,7 +12,7 @@ const result = await Bun.build({
   minify: true,
   format: 'cjs',
   naming: '[name].cjs',
-  external: ['electron'],
+  external: ['electron', 'node-pty'],
 })
 if (!result.success) {
   console.error(result.logs)

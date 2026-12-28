@@ -5,10 +5,16 @@
   "type": "module",
   "description": "Mutark - 自研桌面端 AI Agent 应用",
   "main": "dist-electron/main.cjs",
+  "bin": {
+    "mutark": "./bin/mutark",
+    "mtk": "./bin/mtk"
+  },
   "scripts": {
     "runtime": "bun run src/runtime/server/index.ts",
+    "cli": "bun run src/cli/index.ts",
     "build:icon": "bun run scripts/build-icon.ts",
-    "build:electron": "bun run scripts/build-electron.ts",
+    "prepare:node-pty": "bun run scripts/prepare-node-pty.ts",
+    "build:electron": "bun run prepare:node-pty && bun run scripts/build-electron.ts",
     "build:desktop": "cd desktop && bun run build",
     "build:runtime": "bun run scripts/build-runtime.ts",
     "prepare:cloudflared": "bun run scripts/prepare-cloudflared.ts",
@@ -24,6 +30,10 @@
     "productName": "Mutark",
     "copyright": "Copyright © 2026 Mutark",
     "asar": true,
+    "asarUnpack": [
+      "node_modules/node-pty/**"
+    ],
+    "npmRebuild": false,
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -31,6 +41,7 @@
     "files": [
       "dist-electron/**/*",
       "desktop/dist/**/*",
+      "node_modules/node-pty/**/*",
       "electron/icon.png",
       "package.json"
     ],
@@ -61,6 +72,7 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Mutark",
@@ -75,6 +87,7 @@
     "@wecom/aibot-node-sdk": "^1.0.7",
     "dingtalk-stream": "^2.1.6-beta.1",
     "grammy": "^1.48.1",
+    "node-pty": "^1.1.0",
     "qrcode": "^1.5.4",
     "ws": "^8.23.4"
   },
