@@ -38,6 +38,8 @@ type ChatConnection = {
   sessionId: string
   ws: WebSocket | null
   lastSeq: number
+  /** 恢复已有会话时，在收到首轮 replay_done 之前抑制历史事件回放，并记录真实 lastSeq */
+  suppressingInitialReplay: boolean
   onMessage: (msg: IncomingWsMessage) => Promise<void> | void
   chain: Promise<void>
   heartbeatTimer: ReturnType<typeof setInterval> | null
@@ -85,8 +87,8 @@ export class ImWsBridge {
       chatId,
       sessionId,
       ws: null,
-      // 首次接入历史会话时从最新序号开始，避免把几百条历史消息重发一遍到聊天窗
-      lastSeq: options?.startFromLatest ? Number.MAX_SAFE_INTEGER : 0,
+      lastSeq: 0,
+      suppressingInitialReplay: Boolean(options?.startFromLatest),
       onMessage,
       chain: Promise.resolve(),
       heartbeatTimer: null,
@@ -217,7 +219,10 @@ export class ImWsBridge {
         conn.reconnectAttempts = 0
         this.startHeartbeat(conn)
         this.touchIdle(conn)
-        finishResolve()
+        // 若无需等待跳过历史回放，握手成功即可放行；若需跳过历史回放则等 replay_done 后再放行，防止首条消息与 replayBuffer 竞态
+        if (!conn.suppressingInitialReplay) {
+          finishResolve()
+        }
       })
 
       ws.on('message', raw => {
@@ -229,10 +234,18 @@ export class ImWsBridge {
           return
         }
         if (parsed.kind === 'event' && typeof parsed.event?.seq === 'number' && parsed.event.seq > 0) {
-          conn.lastSeq = Math.max(conn.lastSeq === Number.MAX_SAFE_INTEGER ? 0 : conn.lastSeq, parsed.event.seq)
+          conn.lastSeq = Math.max(conn.lastSeq, parsed.event.seq)
         }
         if (parsed.kind === 'control' && parsed.type === 'replay_done' && typeof parsed.lastSeq === 'number') {
-          conn.lastSeq = parsed.lastSeq
+          conn.lastSeq = Math.max(conn.lastSeq, parsed.lastSeq)
+          if (conn.suppressingInitialReplay) {
+            conn.suppressingInitialReplay = false
+            finishResolve()
+          }
+        }
+        // 首次接入旧会话时仅记录历史事件的 seq，不把历史对话刷屏发到 IM（仍放行未决审批/提问快照）
+        if (conn.suppressingInitialReplay && parsed.kind === 'event') {
+          return
         }
         this.touchIdle(conn)
         conn.chain = conn.chain

@@ -2,7 +2,13 @@
  * QQ 机器人适配器（@tencent-connect/qqbot-nodejs WS 网关 + 私聊 stream_messages 流式输出）
  */
 
-import { MediaFileType, QQBot, type ReplyTarget, type StreamSession } from '@tencent-connect/qqbot-nodejs'
+import {
+  MediaFileType,
+  QQBot,
+  type QQBotInboundMessage,
+  type ReplyTarget,
+  type StreamSession,
+} from '@tencent-connect/qqbot-nodejs'
 import { ImChatRuntime, type ChatPort, type ResponseStream } from '../common/chatRuntime.js'
 import { splitMessage } from '../common/format.js'
 import type { WorkerHealthReporter } from '../common/healthReporter.js'
@@ -10,6 +16,66 @@ import type { QqAdapterConfig } from '../types.js'
 
 const QQ_TEXT_LIMIT = 1_500
 const QQ_STREAM_THROTTLE_MS = 600
+const TYPING_SECONDS = 30
+
+export type QqNormalizedAttachment = {
+  content_type?: string
+  url?: string
+  filename?: string
+  size?: number
+  asr_refer_text?: string
+}
+
+export type QqNormalizedPayload = {
+  chatId: string
+  userId: string
+  displayName: string
+  text: string
+  dedupKey: string
+  messageId?: string
+  attachments: QqNormalizedAttachment[]
+}
+
+/**
+ * 将 @tencent-connect/qqbot-nodejs 的 InboundMessage 归一化为统一入站结构：
+ *   - 仅路由私聊（kind === 'c2c'），忽略机器人自身消息；
+ *   - 兼容新版 author.{id,name,isBot} 与旧版 senderId/senderName/senderIsBot；
+ *   - 自动提取 QQ 语音消息内置 ASR 转写文本（asr_refer_text）。
+ */
+export function extractQqPayload(
+  message: Pick<
+    QQBotInboundMessage,
+    'kind' | 'senderId' | 'senderName' | 'senderIsBot' | 'author' | 'content' | 'messageId' | 'timestamp' | 'attachments'
+  > | null | undefined,
+): QqNormalizedPayload | null {
+  if (!message) return null
+  if (message.kind !== 'c2c') return null
+  if (message.senderIsBot || message.author?.isBot) return null
+
+  const userId = (message.author?.id || message.senderId || '').trim()
+  if (!userId) return null
+
+  const displayName = (message.author?.name || message.senderName || 'QQ User').trim() || 'QQ User'
+  const rawAtts = (message.attachments ?? []).filter(item => Boolean(item?.url))
+  const transcripts = rawAtts
+    .map(item => item.asr_refer_text?.trim())
+    .filter((v): v is string => Boolean(v))
+
+  const text = [message.content?.trim(), ...transcripts].filter(Boolean).join('\n').trim()
+  const messageId = message.messageId?.trim() || undefined
+  const dedupKey = `qq:${messageId || `${userId}:${message.timestamp ?? ''}:${text.slice(0, 32)}`}`
+
+  return {
+    chatId: userId,
+    userId,
+    displayName,
+    text,
+    dedupKey,
+    messageId,
+    // 已有语音转写文本的附件不再重复下载音频
+    attachments: rawAtts.filter(item => !item.asr_refer_text),
+  }
+}
 
 export async function runQqAdapter(opts: {
   config: QqAdapterConfig
@@ -111,14 +177,13 @@ export async function runQqAdapter(opts: {
         fileType: MediaFileType.IMAGE,
         buffer: image.buffer,
         fileName: image.filename,
-      } as any)
+      })
     },
     async setTyping(chatId, active) {
       if (!active) return
       const target = targetFor(chatId)
-      if (target.scope === 'c2c' && target.msgId) {
-        await (bot as any).sendTyping?.(target, 30).catch(() => {})
-      }
+      if (target.scope !== 'c2c') return
+      await bot.sendTyping(target, TYPING_SECONDS).catch(() => {})
     },
   }
 
@@ -130,66 +195,81 @@ export async function runQqAdapter(opts: {
     health: opts.health,
   })
 
-  ;(bot as any).on('ready', () => {
+  // 严格按 QQBotEventMap 强类型签名监听（message 回调为 (ctx, msg) 双参数！）
+  bot.on('ready', () => {
+    console.log(`[QQ] Gateway ready (appId=${opts.config.appId})`)
     opts.health.setOnline(opts.config.appId)
   })
-  ;(bot as any).on('error', (err: unknown) => {
-    opts.health.setReconnecting(err instanceof Error ? err.message : String(err))
+  bot.on('resumed', () => {
+    console.log('[QQ] Gateway session resumed')
+    opts.health.setOnline(opts.config.appId)
   })
-  ;(bot as any).on('message', (msg: any) => {
-    const senderId = String(msg?.sender?.id || msg?.author?.user_openid || msg?.author?.id || '').trim()
-    const chatId = String(msg?.replyTarget?.targetId || senderId).trim()
-    const msgId = String(msg?.id || msg?.replyTarget?.msgId || Date.now())
-    if (!senderId || !chatId) return
+  bot.on('disconnected', ev => {
+    console.warn('[QQ] Gateway disconnected:', ev?.reason || ev?.code || 'unknown')
+    opts.health.setReconnecting(ev?.reason || 'QQ 网关连接断开，正在重连')
+  })
+  bot.on('error', err => {
+    console.error('[QQ] Gateway error:', err.message)
+    opts.health.setReconnecting(err.message)
+  })
+  bot.on('message', async (_ctx, msg) => {
+    const payload = extractQqPayload(msg)
+    if (!payload) return
 
-    if (msg?.replyTarget) {
-      replyTargets.set(chatId, msg.replyTarget as ReplyTarget)
-    } else {
-      replyTargets.set(chatId, { scope: 'c2c', targetId: chatId, msgId })
-    }
+    replyTargets.set(payload.chatId, {
+      scope: 'c2c',
+      targetId: payload.chatId,
+      msgId: payload.messageId,
+    })
 
-    const text = String(msg?.content ?? '').trim()
-    const rawAtts = Array.isArray(msg?.attachments) ? msg.attachments : []
     const loadAttachments =
-      rawAtts.length > 0
+      payload.attachments.length > 0
         ? async () => {
             const out: Array<{ buffer: Buffer; name: string; mimeType: string }> = []
-            for (const att of rawAtts) {
-              const url = String(att?.url || '')
+            for (const att of payload.attachments) {
+              const url = String(att.url || '')
               if (!url.startsWith('https://')) continue
               try {
                 const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
                 if (!res.ok) continue
                 out.push({
                   buffer: Buffer.from(await res.arrayBuffer()),
-                  name: String(att.filename || `qq-${msgId}`),
+                  name: String(att.filename || `qq-${payload.messageId || Date.now()}`),
                   mimeType: String(att.content_type || 'application/octet-stream'),
                 })
               } catch {
-                /* skip */
+                /* skip failed attachment */
               }
             }
             return out
           }
         : undefined
 
-    void runtime.handleInbound({
-      dedupKey: `qq:${msgId}`,
-      chatId,
-      senderId,
-      senderName: String(msg?.sender?.name || senderId),
-      text,
+    await runtime.handleInbound({
+      dedupKey: payload.dedupKey,
+      chatId: payload.chatId,
+      senderId: payload.userId,
+      senderName: payload.displayName,
+      text: payload.text,
       loadAttachments,
     })
   })
 
-  await bot.start()
-  opts.health.setOnline(opts.config.appId)
+  // QQBot.start() 会一直 pending 直到调用 stop() 或发生不可恢复错误，必须在后台启动
+  let stopping = false
+  void bot.start().catch(err => {
+    if (stopping) return
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('[QQ] Failed to start:', message)
+    opts.health.setError(message)
+    void opts.health.push().finally(() => process.exit(1))
+  })
 
   return async () => {
+    stopping = true
     runtime.stop()
     try {
-      await bot.stop()
+      bot.stop()
     } catch {
       /* ignore */
     }

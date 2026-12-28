@@ -79,6 +79,12 @@ export class PairingGate {
     return m ? m[1]!.toUpperCase() : null
   }
 
+  /** 解析未配对用户直接发送的 6 位裸配对码（与 cc-haha 一致） */
+  parseBarePairingCode(text: string): string | null {
+    const t = text.trim()
+    return /^[A-Za-z0-9]{6}$/.test(t) ? t.toUpperCase() : null
+  }
+
   /** 执行配对尝试（含 5 次/5 分钟限流保护） */
   async tryPair(
     senderId: string | number,

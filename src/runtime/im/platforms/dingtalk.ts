@@ -253,6 +253,8 @@ export async function runDingtalkAdapter(opts: {
     clientId: opts.config.clientId,
     clientSecret: opts.config.clientSecret,
     ...(opts.config.endpoint ? { endpoint: opts.config.endpoint } : {}),
+    autoReconnect: true,
+    keepAlive: true,
     debug: false,
   } as any)
 
@@ -270,22 +272,25 @@ export async function runDingtalkAdapter(opts: {
     }
     const senderId = String(payload?.senderStaffId || payload?.senderId || '').trim()
     const isDirect = payload?.conversationType === '1'
-    const chatId = isDirect
-      ? senderId
-      : String(payload?.conversationId || senderId).trim()
-    if (!senderId || !chatId) return
+    if (!isDirect) return
+    const chatId = senderId
+    if (!senderId) return
 
     if (payload?.sessionWebhook) {
       sessionWebhooks.set(chatId, String(payload.sessionWebhook))
     }
-    cardTargets.set(
-      chatId,
-      isDirect
-        ? { type: 'user', userId: senderId }
-        : { type: 'group', openConversationId: String(payload.conversationId) },
-    )
+    cardTargets.set(chatId, { type: 'user', userId: senderId })
 
-    const text = String(payload?.text?.content ?? '').trim()
+    let text = String(payload?.text?.content ?? payload?.markdown?.text ?? '').trim()
+    if (!text && payload?.content) {
+      const c = typeof payload.content === 'string'
+        ? (() => { try { return JSON.parse(payload.content) } catch { return null } })()
+        : payload.content
+      if (typeof c?.text === 'string') text = c.text.trim()
+      else if (Array.isArray(c?.richText)) {
+        text = c.richText.map((it: any) => (typeof it?.text === 'string' ? it.text : '')).join('').trim()
+      }
+    }
     const msgId = String(payload?.msgId || res.headers?.messageId || Date.now())
 
     void runtime.handleInbound({

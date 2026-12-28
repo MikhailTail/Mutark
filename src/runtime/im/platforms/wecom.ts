@@ -110,6 +110,16 @@ export async function runWecomAdapter(opts: {
     createResponse(chatId) {
       return new WecomResponse(chatId)
     },
+    async sendImage(chatId, image) {
+      const uploaded = await client.uploadMedia(image.buffer, {
+        type: 'image',
+        filename: image.filename,
+      })
+      const mediaId = (uploaded as { media_id?: string })?.media_id
+      if (mediaId) {
+        await (client as any).sendMediaMessage(chatId, 'image', mediaId)
+      }
+    },
   }
 
   const runtime = new ImChatRuntime(port, {
@@ -120,33 +130,52 @@ export async function runWecomAdapter(opts: {
     health: opts.health,
   })
 
-  ;(client as any).on('authenticated', () => {
+  client.on('authenticated', () => {
+    console.log(`[WeCom] Authenticated (botId=${opts.config.botId})`)
     opts.health.setOnline(opts.config.botId)
   })
-  ;(client as any).on('disconnected', (reason?: string) => {
+  client.on('disconnected', (reason?: string) => {
     opts.health.setReconnecting(reason || '企业微信长连接已断开，正在重连')
   })
-  ;(client as any).on('message', (frame: any) => {
+  client.on('error', (err: Error) => {
+    opts.health.setReconnecting(err.message)
+  })
+  client.on('message', (frame: any) => {
     const body = frame?.body
     if (!body) return
+    if (body.chattype === 'group') return
     const senderId = String(body?.from?.userid || body?.from?.user_id || '').trim()
-    const chatId = String(body?.chatid || senderId).trim()
+    if (!senderId) return
+    const chatId = senderId
     const msgId = String(body?.msgid || frame?.headers?.req_id || Date.now())
-    if (!senderId || !chatId) return
     if (frame?.headers?.req_id) {
       replyFrames.set(chatId, frame as ReplyFrame)
     }
 
-    const msgType = String(body?.msgtype || 'text')
-    let text = ''
-    if (msgType === 'text') text = String(body?.text?.content ?? '')
-    else if (msgType === 'voice') text = String(body?.voice?.content ?? '')
-    else if (msgType === 'mixed' && Array.isArray(body?.mixed?.msg_item)) {
-      text = body.mixed.msg_item
-        .filter((it: any) => it?.msgtype === 'text')
-        .map((it: any) => String(it?.text?.content ?? ''))
-        .join('\n')
+    const extractBlockText = (src: any): string => {
+      if (!src) return ''
+      const parts: string[] = []
+      if (typeof src.text?.content === 'string' && src.text.content.trim()) {
+        parts.push(src.text.content.trim())
+      }
+      if (typeof src.voice?.content === 'string' && src.voice.content.trim()) {
+        parts.push(src.voice.content.trim())
+      }
+      if (Array.isArray(src.mixed?.msg_item)) {
+        const mixed = src.mixed.msg_item
+          .filter((it: any) => it?.msgtype === 'text')
+          .map((it: any) => String(it?.text?.content ?? '').trim())
+          .filter(Boolean)
+          .join('\n')
+        if (mixed) parts.push(mixed)
+      }
+      return parts.join('\n').trim()
     }
+
+    const quoted = extractBlockText(body.quote)
+    const bodyText = extractBlockText(body)
+    const text = quoted ? `> ${quoted.replace(/\n/g, '\n> ')}\n\n${bodyText}`.trim() : bodyText
+    const msgType = String(body?.msgtype || 'text')
 
     const mediaItems: Array<{ url: string; aesKey?: string; name: string; mimeType: string }> = []
     if (msgType === 'image' && body?.image?.url) {
@@ -182,8 +211,7 @@ export async function runWecomAdapter(opts: {
     })
   })
 
-  await client.connect()
-  opts.health.setOnline(opts.config.botId)
+  client.connect()
 
   return async () => {
     runtime.stop()

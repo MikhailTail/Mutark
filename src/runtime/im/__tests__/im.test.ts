@@ -22,6 +22,8 @@ import { ImSelectionState } from '../common/selection.js'
 import { assertFeishuVerificationUrl, encodeFeishuAddons } from '../qrAuth/feishu.js'
 import { buildSlackCreateAppUrl, buildSlackManifestJson } from '../qrAuth/slackManifest.js'
 import { MessageDedup } from '../common/dedup.js'
+import { extractQqPayload } from '../platforms/qq.js'
+import { PairingGate } from '../common/pairing.js'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -288,5 +290,60 @@ describe('Attachments boundary, selection pagination, dedup, and QR security', (
 
     const desktopOk = await handleImAdaptersHttp(req, url, {}, store, supervisor, 'local-desktop')
     expect(desktopOk?.status).toBe(200)
+  })
+
+  test('extractQqPayload handles QQBotInboundMessage (author/senderId, c2c, voice ASR, filters group & bot)', () => {
+    const c2c = extractQqPayload({
+      kind: 'c2c',
+      senderId: 'legacy_uid',
+      author: { id: 'openid_123', name: 'Mikhail', isBot: false },
+      content: '你好 Mutark',
+      messageId: 'msg_001',
+      timestamp: '2026-12-28T07:00:00Z',
+      attachments: [
+        { content_type: 'voice/silk', url: 'https://cdn.qq.com/v1', asr_refer_text: '语音转文字内容' },
+        { content_type: 'image/png', url: 'https://cdn.qq.com/img1.png', filename: 'a.png' },
+      ],
+    })
+    expect(c2c).not.toBeNull()
+    expect(c2c?.chatId).toBe('openid_123')
+    expect(c2c?.userId).toBe('openid_123')
+    expect(c2c?.displayName).toBe('Mikhail')
+    expect(c2c?.messageId).toBe('msg_001')
+    expect(c2c?.dedupKey).toBe('qq:msg_001')
+    expect(c2c?.text).toBe('你好 Mutark\n语音转文字内容')
+    expect(c2c?.attachments.length).toBe(1)
+    expect(c2c?.attachments[0]?.filename).toBe('a.png')
+
+    // 群聊消息和机器人自身消息必须过滤
+    expect(
+      extractQqPayload({
+        kind: 'group',
+        senderId: 'u1',
+        author: { id: 'u1' },
+        content: 'hi',
+        messageId: 'm2',
+        timestamp: '',
+      }),
+    ).toBeNull()
+    expect(
+      extractQqPayload({
+        kind: 'c2c',
+        senderId: 'bot1',
+        author: { id: 'bot1', isBot: true },
+        content: 'echo',
+        messageId: 'm3',
+        timestamp: '',
+      }),
+    ).toBeNull()
+  })
+
+  test('PairingGate accepts both /pair <code> and bare 6-char pairing codes', () => {
+    const gate = new PairingGate('qq', 'http://127.0.0.1:17456')
+    expect(gate.parsePairCommand('/pair 9y9psr')).toBe('9Y9PSR')
+    expect(gate.parsePairCommand('配对 abcd23')).toBe('ABCD23')
+    expect(gate.parseBarePairingCode('9y9psr')).toBe('9Y9PSR')
+    expect(gate.parseBarePairingCode('你好世界')).toBeNull()
+    expect(gate.parseBarePairingCode('hello world')).toBeNull()
   })
 })

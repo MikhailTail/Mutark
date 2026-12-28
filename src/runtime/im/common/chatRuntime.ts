@@ -233,9 +233,16 @@ export class ImChatRuntime {
 
     // 2. Default-Closed 访问门禁（鉴权失败绝不下载附件、绝不创建会话）
     if (!(await this.pairing.isAllowed(msg.senderId))) {
+      // 兼容直接发送 6 位裸配对码（与 cc-haha 体验一致）
+      const bareCode = this.pairing.parseBarePairingCode(trimmed)
+      if (bareCode) {
+        const result = await this.pairing.tryPair(msg.senderId, msg.senderName, bareCode)
+        await this.safeNotice(msg.chatId, result.message)
+        return
+      }
       await this.safeNotice(
         msg.chatId,
-        '🔒 当前账号尚未与 Mutark 配对。\n请在桌面端打开「设置 → IM 接入」生成 6 位配对码，然后在这里回复：/pair 配对码',
+        '🔒 当前账号尚未与 Mutark 配对。\n请在桌面端打开「设置 → IM 接入」生成 6 位配对码，然后在这里直接发送该 6 位配对码（或 /pair 配对码）即可完成绑定。',
       )
       return
     }
@@ -740,6 +747,22 @@ export class ImChatRuntime {
 
       case 'permission_mode_changed': {
         chat.permissionMode = event.payload.mode
+        break
+      }
+
+      case 'assistant_message': {
+        // 兜底：若某些非流式供应商未触发 content_delta，直接从完整 assistant_message 提取正文
+        if (!chat.hasStreamedAnyText && Array.isArray(event.payload?.message?.content)) {
+          const fallbackText = event.payload.message.content
+            .map((b: any) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+            .join('')
+            .trim()
+          if (fallbackText) {
+            chat.hasStreamedAnyText = true
+            this.ensureActiveResponse(chatId)
+            chat.buffer!.append(fallbackText)
+          }
+        }
         break
       }
 
