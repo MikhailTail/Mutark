@@ -46,7 +46,11 @@ import {
   type CloudflareTunnel,
 } from '../electron/services/cloudflareTunnel.js'
 import { PublicAccessManager } from '../electron/services/publicAccess.js'
-import { resolveMobileShellLayout } from '../desktop/src/features/mobile/useMobileShellLayout.js'
+import {
+  resolveMobileDeviceKind,
+  resolveMobileShellLayout,
+} from '../desktop/src/features/mobile/useMobileShellLayout.js'
+import { extractClientMeta } from '../src/runtime/server/deviceClientInfo.js'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'mutark-mc-'): string {
@@ -336,15 +340,21 @@ describe('LanAccessServer — 局域网白名单、热启停与静态 H5 托管'
       const { secret } = h5.issuePairingCode()
       expect(secret.length).toBeGreaterThan(20)
 
-      // 2. 手机扫码提交设备名申请配对
+      // 2. 手机扫码提交设备名申请配对（带 UA 识别系统与直连 IP）
       const pairRes = await fetch(`${base}/api/h5-access/pair`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_1 like Mac OS X) AppleWebKit/605.1.15',
+        },
         body: JSON.stringify({ secret, name: '我的 iPhone 16' }),
       })
       expect(pairRes.status).toBe(200)
       const { id, claimSecret } = (await pairRes.json()) as { id: string; claimSecret: string }
-      expect(h5.listPending().map(p => p.name)).toEqual(['我的 iPhone 16'])
+      const pendingList = h5.listPending()
+      expect(pendingList.map(p => p.name)).toEqual(['我的 iPhone 16'])
+      expect(pendingList[0]?.os).toBe('iOS 18.3.1')
+      expect(pendingList[0]?.ip).toBe('127.0.0.1')
 
       // 同一配对码二次使用立即 401
       const replay = await fetch(`${base}/api/h5-access/pair`, {
@@ -596,11 +606,16 @@ describe('PublicAccessServer — 公网网关配对全流程、Cookie/Native Bea
       expect(pairCodeRes.status).toBe(200)
       const { secret } = (await pairCodeRes.json()) as { secret: string }
 
-      // 4. 手机提交配对请求
+      // 4. 手机提交配对请求（模拟 Cloudflare 注入 CF-Connecting-IP 与 iPadOS 桌面模式提示）
       const pairRes = await fetch(`${base}/api/public-access/pair`, {
         method: 'POST',
-        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
-        body: JSON.stringify({ secret, name: 'iPhone 16 Pro' }),
+        headers: {
+          Origin: ORIGIN,
+          'content-type': 'application/json',
+          'cf-connecting-ip': '203.0.113.42',
+          'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        },
+        body: JSON.stringify({ secret, name: 'iPhone 16 Pro', os: 'iPadOS 18.3' }),
       })
       expect(pairRes.status).toBe(200)
       const { id, claimSecret } = (await pairRes.json()) as { id: string; claimSecret: string }
@@ -644,15 +659,21 @@ describe('PublicAccessServer — 公网网关配对全流程、Cookie/Native Bea
       expect(setCookie).toContain('SameSite=Strict')
       const cookiePair = setCookie.split(';')[0]!
 
-      // 7. 已配对浏览器访问白名单放行、实时在线状态为 true、访问敏感接口 403
+      // 7. 已配对浏览器访问白名单放行、实时在线状态为 true、携带 IP/OS、访问敏感接口 403
       const okProviders = await fetch(`${base}/api/providers`, {
-        headers: { Cookie: cookiePair },
+        headers: {
+          Cookie: cookiePair,
+          'cf-connecting-ip': '203.0.113.42',
+          'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        },
       })
       expect(okProviders.status).toBe(200)
       const liveStatus = pa.status()
       const matchedDev = liveStatus.devices.find(d => d.id === id)
       expect(matchedDev?.online).toBe(true)
       expect(matchedDev?.lastSeenAt).not.toBeNull()
+      expect(matchedDev?.ip).toBe('203.0.113.42')
+      expect(matchedDev?.os).toBe('iPadOS 18.3')
       const blockedMcp = await fetch(`${base}/api/mcp`, {
         headers: { Cookie: cookiePair },
       })
@@ -864,11 +885,47 @@ describe('PublicAccessManager & Cloudflare 工具 — Token 解析、路由匹�
 })
 
 describe('移动端布局判定、只读目录浏览与随包 cloudflared 定位', () => {
-  test('resolveMobileShellLayout 严格区分桌面/手机/平板（避免触屏笔记本误切）', () => {
+  test('resolveMobileShellLayout 与 resolveMobileDeviceKind 精准区分手机/平板与客户端 IP/OS', () => {
     expect(resolveMobileShellLayout({ desktopRuntime: true, coarsePointer: true, narrow: true })).toBe('desktop')
     expect(resolveMobileShellLayout({ desktopRuntime: false, coarsePointer: true, narrow: true })).toBe('phone')
     expect(resolveMobileShellLayout({ desktopRuntime: false, coarsePointer: true, narrow: false })).toBe('tablet')
     expect(resolveMobileShellLayout({ desktopRuntime: false, coarsePointer: false, narrow: false })).toBe('desktop')
+
+    // iPhone 横屏（即使布局切到宽屏 tablet）仍识别为手机；iPad 桌面模式 UA 识别为平板
+    expect(
+      resolveMobileDeviceKind({
+        layout: 'tablet',
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) Mobile/15E148',
+        maxTouchPoints: 5,
+      }),
+    ).toBe('phone')
+    expect(
+      resolveMobileDeviceKind({
+        layout: 'phone',
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        maxTouchPoints: 5,
+      }),
+    ).toBe('tablet')
+
+    const cfMeta = extractClientMeta(
+      new Request('https://x/api/sessions', {
+        headers: {
+          'cf-connecting-ip': '198.51.100.8',
+          'user-agent': 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36',
+        },
+      }),
+      '::ffff:127.0.0.1',
+      { trustProxyHeaders: true },
+    )
+    expect(cfMeta).toEqual({ ip: '198.51.100.8', os: 'Android 15' })
+
+    const lanMeta = extractClientMeta(
+      new Request('http://192.168.1.10/api/sessions', {
+        headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)' },
+      }),
+      '::ffff:192.168.1.42',
+    )
+    expect(lanMeta).toEqual({ ip: '192.168.1.42', os: 'iOS 18.2' })
   })
 
   test('browseDirectory 只读列出子目录并拦截目录穿越和 UNC 路径', async () => {
@@ -893,8 +950,16 @@ describe('移动端布局判定、只读目录浏览与随包 cloudflared 定位
     const rootDir = path.resolve(import.meta.dir, '..')
     const stylesCss = readFileSync(path.join(rootDir, 'desktop', 'src', 'styles.css'), 'utf-8')
     const mobileCss = readFileSync(path.join(rootDir, 'desktop', 'src', 'mobile.css'), 'utf-8')
+    const indexHtml = readFileSync(path.join(rootDir, 'desktop', 'index.html'), 'utf-8')
+    const mobileShell = readFileSync(path.join(rootDir, 'desktop', 'src', 'features', 'mobile', 'MobileShell.tsx'), 'utf-8')
     expect(stylesCss).toContain('-webkit-text-size-adjust: 100%')
     expect(mobileCss).toContain('.m-msg.assistant .msg-markdown table')
     expect(mobileCss).toContain('-webkit-text-size-adjust: 100%')
+    expect(mobileCss).toContain('.m-scroll-latest-btn')
+    expect(mobileCss).toContain('[data-theme="dark"] .m-scroll-latest-btn')
+    expect(mobileShell).toContain('m-scroll-latest-btn')
+    expect(mobileShell).toContain('跟随手机')
+    expect(indexHtml).toContain('prefers-color-scheme: dark')
+    expect(indexHtml).toContain('apple-touch-icon')
   })
 })

@@ -10,16 +10,16 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { RemoteApiError, remoteAccessApi } from '../../api/mobileConnect'
+import { RemoteApiError, detectClientOsHint, remoteAccessApi } from '../../api/mobileConnect'
 
 type GateState = 'loading' | 'pair' | 'pending' | 'ready' | 'error' | 'unpaired'
 
 function defaultDeviceName(): string {
   if (typeof navigator === 'undefined') return '我的手机'
   const ua = navigator.userAgent
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)) return 'iPad 浏览器'
   if (/iPhone/i.test(ua)) return 'iPhone 浏览器'
-  if (/iPad/i.test(ua)) return 'iPad 浏览器'
-  if (/Android/i.test(ua)) return 'Android 浏览器'
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Android 手机' : 'Android 平板'
   return '手机浏览器'
 }
 
@@ -66,7 +66,7 @@ export function RemoteAccessGate({ children }: { children: ReactNode }) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
       try {
-        const res = await remoteAccessApi.claim(claim.id, claim.claimSecret)
+        const res = await remoteAccessApi.claim(claim.id, claim.claimSecret, detectClientOsHint())
         if (!active) return
         if (res.status === 'approved') {
           setClaim(null)
@@ -150,7 +150,7 @@ export function RemoteAccessGate({ children }: { children: ReactNode }) {
     setState('loading')
     setErrDetail(null)
     try {
-      const result = await remoteAccessApi.pair(secretRef.current, name.trim())
+      const result = await remoteAccessApi.pair(secretRef.current, name.trim(), detectClientOsHint())
       secretRef.current = null
       setClaim(result)
       setState('pending')

@@ -31,7 +31,7 @@ import {
 } from '../../api/mobileConnect'
 import { SessionSocket, type WsConnectionState } from '../../api/websocket'
 import { createWsHandler, type WsHandler } from '../../api/wsDispatcher'
-import { useTheme } from '../../hooks/useTheme'
+import { useTheme, type EffectiveTheme, type ThemeChoice } from '../../hooks/useTheme'
 import { useActiveBucket, useSessionStore } from '../../stores/sessionStore'
 import { useSwarmStore } from '../../stores/swarmStore'
 import { useTeamStore } from '../../stores/teamStore'
@@ -52,9 +52,13 @@ import {
   IconFolder,
   IconGlobe,
   IconMic,
+  IconMoon,
   IconSearch,
   IconShield,
+  IconSmartphone,
+  IconSun,
   IconSwarm,
+  IconTablet,
   IconWifi,
 } from '../../components/icons'
 import { useComposerDictation } from '../voiceInput/useComposerDictation'
@@ -62,7 +66,11 @@ import { useConnectionNotice } from './connectionNotice'
 import { MobileApprovalDock } from './MobileApprovalDock'
 import { MobileNewTaskSheet } from './MobileNewTaskSheet'
 import { MobileSettingsView } from './MobileSettingsView'
-import type { MobileShellLayout } from './useMobileShellLayout'
+import {
+  resolveMobileDeviceKind,
+  type MobileDeviceKind,
+  type MobileShellLayout,
+} from './useMobileShellLayout'
 
 type MobileRoute =
   | { kind: 'home' }
@@ -119,7 +127,11 @@ const PERMISSION_LABELS: Record<string, string> = {
 }
 
 export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) {
-  const { theme, setTheme } = useTheme()
+  const { theme, resolvedTheme, setTheme } = useTheme()
+  const deviceKind = useMemo<MobileDeviceKind>(() => resolveMobileDeviceKind({ layout }), [layout])
+  const followLabel = deviceKind === 'tablet' ? '跟随平板' : '跟随手机'
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
+  const themeMenuRef = useRef<HTMLDivElement | null>(null)
   const [route, setRoute] = useState<MobileRoute>({ kind: 'home' })
   const [sessions, setSessions] = useState<SessionRow[]>([])
   const [activityMap, setActivityMap] = useState<Record<string, SessionActivityItem>>({})
@@ -139,6 +151,18 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
   const handlersRef = useRef<Map<string, WsHandler>>(new Map())
 
   const activeSessionId = route.kind === 'session' || route.kind === 'swarm' ? route.sessionId : null
+
+  // 点击外部自动收起顶部主题选择浮层
+  useEffect(() => {
+    if (!themeMenuOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [themeMenuOpen])
 
   // 接入浏览器返回手势（phone 模式：进入子页 pushState，系统侧滑/物理返回 popstate 回到上一层）
   const pushRoute = useCallback(
@@ -376,6 +400,58 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
           </div>
         </div>
         <div className="m-home-actions">
+          <div className="m-theme-menu-wrap" ref={themeMenuRef}>
+            <button
+              type="button"
+              className={`m-icon-btn ${themeMenuOpen ? 'active' : ''}`}
+              aria-label="切换主题"
+              aria-expanded={themeMenuOpen}
+              onClick={() => setThemeMenuOpen(v => !v)}
+            >
+              {theme === 'system' ? (
+                deviceKind === 'tablet' ? <IconTablet size={17} /> : <IconSmartphone size={17} />
+              ) : theme === 'dark' ? (
+                <IconMoon size={17} />
+              ) : (
+                <IconSun size={17} />
+              )}
+            </button>
+            {themeMenuOpen && (
+              <div className="m-theme-popover" role="menu" aria-label="外观主题">
+                {(
+                  [
+                    [
+                      'system',
+                      deviceKind === 'tablet' ? <IconTablet size={15} /> : <IconSmartphone size={15} />,
+                      followLabel,
+                      resolvedTheme === 'dark' ? '当前深色' : '当前浅色',
+                    ],
+                    ['light', <IconSun size={15} />, '浅色模式', '明亮清爽'],
+                    ['dark', <IconMoon size={15} />, '深色模式', '夜间护眼'],
+                  ] as const
+                ).map(([val, icon, label, sub]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={theme === val}
+                    className={`m-theme-popover-item ${theme === val ? 'active' : ''}`}
+                    onClick={() => {
+                      setTheme(val)
+                      setThemeMenuOpen(false)
+                    }}
+                  >
+                    <span className="m-theme-popover-ico">{icon}</span>
+                    <span className="m-theme-popover-text">
+                      <strong>{label}</strong>
+                      <small>{sub}</small>
+                    </span>
+                    {theme === val && <span className="m-theme-popover-check">✓</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="m-icon-btn"
@@ -601,7 +677,14 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
               <h2>设置</h2>
             </div>
           </header>
-          <MobileSettingsView baseUrl={baseUrl} mode={mode} theme={theme} setTheme={setTheme} />
+          <MobileSettingsView
+            baseUrl={baseUrl}
+            mode={mode}
+            deviceKind={deviceKind}
+            theme={theme}
+            resolvedTheme={resolvedTheme}
+            setTheme={setTheme}
+          />
         </div>
       )
     }
@@ -634,6 +717,10 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
           wsFailures={wsFailures}
           foregroundTick={foregroundTick}
           providers={providers}
+          deviceKind={deviceKind}
+          theme={theme}
+          resolvedTheme={resolvedTheme}
+          setTheme={setTheme}
           onBack={layout === 'phone' ? goBack : undefined}
           onOpenSwarm={() => pushRoute({ kind: 'swarm', sessionId: activeSessionId })}
         />
@@ -692,6 +779,10 @@ function MobileChatView({
   wsFailures,
   foregroundTick,
   providers,
+  deviceKind,
+  theme,
+  resolvedTheme,
+  setTheme,
   onBack,
   onOpenSwarm,
 }: {
@@ -706,6 +797,10 @@ function MobileChatView({
   wsFailures: number
   foregroundTick: number
   providers: PublicProviderCard[]
+  deviceKind: MobileDeviceKind
+  theme: ThemeChoice
+  resolvedTheme: EffectiveTheme
+  setTheme: (t: ThemeChoice) => void
   onBack?: () => void
   onOpenSwarm: () => void
 }) {
@@ -722,9 +817,23 @@ function MobileChatView({
   const [currentPermMode, setCurrentPermMode] = useState(sessionRow?.permissionMode || 'default')
   const [sending, setSending] = useState(false)
   const [voiceTip, setVoiceTip] = useState<string | null>(null)
+  const [showScrollLatest, setShowScrollLatest] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const updateScrollLatest = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return setShowScrollLatest(false)
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowScrollLatest(distFromBottom > 56)
+  }, [])
+
+  const scrollToLatest = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [])
 
   const dictation = useComposerDictation({
     baseUrl,
@@ -746,13 +855,31 @@ function MobileChatView({
     bucket.pendingPermissions.length > 0 || bucket.pendingQuestions.length > 0 || bucket.pendingPlan !== null
   const showSwarmEntry = Boolean(activity?.swarmActive || (swarmBucket && swarmBucket.mode !== 'none'))
 
-  // 新消息到来自动滚到底部
+  // 新消息到来时若本就在底部则自动跟随滚动，否则即时更新「回到最新」悬浮按钮状态
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180
-    if (nearBottom) el.scrollTop = el.scrollHeight
-  }, [bucket.items.length, bucket.streamingText])
+    if (nearBottom) {
+      el.scrollTop = el.scrollHeight
+      setShowScrollLatest(false)
+    } else {
+      updateScrollLatest()
+    }
+  }, [bucket.items.length, bucket.streamingText, updateScrollLatest])
+
+  // 切换会话、审批区高度或手机软键盘改变视口时同步校验「回到最新」按钮显隐
+  useEffect(() => {
+    const raf = requestAnimationFrame(updateScrollLatest)
+    const el = scrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(raf)
+    const ro = new ResizeObserver(() => updateScrollLatest())
+    ro.observe(el)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+    }
+  }, [sessionId, hasDecision, isRunning, updateScrollLatest])
 
   const handleSend = async () => {
     const text = input.trim()
@@ -897,8 +1024,9 @@ function MobileChatView({
         </div>
       )}
 
-      {/* 消息流 */}
-      <div className="m-chat-scroll" ref={scrollRef}>
+      {/* 消息流 + 悬浮「↓ 回到最新」按钮（对齐桌面端设计） */}
+      <div className="m-chat-scroll-shell">
+      <div className="m-chat-scroll" ref={scrollRef} onScroll={updateScrollLatest}>
         {segments.length === 0 && !bucket.streamingText && (
           <div className="m-empty-state">
             <p>发送消息开始与电脑上的 Mutark 协作，电脑上正在运行的进度也会实时同步到这里。</p>
@@ -973,6 +1101,31 @@ function MobileChatView({
         <RunningIndicator bucket={bucket} />
 
         {bucket.items.length > 0 && !isRunning && <TurnChangeSummary items={bucket.items} />}
+      </div>
+      {showScrollLatest && (
+        <button
+          type="button"
+          className="m-scroll-latest-btn"
+          onClick={scrollToLatest}
+          title="回到最新消息"
+          aria-label="回到最新"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M6 13l6 6 6-6" />
+          </svg>
+          <span>回到最新</span>
+        </button>
+      )}
       </div>
 
       {/* 排队消息列表 */}
@@ -1133,6 +1286,38 @@ function MobileChatView({
                 <div className="m-conn-pill">
                   {mode === 'remote-public' ? <IconGlobe size={14} /> : <IconWifi size={14} />}
                   <span>{mode === 'remote-public' ? '经 Cloudflare 外出连接' : '同一 Wi-Fi 局域网直连'}</span>
+                </div>
+              </div>
+
+              <div className="m-field">
+                <span>
+                  外观主题（当前：{resolvedTheme === 'dark' ? '深色' : '浅色'}）
+                </span>
+                <div className="m-theme-row inline">
+                  <button
+                    type="button"
+                    className={`m-theme-opt ${theme === 'system' ? 'active' : ''}`}
+                    onClick={() => setTheme('system')}
+                  >
+                    {deviceKind === 'tablet' ? <IconTablet size={14} /> : <IconSmartphone size={14} />}
+                    <span>{deviceKind === 'tablet' ? '跟随平板' : '跟随手机'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`m-theme-opt ${theme === 'light' ? 'active' : ''}`}
+                    onClick={() => setTheme('light')}
+                  >
+                    <IconSun size={14} />
+                    <span>浅色</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`m-theme-opt ${theme === 'dark' ? 'active' : ''}`}
+                    onClick={() => setTheme('dark')}
+                  >
+                    <IconMoon size={14} />
+                    <span>深色</span>
+                  </button>
                 </div>
               </div>
 

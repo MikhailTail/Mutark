@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { RemoteApiError, lanPairApi } from '../../api/mobileConnect'
+import { RemoteApiError, detectClientOsHint, lanPairApi } from '../../api/mobileConnect'
 import {
   clearStoredH5Connection,
   readStoredH5Connection,
@@ -23,9 +23,9 @@ type GateState = 'loading' | 'pair' | 'pending' | 'ready' | 'error' | 'unpaired'
 function defaultDeviceName(): string {
   if (typeof navigator === 'undefined') return '我的手机'
   const ua = navigator.userAgent
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1)) return 'iPad 浏览器'
   if (/iPhone/i.test(ua)) return 'iPhone 浏览器'
-  if (/iPad/i.test(ua)) return 'iPad 浏览器'
-  if (/Android/i.test(ua)) return 'Android 浏览器'
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Android 手机' : 'Android 平板'
   return '手机浏览器'
 }
 
@@ -102,7 +102,7 @@ export function LanAccessGate({ children }: { children: ReactNode }) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
       try {
-        const res = await lanPairApi.claim(origin, claim.id, claim.claimSecret)
+        const res = await lanPairApi.claim(origin, claim.id, claim.claimSecret, detectClientOsHint())
         if (!active) return
         if (res.status === 'approved') {
           activeTokenRef.current = res.token
@@ -176,7 +176,7 @@ export function LanAccessGate({ children }: { children: ReactNode }) {
     setState('loading')
     setErrDetail(null)
     try {
-      const result = await lanPairApi.pair(origin, secretRef.current, name.trim())
+      const result = await lanPairApi.pair(origin, secretRef.current, name.trim(), detectClientOsHint())
       secretRef.current = null
       setClaim(result)
       setState('pending')

@@ -7,7 +7,7 @@ import { LanAccessGate } from './features/mobile/LanAccessGate'
 import { MobileShell } from './features/mobile/MobileShell'
 import { RemoteAccessGate } from './features/mobile/RemoteAccessGate'
 import { useMobileShellLayout } from './features/mobile/useMobileShellLayout'
-import { readStoredTheme } from './hooks/useTheme'
+import { initThemeSync } from './hooks/useTheme'
 import {
   bootstrapBrowserConnection,
   H5ConnectionRequiredError,
@@ -20,14 +20,8 @@ import './styles.css'
 import './team-page.css'
 import './mobile.css'
 
-// 首帧前先把主题写到 <html>，避免深色用户启动时闪一下浅色
-;(() => {
-  const choice = readStoredTheme()
-  const dark =
-    choice === 'dark' ||
-    (choice === 'system' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches)
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
-})()
+// 首帧前同步应用主题与状态栏配色，并监听手机/电脑系统明暗主题切换
+initThemeSync()
 
 function BrowserEntry() {
   const layout = useMobileShellLayout(false)

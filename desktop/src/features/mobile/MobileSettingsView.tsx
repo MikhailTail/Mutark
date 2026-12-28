@@ -9,7 +9,8 @@
 import { useEffect, useState } from 'react'
 import { clearStoredH5Connection } from '../../lib/mobileRuntime'
 import { useScheduledStore } from '../../stores/scheduledStore'
-import { IconClock, IconLock, IconMoon, IconMonitor, IconSun, IconUnplug } from '../../components/icons'
+import { IconClock, IconLock, IconMoon, IconSmartphone, IconSun, IconTablet, IconUnplug } from '../../components/icons'
+import type { MobileDeviceKind } from './useMobileShellLayout'
 
 const DESKTOP_ONLY_ITEMS = [
   '手机连接（局域网 / Cloudflare）',
@@ -25,11 +26,22 @@ const DESKTOP_ONLY_ITEMS = [
 export interface MobileSettingsViewProps {
   baseUrl: string
   mode: 'remote-public' | 'lan-h5' | 'local-dev'
+  deviceKind?: MobileDeviceKind
   theme: 'light' | 'dark' | 'system'
+  resolvedTheme?: 'light' | 'dark'
   setTheme: (t: 'light' | 'dark' | 'system') => void
 }
 
-export function MobileSettingsView({ baseUrl, mode, theme, setTheme }: MobileSettingsViewProps) {
+export function MobileSettingsView({
+  baseUrl,
+  mode,
+  deviceKind = 'phone',
+  theme,
+  resolvedTheme,
+  setTheme,
+}: MobileSettingsViewProps) {
+  const isTablet = deviceKind === 'tablet'
+  const followLabel = isTablet ? '跟随平板' : '跟随手机'
   const [confirmDisconnect, setConfirmDisconnect] = useState(false)
   const tasks = useScheduledStore(s => s.tasks)
   const loadTasks = useScheduledStore(s => s.load)
@@ -84,8 +96,8 @@ export function MobileSettingsView({ baseUrl, mode, theme, setTheme }: MobileSet
               className={`m-theme-opt ${theme === 'system' ? 'active' : ''}`}
               onClick={() => setTheme('system')}
             >
-              <IconMonitor size={15} />
-              <span>跟随系统</span>
+              {isTablet ? <IconTablet size={15} /> : <IconSmartphone size={15} />}
+              <span>{followLabel}</span>
             </button>
             <button
               type="button"
@@ -103,6 +115,14 @@ export function MobileSettingsView({ baseUrl, mode, theme, setTheme }: MobileSet
               <IconMoon size={15} />
               <span>深色</span>
             </button>
+          </div>
+          <div className="m-theme-status-note">
+            当前生效：{resolvedTheme === 'dark' ? '深色模式' : '浅色模式'}
+            {theme === 'system'
+              ? isTablet
+                ? '（自动与平板系统主题保持一致）'
+                : '（自动与手机系统主题保持一致）'
+              : '（已手动固定）'}
           </div>
         </div>
       </div>

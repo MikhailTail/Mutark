@@ -565,6 +565,14 @@ export const IconSmartphone = ({ size = 15 }: { size?: number }) => (
   </Svg>
 )
 
+/** 平板设备图标 */
+export const IconTablet = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="3.5" y="2.5" width="17" height="19" rx="2.5" />
+    <path d="M11 18h2" />
+  </Svg>
+)
+
 /** Wi-Fi 局域网图标 */
 export const IconWifi = ({ size = 15 }: { size?: number }) => (
   <Svg size={size}>

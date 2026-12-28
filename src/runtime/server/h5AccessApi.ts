@@ -16,8 +16,14 @@ function buildSnapshot(h5Access: H5AccessService, lanServer: LanAccessServer, ex
   const port = lanServer.activePort
   const devices = h5Access.listDevices().map(dev => {
     const presence = lanServer.getDevicePresence(dev.id)
+    const os =
+      dev.os && /^iPadOS\b/i.test(dev.os) && presence.os && /^macOS\b/i.test(presence.os)
+        ? dev.os
+        : (presence.os ?? dev.os)
     return {
       ...dev,
+      ip: presence.ip ?? dev.ip,
+      os,
       online: presence.online,
       activeConnections: presence.activeConnections,
       lastSeenAt: presence.lastSeenAt,

@@ -73,12 +73,14 @@ export interface H5AccessSnapshot {
   settings: H5AccessSettings
   diagnostics: H5AccessDiagnostics
   token?: string
-  pending?: Array<{ id: string; name: string; createdAt: number }>
+  pending?: Array<{ id: string; name: string; createdAt: number; ip?: string | null; os?: string | null }>
   devices?: PublicAccessDevice[]
   manualSession?: {
     online: boolean
     activeConnections: number
     lastSeenAt: number | null
+    ip?: string | null
+    os?: string | null
   }
 }
 
@@ -87,6 +89,8 @@ export interface PublicAccessDevice {
   name: string
   createdAt: number
   expiresAt: number
+  ip?: string | null
+  os?: string | null
   online?: boolean
   activeConnections?: number
   lastSeenAt?: number | null
@@ -96,7 +100,7 @@ export interface PublicAccessServerStatus {
   enabled: boolean
   port: number | null
   publicUrl: string | null
-  pending: Array<{ id: string; name: string }>
+  pending: Array<{ id: string; name: string; ip?: string | null; os?: string | null }>
   devices: PublicAccessDevice[]
 }
 
@@ -260,6 +264,31 @@ async function lanPairRequest<T>(baseUrl: string, subPath: string, opts: { body?
   }
 }
 
+/** 检测当前浏览器客户端操作系统提示（精准区分 iPadOS 桌面模式 Safari 与 macOS） */
+export function detectClientOsHint(): string | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  const ua = navigator.userAgent || ''
+  const maxTouch = navigator.maxTouchPoints || 0
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1)) {
+    const m = /OS\s+(\d+)[._](\d+)/i.exec(ua)
+    return m ? `iPadOS ${m[1]}.${m[2]}` : 'iPadOS'
+  }
+  if (/iPhone|iPod/i.test(ua)) {
+    const m = /OS\s+(\d+)[._](\d+)/i.exec(ua)
+    return m ? `iOS ${m[1]}.${m[2]}` : 'iOS'
+  }
+  const harmony = /(?:HarmonyOS|OpenHarmony)[\s/]?(\d+(?:\.\d+)*)?/i.exec(ua)
+  if (harmony) return harmony[1] ? `HarmonyOS ${harmony[1]}` : 'HarmonyOS'
+  const android = /Android\s+(\d+(?:\.\d+)*)/i.exec(ua)
+  if (android) return `Android ${android[1]}`
+  if (/Android/i.test(ua)) return 'Android'
+  if (/Windows NT 10\.0/i.test(ua)) return 'Windows 10/11'
+  if (/Windows/i.test(ua)) return 'Windows'
+  if (/Macintosh|Mac OS/i.test(ua)) return 'macOS'
+  if (/Linux/i.test(ua)) return 'Linux'
+  return undefined
+}
+
 export const lanPairApi = {
   session: (baseUrl: string, token?: string | null) =>
     lanPairRequest<{ authenticated: boolean; kind?: 'device' | 'master'; deviceId?: string; deviceName?: string; expiresAt?: number }>(
@@ -267,13 +296,15 @@ export const lanPairApi = {
       'session',
       { token },
     ),
-  pair: (baseUrl: string, secret: string, name: string) =>
-    lanPairRequest<{ id: string; claimSecret: string }>(baseUrl, 'pair', { body: { secret, name } }),
-  claim: (baseUrl: string, id: string, claimSecret: string) =>
+  pair: (baseUrl: string, secret: string, name: string, os?: string) =>
+    lanPairRequest<{ id: string; claimSecret: string }>(baseUrl, 'pair', {
+      body: { secret, name, ...(os ? { os } : {}) },
+    }),
+  claim: (baseUrl: string, id: string, claimSecret: string, os?: string) =>
     lanPairRequest<
       | { status: 'pending' | 'rejected' }
       | { status: 'approved'; token: string; deviceId: string; deviceName: string; expiresAt: number }
-    >(baseUrl, 'claim', { body: { id, claimSecret } }),
+    >(baseUrl, 'claim', { body: { id, claimSecret, ...(os ? { os } : {}) } }),
 }
 
 // ---------------------------------------------------------------------------
@@ -344,10 +375,19 @@ async function remoteRequest<T>(subPath: string, body?: unknown): Promise<T> {
 
 export const remoteAccessApi = {
   session: () => remoteRequest<{ authenticated: boolean; expiresAt?: number; deviceName?: string }>('session'),
-  pair: (secret: string, name: string) =>
-    remoteRequest<{ id: string; claimSecret: string }>('pair', { secret, name, clientType: 'browser' }),
-  claim: (id: string, claimSecret: string) =>
-    remoteRequest<{ status: 'pending' | 'approved' | 'rejected'; expiresAt?: number }>('claim', { id, claimSecret }),
+  pair: (secret: string, name: string, os?: string) =>
+    remoteRequest<{ id: string; claimSecret: string }>('pair', {
+      secret,
+      name,
+      clientType: 'browser',
+      ...(os ? { os } : {}),
+    }),
+  claim: (id: string, claimSecret: string, os?: string) =>
+    remoteRequest<{ status: 'pending' | 'approved' | 'rejected'; expiresAt?: number }>('claim', {
+      id,
+      claimSecret,
+      ...(os ? { os } : {}),
+    }),
 }
 
 // ---------------------------------------------------------------------------

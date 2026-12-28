@@ -38,6 +38,23 @@ export function resolveMobileShellLayout(opts: {
   return opts.coarsePointer ? 'tablet' : 'desktop'
 }
 
+export type MobileDeviceKind = 'phone' | 'tablet'
+
+/** 结合硬件特征与布局判定当前是手机还是平板（iPhone 横屏仍识别为手机，iPad 竖/分屏仍识别为平板） */
+export function resolveMobileDeviceKind(opts: {
+  layout: Exclude<MobileShellLayout, 'desktop'>
+  userAgent?: string
+  maxTouchPoints?: number
+}): MobileDeviceKind {
+  const ua = opts.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  const touch = opts.maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0)
+  if (/iPad|Tablet|PlayBook|Silk/i.test(ua)) return 'tablet'
+  if (/Macintosh/i.test(ua) && touch > 1) return 'tablet'
+  if (/Android/i.test(ua) && !/Mobile/i.test(ua)) return 'tablet'
+  if (/iPhone|iPod|Mobile/i.test(ua)) return 'phone'
+  return opts.layout === 'tablet' ? 'tablet' : 'phone'
+}
+
 export function useMobileShellLayout(desktopRuntime: boolean): MobileShellLayout {
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'

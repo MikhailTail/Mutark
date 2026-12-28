@@ -9,6 +9,7 @@
 
 import type { Server, ServerWebSocket } from 'bun'
 import { LanPairingError, type H5AccessService } from '../persist/h5Access.js'
+import { extractClientMeta, type ClientMeta } from './deviceClientInfo.js'
 import { parseResumeRequest, type ResumableSocketData } from './resumableStreams.js'
 import { handleStaticH5Request } from './staticH5.js'
 
@@ -25,6 +26,8 @@ export interface DevicePresence {
   online: boolean
   activeConnections: number
   lastSeenAt: number | null
+  ip: string | null
+  os: string | null
 }
 
 /** 局域网 H5 允许访问的业务路由白名单（拒绝控制面/密钥同步/系统级危险端点） */
@@ -97,6 +100,7 @@ export class LanAccessServer {
   private sockets = new Set<ServerWebSocket<LanSocketData>>()
   private boundPort: number | null = null
   private lastSeenAt = new Map<string, number>()
+  private clientMeta = new Map<string, ClientMeta>()
   private rates = new Map<string, { start: number; count: number }>()
 
   constructor(
@@ -179,6 +183,7 @@ export class LanAccessServer {
     this.server = null
     this.boundPort = null
     this.lastSeenAt.clear()
+    this.clientMeta.clear()
     this.rates.clear()
     this.disconnectAllSockets(1012, 'LAN H5 access disabled')
     try { srv?.stop(true) } catch { /* ignore */ }
@@ -196,6 +201,7 @@ export class LanAccessServer {
   /** 撤销单台局域网已配对设备：立即断开其活跃 WS 并终结离线续传流 */
   disconnectDevice(deviceId: string): void {
     this.lastSeenAt.delete(deviceId)
+    this.clientMeta.delete(deviceId)
     for (const ws of [...this.sockets]) {
       if (ws.data.remoteDeviceId === deviceId) {
         ws.data.terminal = true
@@ -206,8 +212,18 @@ export class LanAccessServer {
     this.deps.terminateDeviceStreams?.(deviceId)
   }
 
-  private touchPresence(key: string): void {
+  private touchPresence(key: string, meta?: ClientMeta): void {
     this.lastSeenAt.set(key, Date.now())
+    if (meta && (meta.ip || meta.os)) {
+      const prev = this.clientMeta.get(key)
+      this.clientMeta.set(key, {
+        ip: meta.ip ?? prev?.ip ?? null,
+        // 已记录具体 iPadOS 提示时，不被后续普通请求里的 Macintosh UA 覆盖掉
+        os: prev?.os && /^iPadOS\b/i.test(prev.os) && meta.os && /^macOS\b/i.test(meta.os)
+          ? prev.os
+          : (meta.os ?? prev?.os ?? null),
+      })
+    }
   }
 
   private rate(key: string, limit: number): boolean {
@@ -228,8 +244,15 @@ export class LanAccessServer {
       if ((ws.data.remoteDeviceId ?? MANUAL_SESSION_KEY) === deviceId) activeConnections++
     }
     const seen = this.lastSeenAt.get(deviceId) ?? null
+    const meta = this.clientMeta.get(deviceId)
     const online = activeConnections > 0 || (seen !== null && now - seen < ONLINE_IDLE_MS)
-    return { online, activeConnections, lastSeenAt: seen }
+    return {
+      online,
+      activeConnections,
+      lastSeenAt: seen,
+      ip: meta?.ip ?? null,
+      os: meta?.os ?? null,
+    }
   }
 
   getManualSessionPresence(): DevicePresence {
@@ -273,6 +296,9 @@ export class LanAccessServer {
       return withLanSecurityHeaders(Response.json({ ok: true, status: 'ok' }), cors.headers)
     }
 
+    const directIp = server.requestIP(req)?.address ?? null
+    const reqMeta = extractClientMeta(req, directIp)
+
     if (url.pathname === '/api/h5-access/verify' && req.method === 'POST') {
       const token = bearerOrQueryToken(req, url)
       const auth = this.deps.h5Access.authenticateToken(token)
@@ -282,7 +308,7 @@ export class LanAccessServer {
           cors.headers,
         )
       }
-      this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY)
+      this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY, reqMeta)
       return withLanSecurityHeaders(
         Response.json({
           ok: true,
@@ -299,7 +325,7 @@ export class LanAccessServer {
       if (!auth) {
         return withLanSecurityHeaders(Response.json({ authenticated: false }), cors.headers)
       }
-      this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY)
+      this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY, reqMeta)
       return withLanSecurityHeaders(
         Response.json(
           auth.kind === 'device'
@@ -326,7 +352,8 @@ export class LanAccessServer {
           return withLanSecurityHeaders(Response.json({ error: 'Request too large' }, { status: 400 }), cors.headers)
         }
         const body = (text ? JSON.parse(text) : {}) as Record<string, unknown>
-        const result = this.deps.h5Access.requestPair(String(body.secret ?? ''), String(body.name ?? ''))
+        const pairMeta = extractClientMeta(req, directIp, { osHint: body.os })
+        const result = this.deps.h5Access.requestPair(String(body.secret ?? ''), String(body.name ?? ''), pairMeta)
         return withLanSecurityHeaders(Response.json(result), cors.headers)
       } catch (err) {
         const status = err instanceof LanPairingError ? err.status : 400
@@ -344,9 +371,10 @@ export class LanAccessServer {
           return withLanSecurityHeaders(Response.json({ error: 'Request too large' }, { status: 400 }), cors.headers)
         }
         const body = (text ? JSON.parse(text) : {}) as Record<string, unknown>
-        const result = this.deps.h5Access.claimPair(String(body.id ?? ''), String(body.claimSecret ?? ''))
+        const claimMeta = extractClientMeta(req, directIp, { osHint: body.os })
+        const result = this.deps.h5Access.claimPair(String(body.id ?? ''), String(body.claimSecret ?? ''), claimMeta)
         if (result.status === 'approved') {
-          this.touchPresence(result.deviceId)
+          this.touchPresence(result.deviceId, claimMeta)
         }
         return withLanSecurityHeaders(Response.json(result), cors.headers)
       } catch (err) {
@@ -370,7 +398,7 @@ export class LanAccessServer {
         )
       }
       if (auth) {
-        this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY)
+        this.touchPresence(auth.kind === 'device' ? auth.device.id : MANUAL_SESSION_KEY, reqMeta)
       }
       if (!isLanBusinessPathAllowed(url, req.method)) {
         return withLanSecurityHeaders(

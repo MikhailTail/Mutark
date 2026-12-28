@@ -41,6 +41,8 @@ export interface LanPairedDevice {
   createdAt: number
   expiresAt: number
   tokenHash: string
+  os?: string
+  lastIp?: string
 }
 
 export interface LanPublicDevice {
@@ -48,12 +50,16 @@ export interface LanPublicDevice {
   name: string
   createdAt: number
   expiresAt: number
+  os: string | null
+  ip: string | null
 }
 
 export interface LanPendingPairView {
   id: string
   name: string
   createdAt: number
+  os: string | null
+  ip: string | null
 }
 
 interface LanPendingPair {
@@ -63,6 +69,8 @@ interface LanPendingPair {
   expiresAt: number
   claimHash: string
   status: 'pending' | 'approved' | 'rejected'
+  os: string | null
+  ip: string | null
 }
 
 export type LanAuthResult =
@@ -290,18 +298,31 @@ function normalizeStored(raw: unknown): StoredH5AccessSettings {
       ? v.disconnectGraceSeconds
       : null
   const devices: LanPairedDevice[] = Array.isArray(v.devices)
-    ? v.devices.filter((item): item is LanPairedDevice => {
-        if (!item || typeof item !== 'object') return false
+    ? v.devices.flatMap((item): LanPairedDevice[] => {
+        if (!item || typeof item !== 'object') return []
         const d = item as LanPairedDevice
-        return (
-          typeof d.id === 'string' &&
-          d.id.length > 0 &&
-          typeof d.name === 'string' &&
-          d.name.length > 0 &&
-          Number.isFinite(d.createdAt) &&
-          Number.isFinite(d.expiresAt) &&
-          TOKEN_HASH_RE.test(d.tokenHash)
-        )
+        if (
+          typeof d.id !== 'string' ||
+          d.id.length === 0 ||
+          typeof d.name !== 'string' ||
+          d.name.length === 0 ||
+          !Number.isFinite(d.createdAt) ||
+          !Number.isFinite(d.expiresAt) ||
+          !TOKEN_HASH_RE.test(d.tokenHash)
+        ) {
+          return []
+        }
+        return [
+          {
+            id: d.id,
+            name: d.name,
+            createdAt: d.createdAt,
+            expiresAt: d.expiresAt,
+            tokenHash: d.tokenHash,
+            ...(typeof d.os === 'string' && d.os ? { os: d.os } : {}),
+            ...(typeof d.lastIp === 'string' && d.lastIp ? { lastIp: d.lastIp } : {}),
+          },
+        ]
       })
     : []
   return {
@@ -558,7 +579,11 @@ export class H5AccessService {
   }
 
   /** 手机扫码后提交设备名申请配对（消费一次性配对码，等待电脑人工批准） */
-  requestPair(secret: string, rawName: string): { id: string; claimSecret: string } {
+  requestPair(
+    secret: string,
+    rawName: string,
+    meta: { ip?: string | null; os?: string | null } = {},
+  ): { id: string; claimSecret: string } {
     const cur = this.prunePendingAndDevices()
     if (!cur.enabled) throw new LanPairingError(503, '电脑端已关闭局域网连接')
     if (
@@ -587,6 +612,8 @@ export class H5AccessService {
       expiresAt,
       claimHash: hashToken(claimSecret),
       status: 'pending',
+      os: meta.os ?? null,
+      ip: meta.ip ?? null,
     })
     return { id, claimSecret }
   }
@@ -604,6 +631,7 @@ export class H5AccessService {
   claimPair(
     id: string,
     claimSecret: string,
+    meta: { ip?: string | null; os?: string | null } = {},
   ):
     | { status: 'pending' | 'rejected' }
     | { status: 'approved'; token: string; deviceId: string; deviceName: string; expiresAt: number } {
@@ -616,12 +644,16 @@ export class H5AccessService {
 
     const token = createDeviceToken()
     const now = this.now()
+    const resolvedOs = p.os ?? meta.os ?? null
+    const resolvedIp = meta.ip ?? p.ip ?? null
     const device: LanPairedDevice = {
       id: p.id,
       name: p.name,
       createdAt: now,
       expiresAt: now + LAN_DEVICE_TTL_MS,
       tokenHash: hashToken(token),
+      ...(resolvedOs ? { os: resolvedOs } : {}),
+      ...(resolvedIp ? { lastIp: resolvedIp } : {}),
     }
     this.writeStored({ ...cur, devices: [...cur.devices, device] })
     this.pending.delete(p.id)
@@ -638,16 +670,18 @@ export class H5AccessService {
     this.prunePendingAndDevices()
     return [...this.pending.values()]
       .filter(p => p.status === 'pending')
-      .map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+      .map(({ id, name, createdAt, os, ip }) => ({ id, name, createdAt, os, ip }))
   }
 
   listDevices(): LanPublicDevice[] {
     const cur = this.prunePendingAndDevices()
-    return cur.devices.map(({ id, name, createdAt, expiresAt }) => ({
+    return cur.devices.map(({ id, name, createdAt, expiresAt, os, lastIp }) => ({
       id,
       name,
       createdAt,
       expiresAt,
+      os: os ?? null,
+      ip: lastIp ?? null,
     }))
   }
 

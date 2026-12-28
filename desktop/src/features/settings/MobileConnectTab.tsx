@@ -725,6 +725,10 @@ function PublicAccessPanel({
               <div key={req.id} className="mc-device-row pending">
                 <div className="mc-device-info">
                   <strong>{req.name}</strong>
+                  <div className="mc-device-meta">
+                    <span className="mc-device-tag">系统：{req.os || '未知系统'}</span>
+                    <span className="mc-device-tag mono">IP：{req.ip || '未知 IP'}</span>
+                  </div>
                   <span>正在手机浏览器等待本机批准</span>
                 </div>
                 <div className="mc-btn-row">
@@ -865,7 +869,13 @@ function ConnectedDevicesSection({
   busy: boolean
   emptyText: string
   onRevoke: (dev: PublicAccessDevice) => void
-  manualSession?: { online: boolean; activeConnections: number; lastSeenAt: number | null } | null
+  manualSession?: {
+    online: boolean
+    activeConnections: number
+    lastSeenAt: number | null
+    ip?: string | null
+    os?: string | null
+  } | null
   onRegenerateManual?: () => void
 }) {
   const onlineCount = devices.filter(d => d.online).length + (manualSession?.online ? 1 : 0)
@@ -905,6 +915,10 @@ function ConnectedDevicesSection({
                       {isOnline ? '在线' : '离线'}
                     </span>
                   </div>
+                  <div className="mc-device-meta">
+                    <span className="mc-device-tag">系统：{dev.os || '未知系统'}</span>
+                    <span className="mc-device-tag mono">IP：{dev.ip || '未知 IP'}</span>
+                  </div>
                   <span>
                     {activityLabel} · 配对于 {formatDateTime(dev.createdAt)} · 有效期至 {formatDateTime(dev.expiresAt)}
                   </span>
@@ -927,6 +941,10 @@ function ConnectedDevicesSection({
                 <div className="mc-device-head">
                   <strong>手动令牌连接（高级）</strong>
                   <span className="mc-online-badge online">在线</span>
+                </div>
+                <div className="mc-device-meta">
+                  <span className="mc-device-tag">系统：{manualSession.os || '未知系统'}</span>
+                  <span className="mc-device-tag mono">IP：{manualSession.ip || '未知 IP'}</span>
                 </div>
                 <span>
                   通过备用主令牌接入
@@ -958,7 +976,7 @@ function ConnectedDevicesSection({
 function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: string) => void }) {
   const [settings, setSettings] = useState<H5AccessSettings | null>(null)
   const [diagnostics, setDiagnostics] = useState<H5AccessDiagnostics | null>(null)
-  const [pending, setPending] = useState<Array<{ id: string; name: string; createdAt: number }>>([])
+  const [pending, setPending] = useState<Array<{ id: string; name: string; createdAt: number; ip?: string | null; os?: string | null }>>([])
   const [devices, setDevices] = useState<PublicAccessDevice[]>([])
   const [manualSession, setManualSession] = useState<H5AccessSnapshot['manualSession'] | null>(null)
   const [hostDraft, setHostDraft] = useState('')
@@ -1275,6 +1293,10 @@ function LanAccessPanel({ baseUrl, onToast }: { baseUrl: string; onToast: (msg: 
               <div key={req.id} className="mc-device-row pending">
                 <div className="mc-device-info">
                   <strong>{req.name}</strong>
+                  <div className="mc-device-meta">
+                    <span className="mc-device-tag">系统：{req.os || '未知系统'}</span>
+                    <span className="mc-device-tag mono">IP：{req.ip || '未知 IP'}</span>
+                  </div>
                   <span>正在同一 Wi-Fi 浏览器等待本机批准</span>
                 </div>
                 <div className="mc-btn-row">

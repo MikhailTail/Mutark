@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import os from 'node:os'
 import path from 'node:path'
 import type { Server, ServerWebSocket } from 'bun'
+import { extractClientMeta, type ClientMeta } from './deviceClientInfo.js'
 import { parseResumeRequest, type ResumableSocketData } from './resumableStreams.js'
 import { handleStaticH5Request } from './staticH5.js'
 
@@ -45,6 +46,8 @@ export interface PairedDevice {
   createdAt: number
   expiresAt: number
   tokenHash: string
+  os?: string
+  lastIp?: string
 }
 
 interface PendingPair {
@@ -54,6 +57,8 @@ interface PendingPair {
   claimHash: string
   status: 'pending' | 'approved' | 'rejected'
   clientType: 'browser' | 'native'
+  os: string | null
+  ip: string | null
 }
 
 interface StoredDevices {
@@ -77,16 +82,29 @@ function migrateDeviceStore(value: unknown): StoredDevices {
     throw new Error('Unsupported remote device store version')
   }
   const devices = Array.isArray(old.devices)
-    ? old.devices.filter((item): item is PairedDevice => {
-        if (!item || typeof item !== 'object') return false
+    ? old.devices.flatMap((item): PairedDevice[] => {
+        if (!item || typeof item !== 'object') return []
         const d = item as PairedDevice
-        return (
-          typeof d.id === 'string' &&
-          typeof d.name === 'string' &&
-          Number.isFinite(d.createdAt) &&
-          Number.isFinite(d.expiresAt) &&
-          /^[a-f0-9]{64}$/.test(d.tokenHash)
-        )
+        if (
+          typeof d.id !== 'string' ||
+          typeof d.name !== 'string' ||
+          !Number.isFinite(d.createdAt) ||
+          !Number.isFinite(d.expiresAt) ||
+          !/^[a-f0-9]{64}$/.test(d.tokenHash)
+        ) {
+          return []
+        }
+        return [
+          {
+            id: d.id,
+            name: d.name,
+            createdAt: d.createdAt,
+            expiresAt: d.expiresAt,
+            tokenHash: d.tokenHash,
+            ...(typeof d.os === 'string' && d.os ? { os: d.os } : {}),
+            ...(typeof d.lastIp === 'string' && d.lastIp ? { lastIp: d.lastIp } : {}),
+          },
+        ]
       })
     : []
   return {
@@ -185,6 +203,7 @@ export class PublicAccessServer {
   private pending = new Map<string, PendingPair>()
   private sockets = new Set<ServerWebSocket<RemoteSocketData>>()
   private lastSeenAt = new Map<string, number>()
+  private clientMeta = new Map<string, ClientMeta>()
   private timer: ReturnType<typeof setInterval> | null = null
   private rates = new Map<string, { start: number; count: number }>()
   private readonly now: () => number
@@ -227,19 +246,26 @@ export class PublicAccessServer {
       gatewayId: this.gatewayId,
       pending: [...this.pending.values()]
         .filter(p => p.status === 'pending')
-        .map(({ id, name }) => ({ id, name })),
-      devices: this.stored.devices.map(({ id, name, createdAt, expiresAt }) => {
+        .map(({ id, name, os, ip }) => ({ id, name, os, ip })),
+      devices: this.stored.devices.map(({ id, name, createdAt, expiresAt, os: storedOs, lastIp }) => {
         let activeConnections = 0
         for (const ws of this.sockets) {
           if (ws.data.remoteDeviceId === id) activeConnections++
         }
         const seen = this.lastSeenAt.get(id) ?? null
+        const liveMeta = this.clientMeta.get(id)
         const online = this.server !== null && (activeConnections > 0 || (seen !== null && now - seen < ONLINE_IDLE_MS))
+        const os =
+          storedOs && /^iPadOS\b/i.test(storedOs) && liveMeta?.os && /^macOS\b/i.test(liveMeta.os)
+            ? storedOs
+            : (liveMeta?.os ?? storedOs ?? null)
         return {
           id,
           name,
           createdAt,
           expiresAt,
+          ip: liveMeta?.ip ?? lastIp ?? null,
+          os,
           online,
           activeConnections,
           lastSeenAt: seen,
@@ -257,6 +283,7 @@ export class PublicAccessServer {
     for (const d of before) {
       if (!this.stored.devices.includes(d)) {
         this.lastSeenAt.delete(d.id)
+        this.clientMeta.delete(d.id)
         this.deps.terminateDeviceStreams?.(d.id)
       }
     }
@@ -280,7 +307,18 @@ export class PublicAccessServer {
     return this.server !== null && this.stored.devices.some(d => d.id === id && d.expiresAt > this.now())
   }
 
-  private deviceFor(req: Request): PairedDevice | undefined {
+  private recordClientMeta(deviceId: string, meta: ClientMeta) {
+    if (!meta.ip && !meta.os) return
+    const prev = this.clientMeta.get(deviceId)
+    this.clientMeta.set(deviceId, {
+      ip: meta.ip ?? prev?.ip ?? null,
+      os: prev?.os && /^iPadOS\b/i.test(prev.os) && meta.os && /^macOS\b/i.test(meta.os)
+        ? prev.os
+        : (meta.os ?? prev?.os ?? null),
+    })
+  }
+
+  private deviceFor(req: Request, meta?: ClientMeta): PairedDevice | undefined {
     const authorization = req.headers.get('Authorization')
     // 原生凭据必须显式以 Bearer native_ 提交；无 Authorization 时才读 HttpOnly Cookie
     const token =
@@ -297,7 +335,10 @@ export class PublicAccessServer {
     const h = sha256Hex(token)
     const now = this.now()
     const matched = this.stored.devices.find(d => d.expiresAt > now && safeHexEqual(d.tokenHash, h))
-    if (matched) this.lastSeenAt.set(matched.id, now)
+    if (matched) {
+      this.lastSeenAt.set(matched.id, now)
+      if (meta) this.recordClientMeta(matched.id, meta)
+    }
     return matched
   }
 
@@ -415,6 +456,7 @@ export class PublicAccessServer {
     this.sockets.clear()
     if (!options.restart) {
       this.lastSeenAt.clear()
+      this.clientMeta.clear()
       this.terminateAllStreams()
     }
     try { listener?.stop(true) } catch { /* ignore */ }
@@ -476,6 +518,7 @@ export class PublicAccessServer {
         this.persist()
         if (id) {
           this.lastSeenAt.delete(id)
+          this.clientMeta.delete(id)
           this.deps.terminateDeviceStreams?.(id)
         }
         this.prune()
@@ -522,11 +565,14 @@ export class PublicAccessServer {
         return jsonRes({ ok: true, status: 'ok', gatewayId: this.gatewayId })
       }
 
+      const directIp = server.requestIP(request)?.address ?? null
+      const reqMeta = extractClientMeta(request, directIp, { trustProxyHeaders: true })
+
       const route = url.pathname.split('/').filter(Boolean).join('/')
       if (route.startsWith('api/public-access/')) {
         if (!this.rate('pairing-global', 180)) return jsonRes({ error: 'Too many requests' }, 429)
         if (route === 'api/public-access/session' && request.method === 'GET') {
-          const device = this.deviceFor(request)
+          const device = this.deviceFor(request, reqMeta)
           return jsonRes(device ? { authenticated: true, expiresAt: device.expiresAt, deviceName: device.name } : { authenticated: false })
         }
         const input = await this.readInput(request)
@@ -554,7 +600,17 @@ export class PublicAccessServer {
           const clientType = input.clientType === 'native' ? 'native' : 'browser'
           const rawName = typeof input.name === 'string' ? input.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : ''
           const name = rawName || (clientType === 'native' ? 'Mobile app' : '手机浏览器')
-          this.pending.set(id, { id, name, claimHash: sha256Hex(claimSecret), status: 'pending', expiresAt, clientType })
+          const pairMeta = extractClientMeta(request, directIp, { trustProxyHeaders: true, osHint: input.os })
+          this.pending.set(id, {
+            id,
+            name,
+            claimHash: sha256Hex(claimSecret),
+            status: 'pending',
+            expiresAt,
+            clientType,
+            os: pairMeta.os,
+            ip: pairMeta.ip,
+          })
           return jsonRes({ id, claimSecret })
         }
         if (route === 'api/public-access/claim' && request.method === 'POST') {
@@ -564,12 +620,17 @@ export class PublicAccessServer {
           }
           if (p.status !== 'approved') return jsonRes({ status: p.status })
           const token = `${p.clientType === 'native' ? NATIVE_TOKEN_PREFIX : ''}${randomSecret()}`
+          const claimMeta = extractClientMeta(request, directIp, { trustProxyHeaders: true, osHint: input.os })
+          const resolvedOs = p.os ?? claimMeta.os
+          const resolvedIp = claimMeta.ip ?? p.ip
           const device: PairedDevice = {
             id: p.id,
             name: p.name,
             createdAt: this.now(),
             expiresAt: this.now() + SESSION_TTL_MS,
             tokenHash: sha256Hex(token),
+            ...(resolvedOs ? { os: resolvedOs } : {}),
+            ...(resolvedIp ? { lastIp: resolvedIp } : {}),
           }
           this.stored.devices.push(device)
           try {
@@ -580,6 +641,7 @@ export class PublicAccessServer {
           }
           this.pending.delete(p.id)
           this.lastSeenAt.set(device.id, this.now())
+          this.recordClientMeta(device.id, { ip: resolvedIp, os: resolvedOs })
           if (p.clientType === 'native') {
             return jsonRes({
               status: 'approved',
@@ -608,7 +670,7 @@ export class PublicAccessServer {
           request.method === 'GET' &&
           url.pathname === '/api/fs/raw' &&
           this.deps.verifyPreviewToken(url.searchParams.get('previewToken') ?? '', url.searchParams.get('sessionId') ?? '')
-        const device = this.deviceFor(request)
+        const device = this.deviceFor(request, reqMeta)
         if (!device && !previewOk) return jsonRes({ error: 'Device pairing required' }, 401)
         if (!isPublicBusinessPathAllowed(url, request.method)) {
           return jsonRes({ error: 'Desktop-only capability' }, 403)
