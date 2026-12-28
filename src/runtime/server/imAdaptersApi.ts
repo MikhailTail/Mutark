@@ -347,6 +347,16 @@ export async function handleImAdaptersHttp(
   const tail = parts.slice(2)
 
   try {
+    // --- 单次往返聚合接口：合并脱敏配置 + 全平台运行态（减少前端打开设置页 RTT） ---
+    if (tail[0] === 'bootstrap' && tail.length === 1 && req.method === 'GET') {
+      const config = await store.getMaskedConfig()
+      return jsonRes(
+        { config, platforms: supervisor.getStatuses(), serverTime: Date.now() },
+        200,
+        corsHeaders,
+      )
+    }
+
     // --- 内部 Worker 接口（运行态上报、鉴权查询、消费配对码） ---
     if (tail[0] === 'runtime') {
       if (tail[1] === 'status' && req.method === 'GET') {

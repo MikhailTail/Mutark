@@ -788,6 +788,8 @@ function buildRuntimeContext(
     h5Access,
     lanServer,
     publicAccess,
+    imConfigStore,
+    imSupervisor,
     sessionSockets,
   })
 
@@ -818,9 +820,11 @@ function buildServerOptionsInner(deps: {
   h5Access: H5AccessService
   lanServer: LanAccessServer
   publicAccess: PublicAccessServer
+  imConfigStore: ImConfigStore
+  imSupervisor: ImAdapterSupervisor
   sessionSockets: ReturnType<typeof createResumableSocketHandler<WsData>>
 }) {
-  const { authToken, allowedOrigins, verifyPreviewToken, handleBusinessRequest, h5Access, lanServer, publicAccess, sessionSockets } = deps
+  const { authToken, allowedOrigins, verifyPreviewToken, handleBusinessRequest, h5Access, lanServer, publicAccess, imConfigStore, imSupervisor, sessionSockets } = deps
   return {
     hostname: HOST,
     port: PORT,
@@ -863,13 +867,15 @@ function buildServerOptionsInner(deps: {
         })
       }
 
-      // --- 桌面端手机连接控制面（仅本地主服务可访问） ---
+      // --- 桌面端手机连接 & IM 接入控制面（仅本地主服务直通快路径） ---
       if (mainAuthOk) {
         const h5Res = await handleH5AccessHttp(req, url, corsHeaders, h5Access, lanServer)
         if (h5Res) return h5Res
         if (isPublicAccessControlPath(url.pathname)) {
           return publicAccess.control(req, corsHeaders)
         }
+        const imFastRes = await handleImAdaptersHttp(req, url, corsHeaders, imConfigStore, imSupervisor, 'local-desktop')
+        if (imFastRes) return imFastRes
       }
 
       // --- WebSocket 升级 ---

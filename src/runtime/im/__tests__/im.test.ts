@@ -290,6 +290,13 @@ describe('Attachments boundary, selection pagination, dedup, and QR security', (
 
     const desktopOk = await handleImAdaptersHttp(req, url, {}, store, supervisor, 'local-desktop')
     expect(desktopOk?.status).toBe(200)
+
+    const bootReq = new Request('http://127.0.0.1:17456/api/adapters/bootstrap')
+    const bootRes = await handleImAdaptersHttp(bootReq, new URL(bootReq.url), {}, store, supervisor, 'local-desktop')
+    expect(bootRes?.status).toBe(200)
+    const bootJson = (await bootRes!.json()) as { config: unknown; platforms: unknown[] }
+    expect(Array.isArray(bootJson.platforms)).toBe(true)
+    expect(bootJson.platforms.length).toBe(7)
   })
 
   test('extractQqPayload handles QQBotInboundMessage (author/senderId, c2c, voice ASR, filters group & bot)', () => {

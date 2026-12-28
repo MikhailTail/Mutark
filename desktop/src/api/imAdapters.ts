@@ -130,8 +130,11 @@ export interface AdapterRuntimeStatus {
   accountLabel: string | null
 }
 
-async function reqJson<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
-  const res = await authFetch(`${baseUrl}${path}`, init)
+const DEFAULT_TIMEOUT_MS = 8_000
+
+async function reqJson<T>(baseUrl: string, path: string, init?: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+  const signal = init?.signal ?? (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(timeoutMs) : undefined)
+  const res = await authFetch(`${baseUrl}${path}`, { ...init, ...(signal ? { signal } : {}) })
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     throw new Error((data as { error?: string } | null)?.error || `请求失败 (HTTP ${res.status})`)
@@ -140,8 +143,12 @@ async function reqJson<T>(baseUrl: string, path: string, init?: RequestInit): Pr
 }
 
 export const imAdaptersApi = {
+  bootstrap(baseUrl: string): Promise<{ config: ImAdapterConfig; platforms: AdapterRuntimeStatus[]; serverTime: number }> {
+    return reqJson(baseUrl, '/api/adapters/bootstrap', undefined, 6_000)
+  },
+
   getConfig(baseUrl: string): Promise<ImAdapterConfig> {
-    return authJson<ImAdapterConfig>(`${baseUrl}/api/adapters`)
+    return reqJson<ImAdapterConfig>(baseUrl, '/api/adapters', undefined, 6_000)
   },
 
   updateConfig(baseUrl: string, patch: Partial<ImAdapterConfig>): Promise<ImAdapterConfig> {
@@ -149,12 +156,15 @@ export const imAdaptersApi = {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(patch),
-    })
+    }, 15_000)
   },
 
   getRuntimeStatus(baseUrl: string): Promise<{ platforms: AdapterRuntimeStatus[]; serverTime: number }> {
-    return authJson<{ platforms: AdapterRuntimeStatus[]; serverTime: number }>(
-      `${baseUrl}/api/adapters/runtime/status`,
+    return reqJson<{ platforms: AdapterRuntimeStatus[]; serverTime: number }>(
+      baseUrl,
+      '/api/adapters/runtime/status',
+      undefined,
+      6_000,
     )
   },
 
@@ -202,7 +212,7 @@ export const imAdaptersApi = {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ domain }),
-    })
+    }, 20_000)
   },
 
   pollFeishuRegistration(baseUrl: string, sessionKey: string): Promise<{
@@ -237,7 +247,7 @@ export const imAdaptersApi = {
     message: string
     qrDataUrl?: string
   }> {
-    return reqJson(baseUrl, '/api/adapters/dingtalk/registration/begin', { method: 'POST' })
+    return reqJson(baseUrl, '/api/adapters/dingtalk/registration/begin', { method: 'POST' }, 20_000)
   },
 
   pollDingtalkRegistration(baseUrl: string, deviceCode: string): Promise<{
@@ -293,7 +303,7 @@ export const imAdaptersApi = {
     message: string
     qrDataUrl?: string
   }> {
-    return reqJson(baseUrl, '/api/adapters/qq/login/start', { method: 'POST' })
+    return reqJson(baseUrl, '/api/adapters/qq/login/start', { method: 'POST' }, 25_000)
   },
 
   pollQqLogin(baseUrl: string, sessionKey: string): Promise<{
@@ -326,7 +336,7 @@ export const imAdaptersApi = {
     message: string
     qrDataUrl?: string
   }> {
-    return reqJson(baseUrl, '/api/adapters/wechat/login/start', { method: 'POST' })
+    return reqJson(baseUrl, '/api/adapters/wechat/login/start', { method: 'POST' }, 20_000)
   },
 
   pollWechatLogin(baseUrl: string, sessionKey: string): Promise<{
@@ -335,11 +345,12 @@ export const imAdaptersApi = {
     message?: string
     config?: ImAdapterConfig
   }> {
+    // 微信 iLink get_qrcode_status 是 35s 长轮询，超时需大于 35s
     return reqJson(baseUrl, '/api/adapters/wechat/login/poll', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sessionKey }),
-    })
+    }, 45_000)
   },
 
   cancelWechatLogin(baseUrl: string, sessionKey: string): Promise<void> {

@@ -21,6 +21,7 @@ import {
   type PairedUser,
 } from '../../api/imAdapters'
 import { useQrBinding } from '../../hooks/useQrBinding'
+import { useImAdapterStore } from '../../stores/imAdapterStore'
 import { copyText } from '../../utils/clipboard'
 import { IconCopy, IconEye, IconEyeOff, IconFolder, IconGlobe, IconQrCode, IconRefresh } from '../../components/icons'
 import './imAdapters.css'
@@ -120,24 +121,36 @@ export interface ImAdaptersTabProps {
 }
 
 export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
-  const [config, setConfig] = useState<ImAdapterConfig | null>(null)
-  const [statuses, setStatuses] = useState<AdapterRuntimeStatus[]>([])
-  const [activePlatform, setActivePlatform] = useState<ImPlatform>('feishu')
-  const [loading, setLoading] = useState(true)
+  const config = useImAdapterStore(s => s.config)
+  const statuses = useImAdapterStore(s => s.statuses)
+  const loaded = useImAdapterStore(s => s.loaded)
+  const storeLoading = useImAdapterStore(s => s.loading)
+  const storeError = useImAdapterStore(s => s.error)
+  const activePlatform = useImAdapterStore(s => s.activePlatform)
+  const setActivePlatform = useImAdapterStore(s => s.setActivePlatform)
+  const setStoreConfig = useImAdapterStore(s => s.setConfig)
+  const setStatuses = useImAdapterStore(s => s.setStatuses)
+  const bootstrapStore = useImAdapterStore(s => s.bootstrap)
+  const refreshStatusStore = useImAdapterStore(s => s.refreshStatus)
+
   const [saving, setSaving] = useState(false)
   const [restarting, setRestarting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const [nowTick, setNowTick] = useState(() => Date.now())
 
-  // 工作区边界草稿
-  const [defaultDirDraft, setDefaultDirDraft] = useState('')
-  const [rootsDraft, setRootsDraft] = useState<string[]>([])
+  // 工作区边界草稿（初始化直接读缓存，实现 0ms 秒开）
+  const [defaultDirDraft, setDefaultDirDraft] = useState(() => config?.defaultProjectDir || defaultCwd || '')
+  const [rootsDraft, setRootsDraft] = useState<string[]>(() => config?.allowedProjectRoots ?? [])
   const [newRootInput, setNewRootInput] = useState('')
+  const [workspaceDirty, setWorkspaceDirty] = useState(false)
 
   // 解绑二次确认
   const [confirmUnbindPlatform, setConfirmUnbindPlatform] = useState<ImPlatform | null>(null)
   const [confirmUnbindUserKey, setConfirmUnbindUserKey] = useState<string | null>(null)
+
+  const error = localError ?? storeError
+  const setError = setLocalError
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -146,45 +159,35 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
 
   const applyLoadedConfig = useCallback(
     (cfg: ImAdapterConfig) => {
-      setConfig(cfg)
+      setStoreConfig(cfg)
       setDefaultDirDraft(cfg.defaultProjectDir || defaultCwd || '')
       setRootsDraft(cfg.allowedProjectRoots ?? [])
+      setWorkspaceDirty(false)
     },
-    [defaultCwd],
+    [defaultCwd, setStoreConfig],
   )
 
-  const refreshAll = useCallback(async () => {
-    if (!baseUrl) return
-    try {
-      const [cfg, rt] = await Promise.all([
-        imAdaptersApi.getConfig(baseUrl),
-        imAdaptersApi.getRuntimeStatus(baseUrl),
-      ])
-      applyLoadedConfig(cfg)
-      setStatuses(rt.platforms)
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载 IM 配置失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [applyLoadedConfig, baseUrl])
-
+  // 当缓存从后端静默更新且用户未手动编辑工作区草稿时同步表单
   useEffect(() => {
-    void refreshAll()
-  }, [refreshAll])
+    if (!config || workspaceDirty) return
+    setDefaultDirDraft(config.defaultProjectDir || defaultCwd || '')
+    setRootsDraft(config.allowedProjectRoots ?? [])
+  }, [config, defaultCwd, workspaceDirty])
 
-  // 每 5 秒轮询全平台实时连接态
+  // 打开页面时后台静默刷新最新配置与状态（已有缓存时零阻塞、不显示 loading）
+  useEffect(() => {
+    if (!baseUrl) return
+    void bootstrapStore(baseUrl)
+  }, [baseUrl, bootstrapStore])
+
+  // 每 5 秒刷新实时连接态（走 store in-flight 去重，不与 App.tsx 冲突堆积）
   useEffect(() => {
     if (!baseUrl) return
     const timer = setInterval(() => {
-      void imAdaptersApi
-        .getRuntimeStatus(baseUrl)
-        .then(res => setStatuses(res.platforms))
-        .catch(() => {})
+      void refreshStatusStore(baseUrl)
     }, 5_000)
     return () => clearInterval(timer)
-  }, [baseUrl])
+  }, [baseUrl, refreshStatusStore])
 
   // 1 秒刷新配对码倒计时
   useEffect(() => {
@@ -265,6 +268,7 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
   const handlePickDefaultDir = async () => {
     const picked = await window.mutarkHost?.pickDir?.()
     if (picked) {
+      setWorkspaceDirty(true)
       setDefaultDirDraft(picked)
       if (!rootsDraft.includes(picked)) {
         setRootsDraft(prev => [...prev, picked])
@@ -275,6 +279,7 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
   const handlePickAllowedRoot = async () => {
     const picked = await window.mutarkHost?.pickDir?.()
     if (picked && !rootsDraft.includes(picked)) {
+      setWorkspaceDirty(true)
       setRootsDraft(prev => [...prev, picked])
     }
   }
@@ -282,6 +287,7 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
   const handleAddRootManual = () => {
     const t = newRootInput.trim()
     if (!t) return
+    setWorkspaceDirty(true)
     if (!rootsDraft.includes(t)) setRootsDraft(prev => [...prev, t])
     setNewRootInput('')
   }
@@ -335,10 +341,33 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
     }
   }
 
-  if (loading) {
+  if (!loaded && (storeLoading || !error)) {
     return (
       <section className="settings-section im-section">
-        <div className="im-desc">正在加载 IM 接入配置...</div>
+        <div className="im-card">
+          <div className="im-desc">正在加载 IM 接入配置...</div>
+        </div>
+      </section>
+    )
+  }
+
+  if (!loaded && error) {
+    return (
+      <section className="settings-section im-section">
+        <div className="im-error-banner">{error}</div>
+        <div className="im-btn-row">
+          <button
+            type="button"
+            className="im-btn primary"
+            onClick={() => {
+              setLocalError(null)
+              void bootstrapStore(baseUrl, true)
+            }}
+          >
+            <IconRefresh size={14} />
+            <span>重新加载</span>
+          </button>
+        </div>
       </section>
     )
   }
@@ -488,7 +517,10 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
             <input
               className="im-input mono"
               value={defaultDirDraft}
-              onChange={e => setDefaultDirDraft(e.target.value)}
+              onChange={e => {
+                setWorkspaceDirty(true)
+                setDefaultDirDraft(e.target.value)
+              }}
               placeholder="例如 D:\Projects\MyApp"
             />
             {window.mutarkHost?.pickDir && (
@@ -531,7 +563,10 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
                     type="button"
                     className="im-root-remove"
                     aria-label="移除根目录"
-                    onClick={() => setRootsDraft(prev => prev.filter(r => r !== root))}
+                    onClick={() => {
+                      setWorkspaceDirty(true)
+                      setRootsDraft(prev => prev.filter(r => r !== root))
+                    }}
                   >
                     ×
                   </button>

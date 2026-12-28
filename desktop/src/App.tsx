@@ -28,7 +28,7 @@ import {
   type DesktopPublicAccessConfiguration,
   type DesktopPublicAccessStatus,
 } from './api/mobileConnect'
-import { imAdaptersApi } from './api/imAdapters'
+import { useImAdapterStore } from './stores/imAdapterStore'
 import { SessionSocket } from './api/websocket'
 import { createWsHandler, type WsHandler } from './api/wsDispatcher'
 import { useMutarkSettings } from './hooks/useMutarkSettings'
@@ -297,13 +297,19 @@ export function App() {
       return
     }
     let cancelled = false
+    let pollInFlight = false
+    // 启动就绪后静默预加载 IM 配置与运行态，打开「IM 接入」直接 0ms 渲染
+    void useImAdapterStore.getState().bootstrap(baseUrl)
+
     const poll = async () => {
+      if (pollInFlight) return
+      pollInFlight = true
       try {
-        const [desktopPa, serverPa, lan, imRt] = await Promise.all([
+        const [desktopPa, serverPa, lan, imPlatforms] = await Promise.all([
           window.mutarkHost?.publicAccess?.getStatus?.().catch(() => null) ?? Promise.resolve(null),
           publicAccessApi.get(baseUrl).catch(() => null),
           h5AccessApi.get(baseUrl).catch(() => null),
-          imAdaptersApi.getRuntimeStatus(baseUrl).catch(() => null),
+          useImAdapterStore.getState().refreshStatus(baseUrl),
         ])
         if (cancelled) return
         if ((serverPa?.pending?.length ?? 0) > 0 || (lan?.pending?.length ?? 0) > 0) {
@@ -316,7 +322,7 @@ export function App() {
         } else {
           setMobileConnectIndicator(null)
         }
-        const enabledIm = (imRt?.platforms ?? []).filter(p => p.configured && p.enabled)
+        const enabledIm = (imPlatforms ?? []).filter(p => p.configured && p.enabled)
         if (enabledIm.some(p => p.state === 'error' || p.state === 'auth_expired')) {
           setImConnectIndicator('pending')
         } else if (enabledIm.some(p => p.state === 'online')) {
@@ -326,6 +332,8 @@ export function App() {
         }
       } catch {
         /* ignore */
+      } finally {
+        pollInFlight = false
       }
     }
     void poll()

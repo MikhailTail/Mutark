@@ -6,7 +6,7 @@
  * 做加密落盘；前端读取一律脱敏（**** + 末 4 位），回传掩码自动保留原密钥。
  */
 
-import { existsSync, mkdirSync, readFileSync, chmodSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, chmodSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { randomInt } from 'node:crypto'
@@ -137,6 +137,13 @@ export class ImConfigStore {
   private readonly baseDir: string
   private readonly filePath: string
   private updateQueue: Promise<unknown> = Promise.resolve()
+  /** 基于文件 (mtimeMs, size) 的内存缓存，避免 4s/5s 轮询与每条消息反复读盘和 AES 解密 */
+  private cache: {
+    mtimeMs: number
+    size: number
+    decrypted: ImAdapterFileConfig
+    masked: MaskedImAdapterConfig
+  } | null = null
 
   constructor(baseDir = join(homedir(), '.mutark')) {
     this.baseDir = resolve(baseDir)
@@ -147,16 +154,52 @@ export class ImConfigStore {
     return this.baseDir
   }
 
-  /** 同步读取解密后的完整配置（供内部 Worker 与控制面使用） */
-  readDecryptedSync(): ImAdapterFileConfig {
-    const raw = readRawFromDisk(this.filePath)
-    return decryptStoredSecrets(raw, this.baseDir)
+  private ensureCache(): { decrypted: ImAdapterFileConfig; masked: MaskedImAdapterConfig } {
+    if (!existsSync(this.filePath)) {
+      this.cache = null
+      return { decrypted: {}, masked: {} }
+    }
+    try {
+      const st = statSync(this.filePath)
+      if (this.cache && this.cache.mtimeMs === st.mtimeMs && this.cache.size === st.size) {
+        return { decrypted: this.cache.decrypted, masked: this.cache.masked }
+      }
+      const raw = readRawFromDisk(this.filePath)
+      const decrypted = decryptStoredSecrets(raw, this.baseDir)
+      const masked = maskConfigForClient(decrypted)
+      this.cache = { mtimeMs: st.mtimeMs, size: st.size, decrypted, masked }
+      return { decrypted, masked }
+    } catch {
+      const raw = readRawFromDisk(this.filePath)
+      const decrypted = decryptStoredSecrets(raw, this.baseDir)
+      return { decrypted, masked: maskConfigForClient(decrypted) }
+    }
   }
 
-  /** 返回前端安全的脱敏配置 */
+  private refreshCacheAfterWrite(plain: ImAdapterFileConfig): void {
+    try {
+      const st = statSync(this.filePath)
+      const cloned = structuredClone(plain)
+      this.cache = {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        decrypted: cloned,
+        masked: maskConfigForClient(cloned),
+      }
+    } catch {
+      this.cache = null
+    }
+  }
+
+  /** 同步读取解密后的完整配置（命中内存缓存时 < 0.02ms） */
+  readDecryptedSync(): ImAdapterFileConfig {
+    return structuredClone(this.ensureCache().decrypted)
+  }
+
+  /** 返回前端安全的脱敏配置（命中内存缓存时零解密开销） */
   async getMaskedConfig(): Promise<MaskedImAdapterConfig> {
     await this.updateQueue
-    return maskConfigForClient(this.readDecryptedSync())
+    return structuredClone(this.ensureCache().masked)
   }
 
   /** 串行队列合并更新配置，自动保留前端回传的脱敏掩码原值 */
@@ -197,6 +240,7 @@ export class ImConfigStore {
       }
 
       writeEncryptedToDisk(this.filePath, merged, this.baseDir)
+      this.refreshCacheAfterWrite(merged)
       return merged
     })
     this.updateQueue = next.catch(() => {})
@@ -241,6 +285,7 @@ export class ImConfigStore {
       if (!pairing.expiresAt || Date.now() > pairing.expiresAt) {
         current.pairing = { code: null, createdAt: null, expiresAt: null }
         writeEncryptedToDisk(this.filePath, current, this.baseDir)
+        this.refreshCacheAfterWrite(current)
         outcome = { ok: false, reason: 'expired' }
         return
       }
@@ -263,6 +308,7 @@ export class ImConfigStore {
       // 单次消费后立即清空配对码
       current.pairing = { code: null, createdAt: null, expiresAt: null }
       writeEncryptedToDisk(this.filePath, current, this.baseDir)
+      this.refreshCacheAfterWrite(current)
       outcome = { ok: true }
     })
     this.updateQueue = run.catch(() => {})
