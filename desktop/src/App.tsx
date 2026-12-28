@@ -2810,13 +2810,12 @@ const MessageMetaBar = memo(function MessageMetaBar({
       {onRevert && (
         <button
           type="button"
-          className="msg-meta-btn msg-meta-undo"
+          className="msg-meta-btn"
           onClick={onRevert}
-          title="撤销到此处（回退此条及之后的对话与文件改动）"
+          title="撤销到此处"
           aria-label="撤销到此处"
         >
           <IconUndo size={13} />
-          <span>撤销到此处</span>
         </button>
       )}
       <button

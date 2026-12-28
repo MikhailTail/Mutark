@@ -8269,10 +8269,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   pointer-events: none;
   transition: opacity var(--dur) var(--ease);
 }
-.msg-turn-wrap.user .msg-meta-bar {
-  opacity: 0.72;
-  pointer-events: auto;
-}
 .msg-turn-wrap:hover .msg-meta-bar,
 .msg-turn-wrap:focus-within .msg-meta-bar {
   opacity: 1;
@@ -8294,13 +8290,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   color: var(--dim);
   cursor: pointer;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-.msg-meta-btn.msg-meta-undo {
-  width: auto;
-  padding: 0 7px;
-  gap: 4px;
-  font-size: 12px;
-  white-space: nowrap;
 }
 .msg-meta-btn:hover {
   background: var(--hover);
