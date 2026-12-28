@@ -16,6 +16,7 @@ import { rm } from 'node:fs/promises'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { MutarkEvent, Seq } from '../shared/events.js'
 import { EventLog } from '../persist/jsonl.js'
+import { FileCheckpointStore, type RevertFilePreview, type RevertFilesResult } from '../persist/checkpoints.js'
 import { readFileContent } from './fsApi.js'
 import { IndexDb } from '../persist/sqlite.js'
 import { writeJsonAtomicSync } from '../persist/atomic.js'
@@ -95,6 +96,7 @@ export class SessionManager {
   private orchestrators = new Map<string, AgentOrchestrator>()
   private swarms = new Map<string, SwarmManager>()
   private eventLogs = new Map<string, EventLog>()
+  private checkpoints = new Map<string, FileCheckpointStore>()
   private subscribers = new Map<string, Set<Subscriber>>()
   private sessionCwd = new Map<string, string>()
   private sessionModelInfo = new Map<string, { model: string; providerId?: string }>()
@@ -430,6 +432,8 @@ export class SessionManager {
       // 计划批准等运行时自发的模式切换：落盘 + 同步子 agent/swarm + 通知前端
       onPermissionModeChanged: mode => this.setPermissionMode(sessionId, mode),
       getSessionProvider: () => ({ provider: clientRef.provider, model: clientRef.model }),
+      onBeforeFileWrite: (turnIndex, absPath) =>
+        this.getCheckpointStore(sessionId).recordBeforeWrite(turnIndex, absPath),
     }
 
     const runner = new SessionRunner(opts)
@@ -982,6 +986,7 @@ export class SessionManager {
     this.orchestrators.delete(sessionId)
     this.swarms.delete(sessionId)
     this.eventLogs.delete(sessionId)
+    this.checkpoints.delete(sessionId)
     this.subscribers.delete(sessionId)
     this.sessionCwd.delete(sessionId)
     this.sessionModelInfo.delete(sessionId)
@@ -1578,6 +1583,170 @@ export class SessionManager {
   /** 侧栏可见的历史会话：只显示发过消息（有标题）的会话，隐藏空会话 */
   listVisibleSessions(): import('../persist/sqlite.js').SessionRow[] {
     return this.db.listSessions().filter(s => !!s.title)
+  }
+
+  private getCheckpointStore(sessionId: string): FileCheckpointStore {
+    let store = this.checkpoints.get(sessionId)
+    if (!store) {
+      store = new FileCheckpointStore(join(this.baseDir, 'sessions', sessionId))
+      this.checkpoints.set(sessionId, store)
+    }
+    return store
+  }
+
+  /**
+   * 预览「撤销到此处」：计算将被裁掉的轮次数、待回填的原始用户输入文本，
+   * 以及从该轮次起经 Write/Edit 修改过、可恢复/删除的文件清单。
+   */
+  async previewRevertSession(
+    sessionId: string,
+    userIndex: number,
+  ): Promise<{
+    userIndex: number
+    targetText: string
+    removedTurns: number
+    files: RevertFilePreview[]
+    hasBashAfter: boolean
+  }> {
+    if (!Number.isInteger(userIndex) || userIndex < 0) {
+      throw new Error('无效的轮次序号 userIndex')
+    }
+    const row = this.db.getSession(sessionId)
+    if (!row) throw new Error('会话不存在')
+
+    const events = await this.replaySince(sessionId, 0)
+    const userPositions: Array<{ idx: number; text: string }> = []
+    for (let i = 0; i < events.length; i++) {
+      const e = events[i]!
+      if (e.type !== 'user_message') continue
+      const p = e.payload as { text?: string; injected?: string } | null
+      if (p?.injected === 'swarm') continue
+      userPositions.push({ idx: i, text: typeof p?.text === 'string' ? p.text : '' })
+    }
+    if (userIndex >= userPositions.length) {
+      throw new Error('目标消息轮次不存在')
+    }
+
+    const cutEventIdx = userPositions[userIndex]!.idx
+    let hasBashAfter = false
+    for (let i = cutEventIdx; i < events.length; i++) {
+      const e = events[i]!
+      if (e.type === 'tool_use_complete') {
+        const p = e.payload as { name?: string } | null
+        if (p?.name === 'Bash') {
+          hasBashAfter = true
+          break
+        }
+      }
+    }
+
+    const files = await this.getCheckpointStore(sessionId).previewRevert(userIndex)
+    return {
+      userIndex,
+      targetText: userPositions[userIndex]!.text,
+      removedTurns: userPositions.length - userIndex,
+      files,
+      hasBashAfter,
+    }
+  }
+
+  /**
+   * 执行「撤销到此处」（对齐 Antigravity Undo to here）：
+   *   1. 若当前会话有运行中的回合/子 Agent，先优雅中断并等待收敛；
+   *   2. 严格截断第 userIndex 条非 swarm 用户消息及之后全部事件并原子重写 events.jsonl；
+   *   3. 按需通过 FileCheckpointStore 恢复/删除从该轮次起经 Write/Edit 改写的文件；
+   *   4. 重建内存中的 SessionRunner 使模型上下文与回退点 100% 同步，并返回该条消息原文供回填输入框。
+   */
+  async revertSession(
+    sessionId: string,
+    userIndex: number,
+    opts: { restoreFiles?: boolean } = {},
+  ): Promise<{
+    sessionId: string
+    userIndex: number
+    restoredText: string
+    keptEventsCount: number
+    filesResult: RevertFilesResult
+  }> {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      throw new Error(`非法的 sessionId: ${sessionId}`)
+    }
+    if (!Number.isInteger(userIndex) || userIndex < 0) {
+      throw new Error('无效的轮次序号 userIndex')
+    }
+    const row = this.db.getSession(sessionId)
+    if (!row) throw new Error('会话不存在')
+
+    // 1. 中断并卸载当前活跃的 runner / swarm / orchestrator（保留 subscribers 与会话目录）
+    this.sessionAborts.get(sessionId)?.abort()
+    this.sessionAborts.delete(sessionId)
+    await this.sessions.get(sessionId)?.shutdown().catch(() => {})
+    await this.swarms.get(sessionId)?.dispose().catch(() => {})
+    await this.orchestrators.get(sessionId)?.dispose().catch(() => {})
+    this.sessions.delete(sessionId)
+    this.swarms.delete(sessionId)
+    this.orchestrators.delete(sessionId)
+    this.sessionClientRefs.delete(sessionId)
+
+    const sessionDir = join(this.baseDir, 'sessions', sessionId)
+    let eventLog = this.eventLogs.get(sessionId)
+    if (!eventLog) {
+      eventLog = new EventLog(sessionDir, sessionId)
+      await eventLog.init()
+      this.eventLogs.set(sessionId, eventLog)
+    }
+
+    // 2. 定位第 userIndex 条非 swarm user_message，截断其自身及之后的所有事件
+    const allEvents = await eventLog.readAll()
+    let seenUsers = 0
+    let cutEventIdx = -1
+    let restoredText = ''
+    for (let i = 0; i < allEvents.length; i++) {
+      const e = allEvents[i]!
+      if (e.type !== 'user_message') continue
+      const p = e.payload as { text?: string; injected?: string } | null
+      if (p?.injected === 'swarm') continue
+      if (seenUsers === userIndex) {
+        cutEventIdx = i
+        restoredText = typeof p?.text === 'string' ? p.text : ''
+        break
+      }
+      seenUsers += 1
+    }
+    if (cutEventIdx < 0) {
+      await this.restoreSession(sessionId).catch(() => false)
+      throw new Error('目标消息轮次不存在')
+    }
+
+    const keptEvents = allEvents.slice(0, cutEventIdx)
+    const newLastSeq = await eventLog.rewrite(keptEvents)
+
+    // 清理挂起的预输入队列文件，避免恢复后自动弹出旧排队消息
+    try {
+      rmSync(join(sessionDir, 'pending-inputs.json'), { force: true })
+    } catch {
+      /* ignore */
+    }
+
+    // 3. 回滚该轮次及之后经 Write/Edit 修改的文件并裁剪检查点
+    const filesResult = await this.getCheckpointStore(sessionId).revertFromTurn(
+      userIndex,
+      opts.restoreFiles !== false,
+    )
+
+    // 4. 更新索引并按截断后的事件日志重建 runner（确保模型上下文、todos、用量与事件日志一致）
+    this.db.updateSessionSeq(sessionId, newLastSeq)
+    this.db.updateSessionMeta(sessionId, { messageCount: userIndex })
+    this.eventLogs.delete(sessionId)
+    await this.restoreSession(sessionId)
+
+    return {
+      sessionId,
+      userIndex,
+      restoredText,
+      keptEventsCount: keptEvents.length,
+      filesResult,
+    }
   }
 
   /**

@@ -8269,6 +8269,10 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   pointer-events: none;
   transition: opacity var(--dur) var(--ease);
 }
+.msg-turn-wrap.user .msg-meta-bar {
+  opacity: 0.72;
+  pointer-events: auto;
+}
 .msg-turn-wrap:hover .msg-meta-bar,
 .msg-turn-wrap:focus-within .msg-meta-bar {
   opacity: 1;
@@ -8291,6 +8295,13 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   cursor: pointer;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
+.msg-meta-btn.msg-meta-undo {
+  width: auto;
+  padding: 0 7px;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
 .msg-meta-btn:hover {
   background: var(--hover);
   color: var(--text);
@@ -8301,6 +8312,245 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .msg-meta-text {
   color: var(--dim);
   white-space: nowrap;
+}
+
+/* ─── 「撤销到此处」确认弹窗（对齐 Antigravity Undo to here） ─── */
+.revert-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.revert-dialog {
+  width: 100%;
+  max-width: 480px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.revert-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.revert-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.revert-title-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.revert-title {
+  margin: 0 0 2px;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  color: var(--text);
+}
+.revert-sub {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--dim);
+  line-height: 1.5;
+}
+.revert-close {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.revert-close:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.revert-body {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.revert-quote {
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border-left: 3px solid var(--accent);
+}
+.revert-quote-label {
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  margin-bottom: 4px;
+}
+.revert-quote-text {
+  font-size: var(--fs-md);
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.revert-summary {
+  font-size: var(--fs-md);
+  color: var(--text-2);
+}
+.revert-loading {
+  font-size: var(--fs-sm);
+  color: var(--dim);
+  padding: 8px 0;
+}
+.revert-error {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: var(--fs-sm);
+}
+.revert-files-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.revert-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-md);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.revert-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 180px;
+  overflow-y: auto;
+  transition: opacity var(--dur) var(--ease);
+}
+.revert-file-list.muted {
+  opacity: 0.45;
+}
+.revert-file-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  min-width: 0;
+}
+.revert-file-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+}
+.revert-file-badge.restore {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.revert-file-badge.delete {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.revert-file-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.revert-file-dir {
+  color: var(--dim);
+}
+.revert-file-name {
+  color: var(--text);
+  font-weight: 500;
+}
+.revert-file-warn {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--yellow);
+}
+.revert-note {
+  font-size: var(--fs-sm);
+  color: var(--dim);
+}
+.revert-warn-note {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--yellow-soft);
+  color: var(--yellow);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.revert-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.revert-btn {
+  padding: 7px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), opacity var(--dur) var(--ease);
+}
+.revert-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+.revert-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.revert-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.revert-btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 /* ─── 上下文用量悬浮卡片（cc-haha 风格） ─── */
@@ -8699,11 +8949,17 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 /* ─── 侧边栏菜单统一视觉打磨（单色细线条 SVG 图标 + 等宽对齐） ─── */
 .proj-menu,
 .sess-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 204px;
   padding: 5px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--panel);
   box-shadow: var(--shadow-lg);
+}
+.proj-menu {
+  right: auto;
 }
 .proj-menu-item,
 .sess-menu-item {

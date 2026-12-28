@@ -64,6 +64,8 @@ export interface AgentLoopDeps {
   emitTodo?: NonNullable<ToolContext['emitTodo']>
   /** 读取当前会话的供应商与模型（供 WebSearch / WebFetch 调用模型原生搜索与抓取） */
   getSessionProvider?: ToolContext['getSessionProvider']
+  /** 文件写入前检查点回调（供「撤销到此处」回滚文件改动） */
+  onBeforeFileWrite?: ToolContext['onBeforeFileWrite']
   /** 执行权限模式（照搬 cc-haha），默认 default */
   permissionMode?: PermissionMode
   /** 实时读取权限模式（批准计划后同回合内即可生效）；优先于 permissionMode */
@@ -493,6 +495,7 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
       requestPlanApproval: deps.requestPlanApproval,
       emitTodo: deps.emitTodo,
       getSessionProvider: deps.getSessionProvider,
+      onBeforeFileWrite: deps.onBeforeFileWrite,
     }, {
       onStart: (call, startedAt) => deps.emit({ type: 'tool_started', toolUseId: call.toolUseId, startedAt, updatedInput: call.input }),
       onPreview: (toolUseId, snapshot) => deps.emit({ type: 'tool_preview', toolUseId, snapshot }),

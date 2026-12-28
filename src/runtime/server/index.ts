@@ -582,6 +582,44 @@ function buildRuntimeContext(
       return json({ ok, sessionId: restoreMatch[1] }, ok ? 200 : 404, corsHeaders)
     }
 
+    // --- 撤销到此处：预览 & 执行（仅桌面本机可用，保护磁盘文件回滚） ---
+    const revertPreviewMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/revert-preview$/)
+    if (revertPreviewMatch && req.method === 'GET') {
+      if (ctx.accessKind !== 'local-desktop') {
+        return json({ ok: false, error: '仅限本机桌面端执行撤销回退' }, 403, corsHeaders)
+      }
+      const sid = safeDecodeParam(revertPreviewMatch[1]!)
+      if (!sid || !isValidSessionId(sid)) return json({ ok: false, error: 'invalid sessionId' }, 400, corsHeaders)
+      const userIndex = Number(url.searchParams.get('userIndex'))
+      try {
+        const preview = await mgr.previewRevertSession(sid, userIndex)
+        return json({ ok: true, ...preview }, 200, corsHeaders)
+      } catch (err) {
+        return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
+    const revertMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/revert$/)
+    if (revertMatch && req.method === 'POST') {
+      if (ctx.accessKind !== 'local-desktop') {
+        return json({ ok: false, error: '仅限本机桌面端执行撤销回退' }, 403, corsHeaders)
+      }
+      const sid = safeDecodeParam(revertMatch[1]!)
+      if (!sid || !isValidSessionId(sid)) return json({ ok: false, error: 'invalid sessionId' }, 400, corsHeaders)
+      try {
+        const body = (await req.json().catch(() => ({}))) as {
+          userIndex?: number
+          restoreFiles?: boolean
+        }
+        const result = await mgr.revertSession(sid, Number(body.userIndex), {
+          restoreFiles: body.restoreFiles,
+        })
+        return json({ ok: true, ...result }, 200, corsHeaders)
+      } catch (err) {
+        return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
     // --- Fork 会话 ---
     const forkMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
     if (forkMatch && req.method === 'POST') {

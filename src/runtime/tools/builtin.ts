@@ -163,6 +163,7 @@ export const WriteTool: Tool<{ path: string; content: string }> = {
   displayName: i => `Write ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
     const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    await ctx.onBeforeFileWrite?.(abs)
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, input.content, 'utf-8')
     return { content: `已写入 ${input.path}（${input.content.length} 字符）`, isError: false }
@@ -210,6 +211,7 @@ export const EditTool: Tool<{ path: string; oldString: string; newString: string
       const idx = raw.indexOf(input.oldString)
       next = raw.slice(0, idx) + input.newString + raw.slice(idx + input.oldString.length)
     }
+    await ctx.onBeforeFileWrite?.(abs)
     await writeFile(abs, next, 'utf-8')
     return { content: `已修改 ${input.path}（替换 ${input.replaceAll ? count : 1} 处）`, isError: false }
   },

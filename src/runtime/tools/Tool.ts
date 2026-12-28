@@ -58,6 +58,8 @@ export interface ToolContext {
   emitTodo?: (todos: Array<{ id: string; content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'high' | 'medium' | 'low' }>) => void
   /** 读取当前会话活跃的供应商配置与模型（供 WebSearch / WebFetch 优先调用模型原生搜索/抓取能力） */
   getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
+  /** 文件写入前检查点回调（Write / Edit 执行落盘前捕获原文件内容，支撑「撤销到此处」） */
+  onBeforeFileWrite?: (absPath: string) => Promise<void> | void
 }
 
 export interface ToolResult {

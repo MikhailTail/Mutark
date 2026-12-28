@@ -149,7 +149,7 @@ export function ProjectSidebar({
     }
   }
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs)
-  const [menuFor, setMenuFor] = useState<string | null>(null) // 当前打开菜单的项目 cwd
+  const [menuFor, setMenuFor] = useState<{ cwd: string; archivedCount: number; x: number; y: number } | null>(null) // 当前打开菜单的项目信息与锚点坐标
   /** 正在拖拽的项目 cwd（拖拽排序） */
   const [dragCwd, setDragCwd] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null) // 正在编辑名的 cwd
@@ -188,14 +188,24 @@ export function ProjectSidebar({
     }
   }, [prefs])
 
-  // 点空白关闭菜单
+  // 点空白 / 滚动 / Esc 关闭项目更多操作菜单
   useEffect(() => {
     if (!menuFor) return
     const onDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuFor(null)
     }
+    const onScroll = () => setMenuFor(null)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuFor(null)
+    }
     window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [menuFor])
 
   // 按 cwd 分组
@@ -577,10 +587,23 @@ export function ProjectSidebar({
                   </button>
                 )}
                 <button
+                  type="button"
                   className="proj-more"
+                  onMouseDown={e => e.stopPropagation()}
                   onClick={e => {
                     e.stopPropagation()
-                    setMenuFor(menuFor === g.cwd ? null : g.cwd)
+                    if (menuFor?.cwd === g.cwd) {
+                      setMenuFor(null)
+                      return
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const menuW = 212
+                    const menuH = 216
+                    const x = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8))
+                    const fitsBelow = rect.bottom + 4 + menuH <= window.innerHeight - 8
+                    const y = fitsBelow ? rect.bottom + 4 : Math.max(8, rect.top - menuH - 4)
+                    setSessMenu(null)
+                    setMenuFor({ cwd: g.cwd, archivedCount, x, y })
                   }}
                   title="更多操作"
                 >
@@ -599,52 +622,6 @@ export function ProjectSidebar({
                     <IconNewChat />
                   </button>
                 </span>
-                {menuFor === g.cwd && (
-                  <div className="proj-menu" ref={menuRef}>
-                    <button className="proj-menu-item" onClick={() => startRename(g.cwd)}>
-                      <span className="menu-ico"><IconEditPencil size={14} /></span>
-                      <span>编辑项目</span>
-                    </button>
-                    <button
-                      className="proj-menu-item"
-                      onClick={() => {
-                        setShowArchived(v => !v)
-                        setMenuFor(null)
-                      }}
-                    >
-                      <span className="menu-ico"><IconArchive size={14} /></span>
-                      <span>已归档会话{archivedCount > 0 ? ` (${archivedCount})` : ''}</span>
-                    </button>
-                    <button
-                      className="proj-menu-item"
-                      onClick={() => {
-                        patch(p => ({
-                          ...p,
-                          pinned: isPinned(g.cwd) ? p.pinned.filter(c => c !== g.cwd) : [...p.pinned, g.cwd],
-                        }))
-                        setMenuFor(null)
-                      }}
-                    >
-                      <span className="menu-ico"><IconPin size={14} /></span>
-                      <span>{isPinned(g.cwd) ? '取消置顶' : '置顶项目'}</span>
-                    </button>
-                    <button className="proj-menu-item" onClick={() => openDir(g.cwd)}>
-                      <span className="menu-ico"><IconFolderOpen size={14} /></span>
-                      <span>在文件资源管理器中打开</span>
-                    </button>
-                    <div className="sess-menu-sep" />
-                    <button
-                      className="proj-menu-item danger"
-                      onClick={() => {
-                        patch(p => ({ ...p, hidden: [...p.hidden, g.cwd] }))
-                        setMenuFor(null)
-                      }}
-                    >
-                      <span className="menu-ico"><IconEyeOff size={14} /></span>
-                      <span>从侧边栏隐藏</span>
-                    </button>
-                  </div>
-                )}
               </div>
               {!isCollapsed &&
                 shown.map(s =>
@@ -749,6 +726,60 @@ export function ProjectSidebar({
           </button>
         )}
       </div>
+      )}
+
+      {/* 项目文件夹更多操作下拉菜单（fixed 脱离侧栏 overflow 裁切） */}
+      {menuFor && (
+        <div
+          className="proj-menu"
+          ref={menuRef}
+          style={{ left: menuFor.x, top: menuFor.y }}
+        >
+          <button className="proj-menu-item" onClick={() => startRename(menuFor.cwd)}>
+            <span className="menu-ico"><IconEditPencil size={14} /></span>
+            <span>编辑项目</span>
+          </button>
+          <button
+            className="proj-menu-item"
+            onClick={() => {
+              setShowArchived(v => !v)
+              setMenuFor(null)
+            }}
+          >
+            <span className="menu-ico"><IconArchive size={14} /></span>
+            <span>已归档会话{menuFor.archivedCount > 0 ? ` (${menuFor.archivedCount})` : ''}</span>
+          </button>
+          <button
+            className="proj-menu-item"
+            onClick={() => {
+              const cwd = menuFor.cwd
+              patch(p => ({
+                ...p,
+                pinned: isPinned(cwd) ? p.pinned.filter(c => c !== cwd) : [...p.pinned, cwd],
+              }))
+              setMenuFor(null)
+            }}
+          >
+            <span className="menu-ico"><IconPin size={14} /></span>
+            <span>{isPinned(menuFor.cwd) ? '取消置顶' : '置顶项目'}</span>
+          </button>
+          <button className="proj-menu-item" onClick={() => openDir(menuFor.cwd)}>
+            <span className="menu-ico"><IconFolderOpen size={14} /></span>
+            <span>在文件资源管理器中打开</span>
+          </button>
+          <div className="sess-menu-sep" />
+          <button
+            className="proj-menu-item danger"
+            onClick={() => {
+              const cwd = menuFor.cwd
+              patch(p => ({ ...p, hidden: [...p.hidden, cwd] }))
+              setMenuFor(null)
+            }}
+          >
+            <span className="menu-ico"><IconEyeOff size={14} /></span>
+            <span>从侧边栏隐藏</span>
+          </button>
+        </div>
       )}
 
       {/* 会话右键上下文菜单（fixed 定位到鼠标处） */}

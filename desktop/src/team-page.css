@@ -586,9 +586,9 @@
   border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--panel); color: var(--text);
 }
 .proj-menu {
-  position: absolute; top: 100%; right: 4px; z-index: 30;
-  min-width: 200px; background: var(--panel); border: 1px solid var(--border);
-  border-radius: var(--r-lg); box-shadow: var(--shadow-md); padding: 4px;
+  position: fixed; z-index: 120;
+  min-width: 204px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow-lg); padding: 5px;
   animation: activity-in 0.14s ease-out;
 }
 .proj-menu-item {

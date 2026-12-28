@@ -9,7 +9,8 @@
  * 约定：seq 单调递增，从 1 开始。写入时若发现 seq 不连续会记录告警但不阻塞。
  */
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { MutarkEvent, Seq, SessionId } from '../shared/events.js'
 
@@ -96,6 +97,28 @@ export class EventLog {
   async readSince(after: Seq): Promise<MutarkEvent[]> {
     const all = await this.readAll()
     return all.filter(e => e.seq > after)
+  }
+
+  /** 原子重写整个事件日志（用于「撤销到此处」按轮次截断），重新分配连续 seq 1..N */
+  rewrite(events: MutarkEvent[]): Promise<number> {
+    const run = async (): Promise<number> => {
+      await mkdir(this.sessionDir, { recursive: true })
+      const lines: string[] = []
+      let seq = 0
+      for (const e of events) {
+        seq += 1
+        lines.push(JSON.stringify({ ...e, seq }))
+      }
+      const content = lines.length > 0 ? lines.join('\n') + '\n' : ''
+      const tmp = `${this.path}.${randomBytes(6).toString('hex')}.tmp`
+      await writeFile(tmp, content, 'utf-8')
+      await rename(tmp, this.path)
+      this.lastSeq = seq
+      return seq
+    }
+    const next = this.writeChain.then(run, run)
+    this.writeChain = next.catch(() => {})
+    return next
   }
 
   get currentSeq(): number {

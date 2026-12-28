@@ -11,6 +11,9 @@ import { memo, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   createSession,
   forkSessionApi,
+  previewRevertSessionApi,
+  revertSessionApi,
+  type RevertPreviewResult,
   getRuntimeBaseUrl,
   getRuntimeToken,
   uploadAttachmentFile,
@@ -63,7 +66,7 @@ import { useComposerDictation } from './features/voiceInput/useComposerDictation
 import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
 import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, FileIcon } from './components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, IconUndo, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
@@ -75,6 +78,7 @@ import { SubagentGroup } from './features/chat/SubagentGroup'
 import { SubagentDrawer } from './features/chat/SubagentDrawer'
 import { QueuedMessageList } from './features/chat/QueuedMessageList'
 import { TurnChangeSummary } from './features/chat/TurnChangeSummary'
+import { RevertConfirmDialog } from './features/chat/RevertConfirmDialog'
 import { RunningIndicator } from './features/chat/RunningIndicator'
 import { ContextUsagePopover } from './features/chat/ContextUsageBar'
 import { TodoBar } from './features/chat/TodoBar'
@@ -1149,6 +1153,87 @@ export function App() {
     return () => window.removeEventListener('mutark:permission-mode', onMode)
   }, [setPermissionMode])
 
+  // 撤销到此处（对齐 Antigravity Undo to here）：弹窗预览 + 确认回退
+  const [revertModal, setRevertModal] = useState<{
+    sessionId: string
+    userIndex: number
+    fallbackText: string
+    loading: boolean
+    busy: boolean
+    error: string | null
+    preview: RevertPreviewResult | null
+  } | null>(null)
+
+  const openRevertDialog = useCallback(
+    (sessionId: string, userIndex: number, fallbackText: string) => {
+      if (!baseUrl) return
+      setRevertModal({
+        sessionId,
+        userIndex,
+        fallbackText,
+        loading: true,
+        busy: false,
+        error: null,
+        preview: null,
+      })
+      void previewRevertSessionApi(baseUrl, sessionId, userIndex)
+        .then(preview => {
+          setRevertModal(prev =>
+            prev && prev.sessionId === sessionId && prev.userIndex === userIndex
+              ? { ...prev, loading: false, preview, error: null }
+              : prev,
+          )
+        })
+        .catch(err => {
+          setRevertModal(prev =>
+            prev && prev.sessionId === sessionId && prev.userIndex === userIndex
+              ? { ...prev, loading: false, error: (err as Error).message }
+              : prev,
+          )
+        })
+    },
+    [baseUrl],
+  )
+
+  const confirmRevert = useCallback(
+    async (restoreFiles: boolean) => {
+      if (!baseUrl || !revertModal || revertModal.busy) return
+      const { sessionId, userIndex } = revertModal
+      setRevertModal(prev => (prev ? { ...prev, busy: true, error: null } : null))
+      try {
+        const res = await revertSessionApi(baseUrl, sessionId, userIndex, restoreFiles)
+        const tabMeta = useSessionStore.getState().tabs.find(t => t.sessionId === sessionId)
+        attachSocket(sessionId, tabMeta?.title, tabMeta?.model, tabMeta?.providerCardId)
+        setRevertModal(null)
+        if (res.restoredText) {
+          onInputChange(res.restoredText)
+          requestAnimationFrame(() => {
+            const el = composerInputRef.current
+            if (el) {
+              el.focus()
+              const end = res.restoredText.length
+              el.setSelectionRange(end, end)
+            }
+          })
+        }
+        const parts: string[] = []
+        if (res.filesResult.restored.length > 0) parts.push(`恢复 ${res.filesResult.restored.length} 个文件`)
+        if (res.filesResult.deleted.length > 0) parts.push(`删除 ${res.filesResult.deleted.length} 个新建文件`)
+        if (res.filesResult.errors.length > 0) parts.push(`${res.filesResult.errors.length} 个文件恢复失败`)
+        const suffix = parts.length > 0 ? `（${parts.join('，')}）` : ''
+        useSessionStore.getState().addNotice(
+          sessionId,
+          `已撤销到此处${suffix}，原消息已放回输入框。`,
+        )
+        void refreshSessions()
+      } catch (err) {
+        setRevertModal(prev => (prev ? { ...prev, busy: false, error: (err as Error).message } : null))
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [baseUrl, revertModal, refreshSessions],
+  )
+
   // 全局 Fork 事件（支持侧栏会话、按轮次消息、子 Agent 对话派生）—— 加并发互斥锁防重复触发
   const forkInFlightRef = useRef(false)
   const forkSession = useCallback(
@@ -1644,6 +1729,19 @@ export function App() {
         />
       )}
 
+      <RevertConfirmDialog
+        open={Boolean(revertModal)}
+        loading={Boolean(revertModal?.loading)}
+        busy={Boolean(revertModal?.busy)}
+        error={revertModal?.error ?? null}
+        preview={revertModal?.preview ?? null}
+        fallbackText={revertModal?.fallbackText ?? ''}
+        onCancel={() => {
+          if (!revertModal?.busy) setRevertModal(null)
+        }}
+        onConfirm={restoreFiles => void confirmRevert(restoreFiles)}
+      />
+
       <div className={`main ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${activityOpen ? 'activity-open' : ''} ${subagentDrawerVisible ? 'subagent-drawer-open' : ''}`}>
         {!sidebarCollapsed && (
         <ProjectSidebar
@@ -2089,6 +2187,11 @@ export function App() {
                           text={item.text ?? ''}
                           ts={item.ts}
                           align="right"
+                          onRevert={
+                            activeId
+                              ? () => openRevertDialog(activeId, currentUserIdx, item.text ?? '')
+                              : undefined
+                          }
                           onFork={
                             activeId
                               ? () => void forkSession(activeId, { upToTurn: { kind: 'user', userIndex: currentUserIdx } })
@@ -2149,7 +2252,19 @@ export function App() {
           </div>
 
           <RunningIndicator bucket={session} />
-          <TurnChangeSummary items={session.items} />
+          <TurnChangeSummary
+            items={session.items}
+            onUndo={
+              activeId
+                ? () => {
+                    const userItems = session.items.filter(it => it.kind === 'user')
+                    if (userItems.length === 0) return
+                    const last = userItems[userItems.length - 1]!
+                    openRevertDialog(activeId, userItems.length - 1, last.text ?? '')
+                  }
+                : undefined
+            }
+          />
 
           {session.pendingPermission && (
             <div className="permission-bar">
@@ -2666,12 +2781,14 @@ const MessageMetaBar = memo(function MessageMetaBar({
   ts,
   elapsedMs,
   align,
+  onRevert,
   onFork,
 }: {
   text: string
   ts?: number
   elapsedMs?: number
   align: 'left' | 'right'
+  onRevert?: () => void
   onFork?: () => void
 }) {
   const [copied, setCopied] = useState(false)
@@ -2690,6 +2807,18 @@ const MessageMetaBar = memo(function MessageMetaBar({
 
   return (
     <div className={`msg-meta-bar ${align === 'right' ? 'align-right' : ''}`}>
+      {onRevert && (
+        <button
+          type="button"
+          className="msg-meta-btn msg-meta-undo"
+          onClick={onRevert}
+          title="撤销到此处（回退此条及之后的对话与文件改动）"
+          aria-label="撤销到此处"
+        >
+          <IconUndo size={13} />
+          <span>撤销到此处</span>
+        </button>
+      )}
       <button
         type="button"
         className={`msg-meta-btn ${copied ? 'copied' : ''}`}

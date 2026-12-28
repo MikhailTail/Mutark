@@ -277,12 +277,16 @@ export interface SessionRunnerOptions {
   onPermissionModeChanged?: (mode: import('../permissions/mode.js').PermissionMode) => void
   /** 读取当前会话实时供应商配置与模型（供 WebSearch/WebFetch 调用模型自带搜索） */
   getSessionProvider?: () => { provider: import('../proxy/provider.js').ProviderConfig; model: string } | undefined
+  /** 文件写入前检查点回调（传入当前 0-based 非 swarm 用户轮次序号与绝对路径） */
+  onBeforeFileWrite?: (turnIndex: number, absPath: string) => Promise<void> | void
 }
 
 export class SessionRunner {
   private messages: ChatMessage[] = []
   private abortController: AbortController | null = null
   private running = false
+  /** 本会话累计非 swarm 用户消息条数（用于定位当前活跃轮次检查点序号） */
+  private userTurnCount = 0
   /** 本回合开始时间戳（ms），供手机端展示运行耗时 */
   private turnStartedAt: number | null = null
   /** 本回合是否已发过 interrupted 状态（避免 interrupt() 与状态机重复落盘） */
@@ -461,7 +465,8 @@ export class SessionRunner {
     for (const e of events) {
       if (e.type === 'user_message') {
         flushToolResults()
-        const p = e.payload as { text?: string; attachments?: UserAttachment[] }
+        const p = e.payload as { text?: string; attachments?: UserAttachment[]; injected?: string }
+        if (p.injected !== 'swarm') this.userTurnCount += 1
         if (typeof p.text === 'string') {
           this.messages.push({ role: 'user', content: buildUserContentBlocks(p.text, p.attachments, this.getUploadDir()) })
         }
@@ -656,6 +661,7 @@ export class SessionRunner {
   /** 追加并展示用户输入；预输入队列与 Swarm 内部消息都走这一入口。 */
   private appendInput(input: TurnInput): void {
     const { text } = input
+    if (input.injected !== 'swarm') this.userTurnCount += 1
     const uploadDir = this.getUploadDir()
     this.messages.push({ role: 'user', content: buildUserContentBlocks(text, input.attachments, uploadDir) })
     const payload: UserMessagePayload = {
@@ -750,6 +756,9 @@ export class SessionRunner {
         requestPlanApproval: plan => this.requestPlanApproval(plan),
         emitTodo: todos => this.enqueueEmit('todo_updated', { todos }),
         getSessionProvider: this.opts.getSessionProvider,
+        onBeforeFileWrite: this.opts.onBeforeFileWrite
+          ? absPath => this.opts.onBeforeFileWrite!(Math.max(0, this.userTurnCount - 1), absPath)
+          : undefined,
         permissionMode: this.permissionMode,
         getPermissionMode: () => this.permissionMode,
         emit: e => this.handleLoopEvent(e),

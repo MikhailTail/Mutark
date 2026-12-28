@@ -1052,6 +1052,77 @@ export async function deleteMemoryApi(baseUrl: string, id: string): Promise<Memo
   return data.items as MemoryItem[]
 }
 
+export interface RevertFilePreview {
+  path: string
+  action: 'restore' | 'delete'
+  canRestore: boolean
+}
+
+export interface RevertPreviewResult {
+  userIndex: number
+  targetText: string
+  removedTurns: number
+  files: RevertFilePreview[]
+  hasBashAfter: boolean
+}
+
+export interface RevertExecuteResult {
+  sessionId: string
+  userIndex: number
+  restoredText: string
+  keptEventsCount: number
+  filesResult: {
+    restored: string[]
+    deleted: string[]
+    errors: Array<{ path: string; error: string }>
+  }
+}
+
+export async function previewRevertSessionApi(
+  baseUrl: string,
+  sessionId: string,
+  userIndex: number,
+): Promise<RevertPreviewResult> {
+  const res = await authFetch(
+    `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/revert-preview?userIndex=${encodeURIComponent(String(userIndex))}`,
+  )
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `获取撤销预览失败 (HTTP ${res.status})`)
+  }
+  return {
+    userIndex: data.userIndex as number,
+    targetText: String(data.targetText ?? ''),
+    removedTurns: Number(data.removedTurns ?? 0),
+    files: Array.isArray(data.files) ? (data.files as RevertFilePreview[]) : [],
+    hasBashAfter: Boolean(data.hasBashAfter),
+  }
+}
+
+export async function revertSessionApi(
+  baseUrl: string,
+  sessionId: string,
+  userIndex: number,
+  restoreFiles: boolean,
+): Promise<RevertExecuteResult> {
+  const res = await authFetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/revert`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ userIndex, restoreFiles }),
+  })
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `撤销回退失败 (HTTP ${res.status})`)
+  }
+  return {
+    sessionId: data.sessionId as string,
+    userIndex: data.userIndex as number,
+    restoredText: String(data.restoredText ?? ''),
+    keptEventsCount: Number(data.keptEventsCount ?? 0),
+    filesResult: data.filesResult ?? { restored: [], deleted: [], errors: [] },
+  }
+}
+
 export async function forkSessionApi(
   baseUrl: string,
   sourceSessionId: string,
