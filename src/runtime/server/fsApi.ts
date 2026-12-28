@@ -6,7 +6,8 @@
  */
 
 import { readdir, readFile, stat, realpath } from 'node:fs/promises'
-import { join, relative, isAbsolute, resolve, extname, basename, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { join, relative, isAbsolute, resolve, extname, basename, dirname, sep } from 'node:path'
 
 export interface TreeNode {
   name: string
@@ -196,5 +197,99 @@ export async function readFileContent(root: string, rel: string): Promise<FileCo
     return { path: rel, name, ext, size: st.size, text, dataUrl: null, isBinary: false }
   } catch {
     return { path: rel, name, ext, size: st.size, text: null, dataUrl: null, isBinary: true }
+  }
+}
+
+export interface BrowseDirResult {
+  path: string
+  parent: string | null
+  entries: Array<{ name: string; path: string }>
+  roots: string[]
+}
+
+const BROWSE_SKIP = new Set([
+  'node_modules',
+  '$RECYCLE.BIN',
+  'System Volume Information',
+  'AppData',
+  '.git',
+  '.cache',
+])
+
+async function isWithinAnyRoot(targetReal: string, roots: string[]): Promise<boolean> {
+  for (const r of roots) {
+    const rReal = await realpath(r).catch(() => resolve(r))
+    const rel = relative(rReal, targetReal)
+    if (!isOutsideRoot(rel)) return true
+  }
+  return false
+}
+
+/**
+ * 只读目录浏览（供手机端新建任务选择项目目录）
+ * 安全边界：拒绝 UNC 路径与 null 字节；只允许浏览用户主目录及已有项目根目录（或其父目录/子目录）。
+ */
+export async function browseDirectory(
+  targetPath?: string | null,
+  extraRoots: string[] = [],
+): Promise<BrowseDirResult> {
+  const home = homedir()
+  const rootSet = new Set<string>()
+  const safeRoots: string[] = []
+  const addRoot = async (candidate: string) => {
+    if (!candidate || candidate.includes('\0') || candidate.startsWith('\\\\') || candidate.startsWith('//')) return
+    try {
+      const abs = await realpath(candidate).catch(() => resolve(candidate))
+      const st = await stat(abs)
+      if (!st.isDirectory()) return
+      const key = process.platform === 'win32' ? abs.toLowerCase() : abs
+      if (rootSet.has(key)) return
+      rootSet.add(key)
+      safeRoots.push(abs)
+    } catch {
+      /* ignore */
+    }
+  }
+  await addRoot(home)
+  for (const r of extraRoots) await addRoot(r)
+
+  // 允许在已有项目所在父目录下选择兄弟项目目录（例如 D:\Mutark 的父目录 D:\），但绝不放开任意网络 UNC
+  const boundaryRoots = [...safeRoots]
+  for (const r of safeRoots) {
+    const p = dirname(r)
+    if (p && p !== r) boundaryRoots.push(p)
+  }
+
+  let requested = (targetPath ?? '').trim() || home
+  if (requested.includes('\0') || requested.startsWith('\\\\') || requested.startsWith('//')) {
+    throw new Error('非法的目录路径')
+  }
+  const resolved = await realpath(requested).catch(() => resolve(requested))
+  if (!(await isWithinAnyRoot(resolved, boundaryRoots))) {
+    throw new Error('目录不在允许浏览的范围内')
+  }
+  const st = await stat(resolved)
+  if (!st.isDirectory()) throw new Error('目标不是目录')
+
+  const rawEntries = await readdir(resolved, { withFileTypes: true })
+  const entries: Array<{ name: string; path: string }> = []
+  for (const e of rawEntries) {
+    if (!e.isDirectory()) continue
+    if (BROWSE_SKIP.has(e.name) || e.name.startsWith('.')) continue
+    entries.push({ name: e.name, path: join(resolved, e.name) })
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name))
+
+  const parentCandidate = dirname(resolved)
+  const parent =
+    parentCandidate && parentCandidate !== resolved && (await isWithinAnyRoot(parentCandidate, boundaryRoots))
+      ? parentCandidate
+      : null
+
+  return {
+    path: resolved,
+    parent,
+    entries: entries.slice(0, 200),
+    roots: safeRoots.slice(0, 32),
   }
 }

@@ -2,7 +2,8 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#fbfbfc" />
     <!-- 内置浏览器 <webview> 必须：显式允许内嵌（CSP 默认会拦截），并允许任意 https 资源（http 供本地预览） -->
     <meta
       http-equiv="Content-Security-Policy"
@@ -10,6 +11,33 @@
     />
     <link rel="icon" type="image/png" href="./icon-256.png" />
     <title>Mutark</title>
+    <script>
+      /* 禁 Cookie / 私密浏览环境下兜底内存 storage，避免 iOS Safari 或内置浏览器首屏崩溃 */
+      (function () {
+        function memoryStorage() {
+          var data = Object.create(null)
+          var s = {
+            getItem: function (k) { k = String(k); return k in data ? data[k] : null },
+            setItem: function (k, v) { data[String(k)] = String(v) },
+            removeItem: function (k) { delete data[String(k)] },
+            clear: function () { data = Object.create(null) },
+            key: function (i) { var ks = Object.keys(data); return i >= 0 && i < ks.length ? ks[i] : null }
+          }
+          Object.defineProperty(s, 'length', { get: function () { return Object.keys(data).length } })
+          return s
+        }
+        var names = ['localStorage', 'sessionStorage']
+        for (var i = 0; i < names.length; i++) {
+          try {
+            window[names[i]].getItem('__mutark_probe__')
+            continue
+          } catch (_) {}
+          try {
+            Object.defineProperty(window, names[i], { configurable: true, value: memoryStorage() })
+          } catch (_) {}
+        }
+      })()
+    </script>
   </head>
   <body>
     <div id="root"></div>

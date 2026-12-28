@@ -23,6 +23,14 @@ contextBridge.exposeInMainWorld('mutarkHost', {
     ipcRenderer.invoke('mutark:load-provider-secrets'),
   saveProviderSecrets: (secrets: Record<string, string>): Promise<boolean> =>
     ipcRenderer.invoke('mutark:save-provider-secrets', secrets),
+  publicAccess: {
+    getStatus: () => ipcRenderer.invoke('mutark:public-access-status'),
+    configure: (config: unknown) => ipcRenderer.invoke('mutark:public-access-configure', config),
+    start: (consentVersion: number) => ipcRenderer.invoke('mutark:public-access-start', consentVersion),
+    stop: () => ipcRenderer.invoke('mutark:public-access-stop'),
+    setAutoStart: (enabled: boolean) => ipcRenderer.invoke('mutark:public-access-set-auto-start', enabled),
+    setKeepAwake: (enabled: boolean) => ipcRenderer.invoke('mutark:public-access-set-keep-awake', enabled),
+  },
   // 自绘窗口控制
   winMinimize: (): Promise<void> => ipcRenderer.invoke('mutark:win-minimize'),
   winToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('mutark:win-toggle-maximize'),

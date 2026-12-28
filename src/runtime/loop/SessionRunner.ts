@@ -283,6 +283,8 @@ export class SessionRunner {
   private messages: ChatMessage[] = []
   private abortController: AbortController | null = null
   private running = false
+  /** 本回合开始时间戳（ms），供手机端展示运行耗时 */
+  private turnStartedAt: number | null = null
   /** 本回合是否已发过 interrupted 状态（避免 interrupt() 与状态机重复落盘） */
   private interruptedEmittedThisTurn = false
   /** 串行化的事件发射链，保证 seq 顺序与落盘完成 */
@@ -318,6 +320,7 @@ export class SessionRunner {
     {
       resolve: (r: { approved: boolean; feedback?: string }) => void
       timer: ReturnType<typeof setTimeout>
+      plan: string
     }
   >()
 
@@ -670,6 +673,7 @@ export class SessionRunner {
   private async runTurn(input: TurnInput): Promise<void> {
     const { text } = input
     this.running = true
+    this.turnStartedAt = Date.now()
     this.interruptedEmittedThisTurn = false
     this.abortController = new AbortController()
     // 与外部信号联动：外部中断时一并中断本回合（finally 中移除，避免长会话累积监听）
@@ -758,6 +762,7 @@ export class SessionRunner {
       this.opts.externalSignal?.removeEventListener('abort', onExternalAbort)
       // 先复位运行态，再等待排队的事件落盘，避免 emitChain 异常导致会话永久卡死在 busy
       this.running = false
+      this.turnStartedAt = null
       this.interruptedEmittedThisTurn = false
       this.abortController = null
       await this.emitChain.catch(() => {})
@@ -978,9 +983,23 @@ export class SessionRunner {
         resolve({ approved: false, feedback: '计划审批超时' })
         this.enqueueEmit('plan_approval_resolved', { requestId, approved: false })
       }, timeout)
-      this.pendingPlans.set(requestId, { resolve, timer })
+      this.pendingPlans.set(requestId, { resolve, timer, plan })
       this.enqueueEmit('plan_approval_request', { requestId, plan })
     })
+  }
+
+  /** 当前挂起的计划审批列表（供重连快照与手机端值守首页查询） */
+  getPendingPlanApprovals(): Array<{ requestId: string; plan: string }> {
+    return [...this.pendingPlans.entries()].map(([requestId, entry]) => ({ requestId, plan: entry.plan }))
+  }
+
+  /** 当前是否处于运行中及本回合开始时间 */
+  isTurnRunning(): boolean {
+    return this.running
+  }
+
+  getTurnStartedAt(): number | null {
+    return this.running ? this.turnStartedAt : null
   }
 
   /** UI 回传计划审批结果 */

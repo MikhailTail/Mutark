@@ -10,7 +10,7 @@
  * Electron host 只负责窗口与生命周期。
  */
 
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, clipboard, protocol, net, session, safeStorage, type WebFrameMain } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, clipboard, protocol, net, session, safeStorage, powerMonitor, powerSaveBlocker, type WebFrameMain } from 'electron'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,6 +18,8 @@ import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync }
 import { homedir } from 'node:os'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { extractAppOrigin, isTrustedAppUrl, MUTARK_APP_ORIGIN } from './origin'
+import { PublicAccessManager, readPublicAccessControlResponse } from './services/publicAccess'
+import type { DesktopPublicAccessConfiguration } from './services/publicAccessConfiguration'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
@@ -40,6 +42,8 @@ let runtimeBaseUrl = ''
 let runtimeToken = ''
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
+/** Cloudflare 外出连接状态机（Electron 主进程持有，负责隧道进程、防休眠与休眠唤醒恢复） */
+let publicAccessManager: PublicAccessManager | null = null
 /** 真正退出时置位，让窗口 close 放行 */
 let isQuitting = false
 /** 首次升级从旧 file:// 源迁移 localStorage 期间，防止临时隐藏窗口关闭触发 window-all-closed 退出应用 */
@@ -126,6 +130,32 @@ function resolveBun(): string {
   return 'bun' // 回退到 PATH
 }
 
+function getPublicAccessManager(): PublicAccessManager {
+  if (publicAccessManager) return publicAccessManager
+  publicAccessManager = new PublicAccessManager({
+    directory: app.getPath('userData'),
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    powerSaveBlocker,
+    backend: {
+      async request<T>(route: string, method: string, body?: unknown): Promise<T> {
+        if (!runtimeBaseUrl) throw new Error('Runtime server unavailable')
+        const url = `${runtimeBaseUrl}/api/public-access${route}`
+        const res = await fetch(url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${runtimeToken}`,
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        })
+        return readPublicAccessControlResponse<T>(res)
+      },
+    },
+  })
+  return publicAccessManager
+}
+
 /** 启动 runtime server，返回其 http 基址 */
 function startRuntime(): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -135,6 +165,10 @@ function startRuntime(): Promise<string> {
       MUTARK_PORT: String(port),
       MUTARK_HOST: '127.0.0.1',
       MUTARK_TOKEN: runtimeToken,
+      // H5 静态资源目录（打包态放在 extraResources/h5-dist 真实目录，避免独立 mutark-runtime.exe 无法读取 app.asar；开发态复用 desktop/dist）
+      MUTARK_H5_DIST_DIR: app.isPackaged
+        ? join(process.resourcesPath, 'h5-dist')
+        : resolve(app.getAppPath(), 'desktop', 'dist'),
       // dev 时渲染进程来自 Vite dev server；否则通过受信任自定义协议 mutark://app 加载（禁止放行 Origin: null）
       MUTARK_ALLOWED_ORIGINS: process.env.MUTARK_DEV_URL
         ? new URL(process.env.MUTARK_DEV_URL).origin
@@ -197,6 +231,7 @@ function startRuntime(): Promise<string> {
         settled = true
         reject(new Error(`runtime exited with ${code}`))
       } else if (!isQuitting) {
+        void publicAccessManager?.serverUnavailable()
         void restartRuntime()
       }
     })
@@ -228,6 +263,7 @@ async function restartRuntime(): Promise<void> {
     try {
       runtimeBaseUrl = await startRuntime()
       console.log('[mutark] runtime restarted at', runtimeBaseUrl)
+      void publicAccessManager?.serverChanged()
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('mutark:runtime-restarted', runtimeBaseUrl)
       }
@@ -700,11 +736,45 @@ app.whenReady().then(async () => {
   ipcMain.handle('mutark:save-provider-secrets', (e, secrets: unknown) =>
     isTrustedSenderFrame(e.senderFrame) ? saveProviderSecretsVault(secrets) : false,
   )
+  // Cloudflare 外出连接控制面 IPC（严格校验主窗口受信任帧）
+  ipcMain.handle('mutark:public-access-status', e =>
+    isTrustedSenderFrame(e.senderFrame) ? getPublicAccessManager().getStatus() : null,
+  )
+  ipcMain.handle('mutark:public-access-configure', async (e, payload: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getPublicAccessManager().configure(payload as DesktopPublicAccessConfiguration)
+  })
+  ipcMain.handle('mutark:public-access-start', async (e, consentVersion: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getPublicAccessManager().start(Number(consentVersion))
+  })
+  ipcMain.handle('mutark:public-access-stop', async e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getPublicAccessManager().stop()
+  })
+  ipcMain.handle('mutark:public-access-set-auto-start', (e, enabled: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getPublicAccessManager().setAutoStart(enabled === true)
+  })
+  ipcMain.handle('mutark:public-access-set-keep-awake', (e, enabled: unknown) => {
+    if (!isTrustedSenderFrame(e.senderFrame)) throw new Error('Forbidden')
+    return getPublicAccessManager().setKeepAwake(enabled === true)
+  })
+
+  // 电脑休眠 / 唤醒联动：休眠暂停探测，唤醒后等待网络恢复再自检或重建隧道
+  powerMonitor.on('suspend', () => {
+    publicAccessManager?.systemSuspended()
+  })
+  powerMonitor.on('resume', () => {
+    publicAccessManager?.systemResumed()
+  })
 
   try {
     runtimeToken = randomBytes(32).toString('hex')
     runtimeBaseUrl = await startRuntime()
     console.log('[mutark] runtime ready at', runtimeBaseUrl)
+    // 若用户开启了「随桌面启动恢复外出连接」，异步拉起而不阻塞窗口首屏
+    void getPublicAccessManager().restore().catch(() => {})
   } catch (err) {
     console.error('[mutark] runtime 启动失败:', err)
   }
@@ -754,5 +824,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  void publicAccessManager?.dispose().catch(() => {})
   killRuntimeTree()
 })

@@ -531,6 +531,8 @@ export type ClientMessage =
       model: string
       /** 选中的模型属于另一张供应商卡片时，一并热切换供应商 */
       provider?: { providerId: string; apiFormat: 'anthropic' | 'openai-compat'; baseURL?: string; apiKey: string }
+      /** 手机端/远端免密钥热切换：仅传供应商卡片 ID，由服务端本地解析真实 API Key */
+      providerCardId?: string
     }
   | { type: 'set_reasoning'; level: number | null }
   | { type: 'set_context_limit'; contextWindow: number }

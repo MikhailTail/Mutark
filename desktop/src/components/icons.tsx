@@ -556,3 +556,77 @@ export const IconSparkle = ({ size = 15 }: { size?: number }) => (
     <path d="M3.2 2.2v1.6M2.4 3h1.6M13 10.6v1.8M12.1 11.5h1.8" />
   </svg>
 )
+
+/** 手机连接图标 */
+export const IconSmartphone = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+    <path d="M11 18h2" />
+  </Svg>
+)
+
+/** Wi-Fi 局域网图标 */
+export const IconWifi = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+    <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+    <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+    <path d="M12 20h.01" />
+  </Svg>
+)
+
+/** 二维码图标 */
+export const IconQrCode = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="3" y="3" width="7" height="7" rx="1" />
+    <rect x="14" y="3" width="7" height="7" rx="1" />
+    <rect x="3" y="14" width="7" height="7" rx="1" />
+    <path d="M14 14h3v3h-3zM20 14h1v3M14 20h3M19 19h2v2h-2z" />
+  </Svg>
+)
+
+/** 显示密码/令牌 */
+export const IconEye = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+    <circle cx="12" cy="12" r="3" />
+  </Svg>
+)
+
+/** 刷新 / 重新生成 */
+export const IconRefresh = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <path d="M21 3v6h-6" />
+  </Svg>
+)
+
+/** 锁定（桌面专属设置只读标志） */
+export const IconLock = ({ size = 14 }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+  </Svg>
+)
+
+/** 左返回箭头 */
+export const IconChevronLeft = ({ size = 16 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M15 18l-6-6 6-6" />
+  </Svg>
+)
+
+/** 右箭头 */
+export const IconChevronRight = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M9 6l6 6-6 6" />
+  </Svg>
+)
+
+/** 断开连接 */
+export const IconUnplug = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M19 5l-3 3M5 19l3-3M9 7l8 8-2.5 2.5a3.5 3.5 0 0 1-5 0l-3-3a3.5 3.5 0 0 1 0-5L9 7z" />
+    <path d="M12.5 6.5l2-2M15.5 9.5l2-2" />
+  </Svg>
+)

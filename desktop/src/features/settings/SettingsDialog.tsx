@@ -19,6 +19,7 @@ import { MemoryTab } from './MemoryTab'
 import { StorageTab } from './StorageTab'
 import { VoiceInputSettings } from './VoiceInputSettings'
 import { SessionSettingsExtras } from './SessionSettingsExtras'
+import { MobileConnectTab } from './MobileConnectTab'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
@@ -50,6 +51,7 @@ import {
   IconMic,
   IconUsers,
   IconBookmark,
+  IconSmartphone,
 } from '../../components/icons'
 
 export interface SettingsDialogProps {
@@ -102,6 +104,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   // 设置分区（左侧可拖动 tab 条）
   const ALL_TABS = [
     { key: 'provider', label: '模型与供应商', icon: <IconChip size={15} /> },
+    { key: 'mobile', label: '手机连接', icon: <IconSmartphone size={15} /> },
     { key: 'skills', label: '技能', icon: <IconSkill size={15} /> },
     { key: 'memory', label: '记忆', icon: <IconBookmark size={15} /> },
     { key: 'plugins', label: '插件', icon: <IconPlug size={15} /> },
@@ -540,6 +543,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 )
               })()}
           </section>
+          )}
+
+          {activeTab === 'mobile' && (
+            <MobileConnectTab baseUrl={props.baseUrl} onOpenNetworkSettings={() => setActiveTab('session')} />
           )}
 
           {activeTab === 'skills' && <SkillsTab baseUrl={props.baseUrl} cwd={props.cwd} />}

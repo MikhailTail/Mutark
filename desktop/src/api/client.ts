@@ -11,6 +11,10 @@ export function setRuntimeToken(token: string): void {
   runtimeToken = token
 }
 
+export function getRuntimeToken(): string {
+  return runtimeToken
+}
+
 export function setRuntimeBaseUrl(url: string): void {
   runtimeBaseUrl = url.replace(/\/+$/, '')
 }
@@ -27,11 +31,11 @@ export function withToken(url: string): string {
   return url + (url.includes('?') ? '&' : '?') + `token=${encodeURIComponent(runtimeToken)}`
 }
 
-/** 带鉴权头的 fetch 包装（token 为空时退化为普通 fetch） */
+/** 带鉴权头的 fetch 包装（远程模式自动携带 same-origin HttpOnly Cookie；token 非空时附加 Bearer） */
 export function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (runtimeToken && !headers.has('authorization')) headers.set('authorization', `Bearer ${runtimeToken}`)
-  return fetch(input, { ...init, headers })
+  return fetch(input, { credentials: 'same-origin', ...init, headers })
 }
 
 /** 统一 JSON REST 封装：严格校验 res.ok，避免 401/500 错误对象被误当业务数组写入 React state */
@@ -114,7 +118,14 @@ export async function exportSessionMarkdown(baseUrl: string, sessionId: string):
 
 export async function createSession(
   baseUrl: string,
-  body: { cwd: string; provider: ProviderInput; systemPrompt?: string; model?: string; permissionMode?: string },
+  body: {
+    cwd: string
+    provider?: ProviderInput
+    providerCardId?: string
+    systemPrompt?: string
+    model?: string
+    permissionMode?: string
+  },
 ): Promise<string> {
   const data = await authJson<{ sessionId?: string }>(
     `${baseUrl}/api/sessions`,

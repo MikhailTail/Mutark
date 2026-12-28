@@ -18,7 +18,7 @@ import { isPermissionMode } from '../permissions/mode.js'
 import type { ProviderConfig } from '../proxy/provider.js'
 import { PROVIDER_PRESETS } from '../proxy/presets.js'
 import { fetchModels, testConnection, type ProbeConfig } from '../proxy/probe.js'
-import { readTree, readFileContent, safeResolve, searchFiles } from './fsApi.js'
+import { readTree, readFileContent, safeResolve, searchFiles, browseDirectory } from './fsApi.js'
 import { buildTrajectory } from './trajectory.js'
 import { parseSlash } from '../skills/command.js'
 import { handleSkillsHttp } from './skillApi.js'
@@ -32,6 +32,13 @@ import { handleMcpHttp } from './mcpApi.js'
 import { handleStorageHttp } from './storageApi.js'
 import { handleRuntimeSettingsHttp } from './runtimeSettingsApi.js'
 import { applyProxyEnv } from '../persist/runtimeSettings.js'
+import { getPublicProviderCatalog, resolveProviderByCardId, syncProviderCatalog } from '../persist/providerCatalog.js'
+import { H5AccessService } from '../persist/h5Access.js'
+import { LanAccessServer } from './lanAccessServer.js'
+import { handleH5AccessHttp } from './h5AccessApi.js'
+import { PublicAccessServer, isPublicAccessControlPath } from './publicAccess.js'
+import { resolveRemoteAccessProxy, verifyRemoteAccessGateway } from './remoteAccessConnectivity.js'
+import { createResumableSocketHandler, parseResumeRequest, type ResumableSocketData, type SocketLike } from './resumableStreams.js'
 import { handleMemoryHttp } from './memoryApi.js'
 import { handleScheduledTasksHttp } from './scheduledApi.js'
 import { ScheduledTaskService } from '../scheduled/store.js'
@@ -125,10 +132,16 @@ function presentedToken(req: Request, url: URL): string {
   return url.searchParams.get('token') ?? ''
 }
 
-interface WsData {
+interface WsData extends ResumableSocketData {
   sessionId: string
   replayBuffer?: MutarkEvent[]
   lastSeq: Seq
+  accessKind?: 'local-desktop' | 'lan-h5' | 'remote-gateway'
+}
+
+type BusinessAccessContext = {
+  accessKind: 'local-desktop' | 'lan-h5' | 'remote-gateway'
+  remoteDeviceId?: string
 }
 
 function isValidSessionId(id: string): boolean {
@@ -139,13 +152,32 @@ const PREVIEW_TOKEN_TTL_MS = 15 * 60_000
 const MAX_PREVIEW_TOKENS = 256
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
+interface BuiltRuntimeContext {
+  options: ReturnType<typeof buildServerOptionsInner>
+  h5Access: H5AccessService
+  lanServer: LanAccessServer
+  publicAccess: PublicAccessServer
+}
+
 function serverOptions(
   authToken: string,
   rawAllowedOrigins: Set<string>,
   mgr: SessionManager,
   sched: ScheduledTaskService,
   voice: VoiceService,
+  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string },
 ) {
+  return buildRuntimeContext(authToken, rawAllowedOrigins, mgr, sched, voice, extra).options
+}
+
+function buildRuntimeContext(
+  authToken: string,
+  rawAllowedOrigins: Set<string>,
+  mgr: SessionManager,
+  sched: ScheduledTaskService,
+  voice: VoiceService,
+  extra?: { h5HomeDir?: string; publicAccessStorePath?: string; staticDistDir?: string },
+): BuiltRuntimeContext {
   const allowedOrigins = normalizeAllowedOrigins(rawAllowedOrigins)
   /** 单会话只读 /api/fs/raw 预览子令牌（绝不暴露主 AUTH_TOKEN 给不可信 HTML 预览） */
   const previewTokens = new Map<string, { sessionId: string; expiresAt: number }>()
@@ -183,329 +215,18 @@ function serverOptions(
     return matched
   }
 
-  return {
-  hostname: HOST,
-  port: PORT,
-  async fetch(req: Request, srv: Bun.Server<WsData>) {
-    const url = new URL(req.url)
-
-    // CORS：只放行白名单 origin（dev 为 Vite 地址，打包态为 mutark://app；严禁放行 "null"）。
-    const origin = req.headers.get('origin')
-    const corsHeaders: Record<string, string> = {
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'content-type, authorization',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-      Vary: 'Origin',
-    }
-    if (origin && origin.toLowerCase() !== 'null' && allowedOrigins.has(origin)) {
-      corsHeaders['Access-Control-Allow-Origin'] = origin
-    }
-
-    // 预检请求
-    if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders })
-    }
-
-    // --- health（免鉴权，仅启动探针） ---
-    if (url.pathname === '/health') {
-      return new Response(JSON.stringify({ ok: true }), {
-        headers: { 'content-type': 'application/json', ...corsHeaders },
-      })
-    }
-
-    // 其余端点都要求主凭证；仅 GET /api/fs/raw 允许使用单会话只读 previewToken
-    const mainAuthOk = !authToken || tokenMatches(presentedToken(req, url), authToken)
-    const previewAuthOk =
-      !mainAuthOk &&
-      req.method === 'GET' &&
-      url.pathname === '/api/fs/raw' &&
-      verifyPreviewToken(url.searchParams.get('previewToken') ?? '', url.searchParams.get('sessionId') ?? '')
-
-    if (!mainAuthOk && !previewAuthOk) {
-      return new Response(JSON.stringify({ error: 'unauthorized' }), {
-        status: 401,
-        headers: { 'content-type': 'application/json', ...corsHeaders },
-      })
-    }
-
-    // --- WebSocket 升级（强校验浏览器 Origin，阻断沙箱 iframe "null" 与跨站劫持） ---
-    const wsMatch = url.pathname.match(/^\/ws\/([^/]+)$/)
-    if (wsMatch) {
-      const wsOrigin = req.headers.get('origin')
-      if (wsOrigin !== null && (wsOrigin.toLowerCase() === 'null' || !allowedOrigins.has(wsOrigin))) {
-        return json({ error: 'forbidden origin' }, 403, corsHeaders)
-      }
-      const sessionId = safeDecodeParam(wsMatch[1]!)
-      if (!sessionId || !isValidSessionId(sessionId)) return new Response('invalid sessionId', { status: 400 })
-      const lastSeq = Number(url.searchParams.get('lastSeq') ?? 0)
-      const ok = srv.upgrade(req, { data: { sessionId, lastSeq } })
-      if (ok) return undefined
-      return new Response('upgrade failed', { status: 400 })
-    }
-
-    // --- 流式文件上传（供大文件/二进制附件，限制单文件 50 MB 防磁盘耗尽 DoS） ---
-    if (url.pathname === '/api/uploads' && req.method === 'POST') {
-      const declaredLen = Number(req.headers.get('content-length'))
-      if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES) {
-        return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
-      }
-      const sid = url.searchParams.get('sessionId') || 'common'
-      const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
-      const rawName = url.searchParams.get('name') || 'attachment'
-      const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
-      const mimeType = url.searchParams.get('mimeType') || req.headers.get('content-type') || 'application/octet-stream'
-      const dir = join(homedir(), '.mutark', 'uploads', safeSid)
-      mkdirSync(dir, { recursive: true })
-      const filePath = join(dir, `${Date.now()}-${safeName}`)
-      let written = 0
-      let tooLarge = false
-      const ws = createWriteStream(filePath)
-      try {
-        if (req.body) {
-          const reader = req.body.getReader()
-          try {
-            for (;;) {
-              const { done, value } = await reader.read()
-              if (done) break
-              if (!value) continue
-              written += value.byteLength
-              if (written > MAX_UPLOAD_BYTES) {
-                tooLarge = true
-                await reader.cancel().catch(() => {})
-                break
-              }
-              if (!ws.write(value)) {
-                await new Promise<void>((resDrain, rejDrain) => {
-                  const onDrain = () => {
-                    ws.off('error', onErr)
-                    resDrain()
-                  }
-                  const onErr = (e: Error) => {
-                    ws.off('drain', onDrain)
-                    rejDrain(e)
-                  }
-                  ws.once('drain', onDrain)
-                  ws.once('error', onErr)
-                })
-              }
-            }
-          } finally {
-            reader.releaseLock()
-          }
-        }
-        await new Promise<void>((resEnd, rejEnd) => {
-          ws.end(() => resEnd())
-          ws.once('error', rejEnd)
-        })
-        if (tooLarge) {
-          try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
-          return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
-        }
-        return json({ ok: true, path: filePath, name: rawName, size: written, mimeType }, 200, corsHeaders)
-      } catch (err) {
-        ws.destroy()
-        try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
-        return json({ ok: false, error: (err as Error).message }, 500, corsHeaders)
-      }
-    }
-
-    // --- 创建会话 ---
-    if (url.pathname === '/api/sessions' && req.method === 'POST') {
-      return handleCreateSession(req, corsHeaders, mgr)
-    }
-
-    // --- 列出会话 ---
-    if (url.pathname === '/api/sessions' && req.method === 'GET') {
-      return json(mgr.listVisibleSessions(), 200, corsHeaders)
-    }
-
-    // --- 恢复历史会话 ---
-    const restoreMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/restore$/)
-    if (restoreMatch && req.method === 'POST') {
-      const ok = await mgr.restoreSession(restoreMatch[1]!)
-      return json({ ok, sessionId: restoreMatch[1] }, ok ? 200 : 404, corsHeaders)
-    }
-
-    // --- Fork 会话（支持主会话按轮次、跨项目 cwd、子 Agent agentId 派生） ---
-    const forkMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
-    if (forkMatch && req.method === 'POST') {
-      const sid = safeDecodeParam(forkMatch[1]!)
-      if (!sid || !isValidSessionId(sid)) return json({ ok: false, error: 'invalid sessionId' }, 400, corsHeaders)
-      try {
-        const body = (await req.json().catch(() => ({}))) as {
-          title?: string
-          cwd?: string
-          agentId?: string
-          upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
-        }
-        const result = await mgr.forkSession(sid, body)
-        return json({ ok: true, ...result }, 200, corsHeaders)
-      } catch (err) {
-        return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
-      }
-    }
-
-    // --- 导出会话 Markdown ---
-    const exportMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/export$/)
-    if (exportMatch && req.method === 'GET') {
-      const md = await mgr.exportSessionMarkdown(exportMatch[1]!)
-      return json({ markdown: md }, 200, corsHeaders)
-    }
-
-    // --- 更新会话元信息（标题等） ---
-    const metaMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
-    if (metaMatch && req.method === 'DELETE') {
-      await mgr.deleteSession(metaMatch[1]!)
-      return json({ ok: true }, 200, corsHeaders)
-    }
-    if (metaMatch && (req.method === 'PATCH' || req.method === 'POST')) {
-      try {
-        const body = (await req.json()) as { title?: string; messageCount?: number }
-        mgr.getIndexDb().updateSessionMeta(metaMatch[1]!, body)
-        return json({ ok: true }, 200, corsHeaders)
-      } catch (err) {
-        return json({ error: (err as Error).message }, 400, corsHeaders)
-      }
-    }
-
-    // --- Provider 预设 ---
-    if (url.pathname === '/api/providers/presets' && req.method === 'GET') {
-      return json(PROVIDER_PRESETS, 200, corsHeaders)
-    }
-
-    // --- 拉取模型列表 ---
-    if (url.pathname === '/api/providers/models' && req.method === 'POST') {
-      return handleProbe(req, corsHeaders, 'models')
-    }
-
-    // --- 测试连通性 ---
-    if (url.pathname === '/api/providers/test' && req.method === 'POST') {
-      return handleProbe(req, corsHeaders, 'test')
-    }
-
-    // --- 文件搜索（@ 引用菜单模糊查找工作区文件） ---
-    if (url.pathname === '/api/fs/search' && req.method === 'GET') {
-      return handleFsSearch(url, corsHeaders, mgr)
-    }
-
-    // --- 文件树 ---
-    if (url.pathname === '/api/fs/tree' && req.method === 'GET') {
-      return handleFsTree(url, corsHeaders, mgr)
-    }
-
-    // --- 文件内容 ---
-    if (url.pathname === '/api/fs/file' && req.method === 'GET') {
-      return handleFsFile(url, corsHeaders, mgr)
-    }
-
-    // --- 签发单会话只读预览子令牌（仅限 GET /api/fs/raw，绝不把主 token 注入 HTML 预览） ---
-    if (url.pathname === '/api/fs/preview-token' && req.method === 'POST') {
-      try {
-        const body = (await req.json()) as { sessionId?: string }
-        const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
-        if (!sid || !isValidSessionId(sid)) return json({ error: 'invalid sessionId' }, 400, corsHeaders)
-        if (!mgr.getSessionCwd(sid)) return json({ error: '会话不存在' }, 404, corsHeaders)
-        const issued = issuePreviewToken(sid)
-        return json(issued, 200, corsHeaders)
-      } catch {
-        return json({ error: 'invalid json' }, 400, corsHeaders)
-      }
-    }
-
-    // --- 原始文件字节（HTML 预览里加载 css/js/图片等相对资源用） ---
-    if (url.pathname === '/api/fs/raw' && req.method === 'GET') {
-      const rawHeaders = previewAuthOk ? { Vary: 'Origin' } : corsHeaders
-      return handleFsRaw(url, rawHeaders, mgr)
-    }
-
-    // --- 轨迹 ---
-    if (url.pathname === '/api/trajectory' && req.method === 'GET') {
-      return handleTrajectory(url, corsHeaders, mgr)
-    }
-
-    // --- 技能 REST（列表/详情/启停） ---
-    const skillRes = await handleSkillsHttp(req, url, mgr, corsHeaders)
-    if (skillRes) return skillRes
-
-    // --- 插件 / 连接器 REST（列表/安装/启停/卸载） ---
-    const pluginRes = await handlePluginsHttp(req, url, mgr, corsHeaders)
-    if (pluginRes) return pluginRes
-
-    // --- 内置 Agent REST（列表 / 模型覆盖） ---
-    const agentRes = await handleAgentsHttp(req, url, mgr, corsHeaders)
-    if (agentRes) return agentRes
-
-    // --- 操作电脑（Computer Use）REST（配置 / 测试截屏） ---
-    const computerRes = await handleComputerUseHttp(req, url, corsHeaders)
-    if (computerRes) return computerRes
-
-    // --- 浏览器操控（Browser Use）REST（配置 / 测试连接 / 关闭） ---
-    const browserRes = await handleBrowserUseHttp(req, url, corsHeaders)
-    if (browserRes) return browserRes
-
-    // --- MCP 服务器 REST（列表 / 增删改 / 连通性测试） ---
-    const mcpRes = await handleMcpHttp(req, url, corsHeaders, mgr)
-    if (mcpRes) return mcpRes
-    const storageRes = await handleStorageHttp(req, url, mgr, corsHeaders)
-    if (storageRes) return storageRes
-    const runtimeSettingsRes = await handleRuntimeSettingsHttp(req, url, corsHeaders)
-    if (runtimeSettingsRes) return runtimeSettingsRes
-
-    // --- 记忆 REST（列表 / 新增 / 修改 / 删除） ---
-    const memRes = await handleMemoryHttp(req, url, corsHeaders)
-    if (memRes) return memRes
-
-    // --- 定时任务 REST（列表 / 创建 / 编辑 / 删除 / 立即运行） ---
-    const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)
-    if (schedRes) return schedRes
-
-    // --- 语音输入 REST（catalog / preferences / prepare / cancel / assets / transcribe） ---
-    const voiceRes = await handleVoiceHttp(req, url, voice, corsHeaders)
-    if (voiceRes) return voiceRes
-
-    // --- 提示词优化 REST ---
-    const optRes = await handlePromptOptimizeHttp(req, url, mgr, corsHeaders)
-    if (optRes) return optRes
-
-    // --- Swarm REST（快照/分页/raw/view.html/frame） ---
-    if (url.pathname.startsWith('/api/swarm/')) {
-      const swarmMatch = url.pathname.match(/^\/api\/swarm\/([^/]+)/)
-      const sid = swarmMatch ? safeDecodeParam(swarmMatch[1]!) : null
-      if (!sid || !isValidSessionId(sid)) return new Response('invalid sessionId', { status: 400 })
-      let swarm = mgr.getSwarm(sid)
-      if (!swarm) {
-        // 历史会话按需恢复（与 /api/sessions/:id/restore 同语义）
-        await mgr.restoreSession(sid).catch(() => false)
-        swarm = mgr.getSwarm(sid)
-      }
-      if (!swarm) {
-        return new Response(JSON.stringify({ mode: 'none', sessionId: sid }), {
-          status: 200,
-          headers: { 'content-type': 'application/json', ...corsHeaders },
-        })
-      }
-      const res = await handleSwarmHttp(req, url, swarm, corsHeaders)
-      if (res) return res
-    }
-
-    return new Response('not found', { status: 404, headers: corsHeaders })
-  },
-
-  websocket: {
-    maxPayloadLength: 100 * 1024 * 1024,
-    open(ws: Bun.ServerWebSocket<WsData>) {
+  /** 核心业务 WS 处理器，外层包裹可续传流管理（桌面不带 ?stream= 零开销透传，手机带 ?stream= 启用 3 分钟无感续传） */
+  const coreWs = {
+    open(ws: SocketLike<WsData>) {
       const { sessionId } = ws.data
-      // 订阅该会话的事件
       const unsub = mgr.subscribe(sessionId, event => {
         if (ws.data.replayBuffer) return void ws.data.replayBuffer.push(event)
         safeSend(ws, JSON.stringify({ kind: 'event', event }))
       })
       ;(ws as any).__unsub = unsub
-      // 重连增量回放
       void replayTo(ws, mgr, ws.data.lastSeq)
     },
-    async message(ws: Bun.ServerWebSocket<WsData>, raw: string | Buffer) {
+    async message(ws: SocketLike<WsData>, raw: string | Buffer) {
       let msg: ClientMessage
       try {
         msg = JSON.parse(String(raw)) as ClientMessage
@@ -527,7 +248,6 @@ function serverOptions(
           break
         case 'user_message': {
           const sid = ws.data.sessionId
-          // 斜杠命令：/技能名 [args] → 模型拿正文，界面只显示 /名称 参数
           let text = msg.text
           let displayText: string | undefined
           let skillMeta = msg.skill
@@ -602,13 +322,11 @@ function serverOptions(
             text = expanded.modelText
             if (expanded.displayText) displayText = expanded.displayText
           }
-          // 首条用户消息自动作为会话标题（后端权威，重启/侧栏可见）
           const row = mgr.getIndexDb().getSession(sid)
           if (row && !row.title) {
             const title = (slash ? `/${slash.name} ${slash.args}`.trim() : text.trim().split('\n')[0] ?? '').slice(0, 40)
             if (title) mgr.getIndexDb().updateSessionMeta(sid, { title })
           }
-          // 刷新活跃时间
           mgr.getIndexDb().updateSessionMeta(sid, {})
           try {
             await mgr.submitUserMessage(sid, text, msg.attachments, skillMeta, displayText, msg.id)
@@ -654,12 +372,12 @@ function serverOptions(
           mgr.setPermissionMode(ws.data.sessionId, msg.mode)
           break
         case 'set_model': {
-          // 附带供应商时做跨供应商热切换（兼容本地免 key 端点）；非法 payload 只切模型
           const p = msg.provider
-          const provider =
+          let provider: ProviderConfig | undefined =
             p &&
             (p.apiFormat === 'anthropic' || p.apiFormat === 'openai-compat') &&
-            typeof p.providerId === 'string'
+            typeof p.providerId === 'string' &&
+            (ws.data.accessKind === 'local-desktop' || !ws.data.accessKind)
               ? {
                   providerId: p.providerId,
                   apiFormat: p.apiFormat,
@@ -668,6 +386,10 @@ function serverOptions(
                   defaultModel: msg.model,
                 }
               : undefined
+          // 手机端/远端免密钥热切模型：按 providerCardId 在服务端查表注入真实 API Key
+          if (!provider && typeof msg.providerCardId === 'string' && msg.providerCardId.trim()) {
+            provider = resolveProviderByCardId(msg.providerCardId.trim(), msg.model, extra?.h5HomeDir) ?? undefined
+          }
           const ok = mgr.setModel(ws.data.sessionId, msg.model, provider)
           if (!ok) {
             safeSend(ws, JSON.stringify({ kind: 'error', message: `切换模型「${msg.model}」失败：请检查供应商配置或会话状态` }))
@@ -712,10 +434,8 @@ function serverOptions(
         case 'interrupt': {
           runner.interrupt()
           const orch = mgr.getOrchestrator(ws.data.sessionId)
-          // 取消挂起的计划审批（否则被 await 的 SubmitTeamPlan 卡住会话），并乐观置在途 agent 为 killed
           orch?.cancelPendingPlans('用户中止')
           orch?.interruptAllAgents()
-          // swarm：只中断当前协调者回合（成员照常运行；需要停全员用 swarm_stop）
           break
         }
         case 'swarm_start': {
@@ -724,7 +444,6 @@ function serverOptions(
           break
         }
         case 'swarm_feedback': {
-          // UI 反馈只对协调者说，由它按 " @narrator user feedback:" 转达
           try {
             await mgr.submitUserMessage(ws.data.sessionId, `[用户对 Swarm 的指令/反馈] ${msg.text}`)
           } catch (err) {
@@ -749,10 +468,417 @@ function serverOptions(
         }
       }
     },
-    close(ws: Bun.ServerWebSocket<WsData>) {
+    close(ws: SocketLike<WsData>) {
       ;(ws as any).__unsub?.()
     },
-  },
+  }
+
+  const sessionSockets = createResumableSocketHandler<WsData>(coreWs)
+
+  const handleBusinessRequest = async (
+    req: Request,
+    url: URL,
+    corsHeaders: Record<string, string>,
+    ctx: BusinessAccessContext,
+    previewAuthOk = false,
+  ): Promise<Response> => {
+    // --- 流式文件上传（供大文件/二进制附件，限制单文件 50 MB 防磁盘耗尽 DoS） ---
+    if (url.pathname === '/api/uploads' && req.method === 'POST') {
+      const declaredLen = Number(req.headers.get('content-length'))
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_UPLOAD_BYTES) {
+        return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
+      }
+      const sid = url.searchParams.get('sessionId') || 'common'
+      const safeSid = sid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'common'
+      const rawName = url.searchParams.get('name') || 'attachment'
+      const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 120) || 'attachment'
+      const mimeType = url.searchParams.get('mimeType') || req.headers.get('content-type') || 'application/octet-stream'
+      const dir = join(homedir(), '.mutark', 'uploads', safeSid)
+      mkdirSync(dir, { recursive: true })
+      const filePath = join(dir, `${Date.now()}-${safeName}`)
+      let written = 0
+      let tooLarge = false
+      const ws = createWriteStream(filePath)
+      try {
+        if (req.body) {
+          const reader = req.body.getReader()
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (!value) continue
+              written += value.byteLength
+              if (written > MAX_UPLOAD_BYTES) {
+                tooLarge = true
+                await reader.cancel().catch(() => {})
+                break
+              }
+              if (!ws.write(value)) {
+                await new Promise<void>((resDrain, rejDrain) => {
+                  const onDrain = () => {
+                    ws.off('error', onErr)
+                    resDrain()
+                  }
+                  const onErr = (e: Error) => {
+                    ws.off('drain', onDrain)
+                    rejDrain(e)
+                  }
+                  ws.once('drain', onDrain)
+                  ws.once('error', onErr)
+                })
+              }
+            }
+          } finally {
+            reader.releaseLock()
+          }
+        }
+        await new Promise<void>((resEnd, rejEnd) => {
+          ws.end(() => resEnd())
+          ws.once('error', rejEnd)
+        })
+        if (tooLarge) {
+          try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
+          return json({ ok: false, error: `上传文件超过 ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB 上限` }, 413, corsHeaders)
+        }
+        return json({ ok: true, path: filePath, name: rawName, size: written, mimeType }, 200, corsHeaders)
+      } catch (err) {
+        ws.destroy()
+        try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
+        return json({ ok: false, error: (err as Error).message }, 500, corsHeaders)
+      }
+    }
+
+    // --- 创建会话（支持手机端传 providerCardId，由服务端本地解析真实 API Key） ---
+    if (url.pathname === '/api/sessions' && req.method === 'POST') {
+      return handleCreateSession(req, corsHeaders, mgr, extra?.h5HomeDir)
+    }
+
+    // --- 列出会话 ---
+    if (url.pathname === '/api/sessions' && req.method === 'GET') {
+      return json(mgr.listVisibleSessions(), 200, corsHeaders)
+    }
+
+    // --- 会话实时活性聚合（供手机端首页「等你决定 / 进行中 / 最近」分组） ---
+    if (url.pathname === '/api/sessions/activity' && req.method === 'GET') {
+      return json({ items: mgr.getSessionsActivity(), serverTime: Date.now() }, 200, corsHeaders)
+    }
+
+    // --- 恢复历史会话 ---
+    const restoreMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/restore$/)
+    if (restoreMatch && req.method === 'POST') {
+      const ok = await mgr.restoreSession(restoreMatch[1]!)
+      return json({ ok, sessionId: restoreMatch[1] }, ok ? 200 : 404, corsHeaders)
+    }
+
+    // --- Fork 会话 ---
+    const forkMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
+    if (forkMatch && req.method === 'POST') {
+      const sid = safeDecodeParam(forkMatch[1]!)
+      if (!sid || !isValidSessionId(sid)) return json({ ok: false, error: 'invalid sessionId' }, 400, corsHeaders)
+      try {
+        const body = (await req.json().catch(() => ({}))) as {
+          title?: string
+          cwd?: string
+          agentId?: string
+          upToTurn?: { kind: 'user' | 'assistant'; userIndex: number }
+        }
+        const result = await mgr.forkSession(sid, body)
+        return json({ ok: true, ...result }, 200, corsHeaders)
+      } catch (err) {
+        return json({ ok: false, error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
+    // --- 导出会话 Markdown ---
+    const exportMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/export$/)
+    if (exportMatch && req.method === 'GET') {
+      const md = await mgr.exportSessionMarkdown(exportMatch[1]!)
+      return json({ markdown: md }, 200, corsHeaders)
+    }
+
+    // --- 更新/删除会话元信息 ---
+    const metaMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
+    if (metaMatch && req.method === 'DELETE') {
+      await mgr.deleteSession(metaMatch[1]!)
+      return json({ ok: true }, 200, corsHeaders)
+    }
+    if (metaMatch && (req.method === 'PATCH' || req.method === 'POST')) {
+      try {
+        const body = (await req.json()) as { title?: string; messageCount?: number }
+        mgr.getIndexDb().updateSessionMeta(metaMatch[1]!, body)
+        return json({ ok: true }, 200, corsHeaders)
+      } catch (err) {
+        return json({ error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
+    // --- 供应商脱敏列表（手机端可读） & 桌面同步接口（仅限本地桌面调用） ---
+    if (url.pathname === '/api/providers' && req.method === 'GET') {
+      return json(getPublicProviderCatalog(extra?.h5HomeDir), 200, corsHeaders)
+    }
+    if (url.pathname === '/api/providers/sync' && req.method === 'PUT') {
+      if (ctx.accessKind !== 'local-desktop') {
+        return json({ error: '仅限本地桌面同步供应商配置' }, 403, corsHeaders)
+      }
+      try {
+        const body = (await req.json()) as { providers?: unknown[]; defaultId?: string | null }
+        const synced = syncProviderCatalog(
+          { providers: Array.isArray(body?.providers) ? body.providers : [], defaultId: body?.defaultId ?? null },
+          extra?.h5HomeDir,
+        )
+        return json(synced, 200, corsHeaders)
+      } catch (err) {
+        return json({ error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
+    // --- Provider 预设 ---
+    if (url.pathname === '/api/providers/presets' && req.method === 'GET') {
+      return json(PROVIDER_PRESETS, 200, corsHeaders)
+    }
+
+    // --- 拉取模型列表 / 测试连通性（仅桌面） ---
+    if (url.pathname === '/api/providers/models' && req.method === 'POST') {
+      return handleProbe(req, corsHeaders, 'models')
+    }
+    if (url.pathname === '/api/providers/test' && req.method === 'POST') {
+      return handleProbe(req, corsHeaders, 'test')
+    }
+
+    // --- 只读目录浏览（供手机端新建任务选择项目目录） ---
+    if (url.pathname === '/api/fs/browse' && req.method === 'GET') {
+      try {
+        const dirPath = url.searchParams.get('path')
+        const res = await browseDirectory(dirPath, mgr.getKnownProjectRoots())
+        return json(res, 200, corsHeaders)
+      } catch (err) {
+        return json({ error: (err as Error).message }, 400, corsHeaders)
+      }
+    }
+
+    // --- 文件搜索 / 文件树 / 文件内容 / 预览令牌 / 原始文件 ---
+    if (url.pathname === '/api/fs/search' && req.method === 'GET') {
+      return handleFsSearch(url, corsHeaders, mgr)
+    }
+    if (url.pathname === '/api/fs/tree' && req.method === 'GET') {
+      return handleFsTree(url, corsHeaders, mgr)
+    }
+    if (url.pathname === '/api/fs/file' && req.method === 'GET') {
+      return handleFsFile(url, corsHeaders, mgr)
+    }
+    if (url.pathname === '/api/fs/preview-token' && req.method === 'POST') {
+      try {
+        const body = (await req.json()) as { sessionId?: string }
+        const sid = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
+        if (!sid || !isValidSessionId(sid)) return json({ error: 'invalid sessionId' }, 400, corsHeaders)
+        if (!mgr.getSessionCwd(sid)) return json({ error: '会话不存在' }, 404, corsHeaders)
+        const issued = issuePreviewToken(sid)
+        return json(issued, 200, corsHeaders)
+      } catch {
+        return json({ error: 'invalid json' }, 400, corsHeaders)
+      }
+    }
+    if (url.pathname === '/api/fs/raw' && req.method === 'GET') {
+      const rawHeaders = previewAuthOk ? { Vary: 'Origin' } : corsHeaders
+      return handleFsRaw(url, rawHeaders, mgr)
+    }
+
+    // --- 轨迹 ---
+    if (url.pathname === '/api/trajectory' && req.method === 'GET') {
+      return handleTrajectory(url, corsHeaders, mgr)
+    }
+
+    // --- 技能 / 插件 / Agents / ComputerUse / BrowserUse / MCP / Storage / RuntimeSettings ---
+    const skillRes = await handleSkillsHttp(req, url, mgr, corsHeaders)
+    if (skillRes) return skillRes
+    const pluginRes = await handlePluginsHttp(req, url, mgr, corsHeaders)
+    if (pluginRes) return pluginRes
+    const agentRes = await handleAgentsHttp(req, url, mgr, corsHeaders)
+    if (agentRes) return agentRes
+    const computerRes = await handleComputerUseHttp(req, url, corsHeaders)
+    if (computerRes) return computerRes
+    const browserRes = await handleBrowserUseHttp(req, url, corsHeaders)
+    if (browserRes) return browserRes
+    const mcpRes = await handleMcpHttp(req, url, corsHeaders, mgr)
+    if (mcpRes) return mcpRes
+    const storageRes = await handleStorageHttp(req, url, mgr, corsHeaders)
+    if (storageRes) return storageRes
+    const runtimeSettingsRes = await handleRuntimeSettingsHttp(req, url, corsHeaders)
+    if (runtimeSettingsRes) return runtimeSettingsRes
+    const memRes = await handleMemoryHttp(req, url, corsHeaders)
+    if (memRes) return memRes
+    const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)
+    if (schedRes) return schedRes
+    const voiceRes = await handleVoiceHttp(req, url, voice, corsHeaders)
+    if (voiceRes) return voiceRes
+    const optRes = await handlePromptOptimizeHttp(req, url, mgr, corsHeaders)
+    if (optRes) return optRes
+
+    // --- Swarm REST ---
+    if (url.pathname.startsWith('/api/swarm/')) {
+      const swarmMatch = url.pathname.match(/^\/api\/swarm\/([^/]+)/)
+      const sid = swarmMatch ? safeDecodeParam(swarmMatch[1]!) : null
+      if (!sid || !isValidSessionId(sid)) return new Response('invalid sessionId', { status: 400 })
+      let swarm = mgr.getSwarm(sid)
+      if (!swarm) {
+        await mgr.restoreSession(sid).catch(() => false)
+        swarm = mgr.getSwarm(sid)
+      }
+      if (!swarm) {
+        return new Response(JSON.stringify({ mode: 'none', sessionId: sid }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', ...corsHeaders },
+        })
+      }
+      const res = await handleSwarmHttp(req, url, swarm, corsHeaders)
+      if (res) return res
+    }
+
+    return new Response('not found', { status: 404, headers: corsHeaders })
+  }
+
+  const h5Access = new H5AccessService({ homeDir: extra?.h5HomeDir })
+  const lanServer = new LanAccessServer({
+    h5Access,
+    handleBusinessRequest: (req, url, corsHeaders, ctx) => handleBusinessRequest(req, url, corsHeaders, ctx, false),
+    websocket: sessionSockets as any,
+    verifyPreviewToken,
+    staticDistDir: extra?.staticDistDir,
+  })
+  const publicAccess = new PublicAccessServer({
+    handleBusinessRequest: (req, url, corsHeaders, ctx) => handleBusinessRequest(req, url, corsHeaders, ctx, false),
+    websocket: sessionSockets as any,
+    terminateDeviceStreams: deviceId => sessionSockets.terminateIdentity(deviceId),
+    verifyPreviewToken,
+    resolveProxy: resolveRemoteAccessProxy,
+    verifyGateway: verifyRemoteAccessGateway,
+    storePath: extra?.publicAccessStorePath,
+    staticDistDir: extra?.staticDistDir,
+  })
+
+  const options = buildServerOptionsInner({
+    authToken,
+    allowedOrigins,
+    verifyPreviewToken,
+    handleBusinessRequest,
+    h5Access,
+    lanServer,
+    publicAccess,
+    sessionSockets,
+  })
+
+  return { options, h5Access, lanServer, publicAccess }
+}
+
+function buildServerOptionsInner(deps: {
+  authToken: string
+  allowedOrigins: Set<string>
+  verifyPreviewToken: (presented: string, sessionId: string) => boolean
+  handleBusinessRequest: (
+    req: Request,
+    url: URL,
+    corsHeaders: Record<string, string>,
+    ctx: BusinessAccessContext,
+    previewAuthOk?: boolean,
+  ) => Promise<Response>
+  h5Access: H5AccessService
+  lanServer: LanAccessServer
+  publicAccess: PublicAccessServer
+  sessionSockets: ReturnType<typeof createResumableSocketHandler<WsData>>
+}) {
+  const { authToken, allowedOrigins, verifyPreviewToken, handleBusinessRequest, h5Access, lanServer, publicAccess, sessionSockets } = deps
+  return {
+    hostname: HOST,
+    port: PORT,
+    async fetch(req: Request, srv: Bun.Server<WsData>) {
+      const url = new URL(req.url)
+
+      const origin = req.headers.get('origin')
+      const corsHeaders: Record<string, string> = {
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'content-type, authorization',
+        'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Max-Age': '86400',
+        Vary: 'Origin',
+      }
+      if (origin && origin.toLowerCase() !== 'null' && allowedOrigins.has(origin)) {
+        corsHeaders['Access-Control-Allow-Origin'] = origin
+      }
+
+      if (req.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders })
+      }
+
+      if (url.pathname === '/health') {
+        return new Response(JSON.stringify({ ok: true, status: 'ok' }), {
+          headers: { 'content-type': 'application/json', ...corsHeaders },
+        })
+      }
+
+      const mainAuthOk = !authToken || tokenMatches(presentedToken(req, url), authToken)
+      const previewAuthOk =
+        !mainAuthOk &&
+        req.method === 'GET' &&
+        url.pathname === '/api/fs/raw' &&
+        verifyPreviewToken(url.searchParams.get('previewToken') ?? '', url.searchParams.get('sessionId') ?? '')
+
+      if (!mainAuthOk && !previewAuthOk) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json', ...corsHeaders },
+        })
+      }
+
+      // --- 桌面端手机连接控制面（仅本地主服务可访问） ---
+      if (mainAuthOk) {
+        const h5Res = await handleH5AccessHttp(req, url, corsHeaders, h5Access, lanServer)
+        if (h5Res) return h5Res
+        if (isPublicAccessControlPath(url.pathname)) {
+          return publicAccess.control(req, corsHeaders)
+        }
+      }
+
+      // --- WebSocket 升级 ---
+      const wsMatch = url.pathname.match(/^\/ws\/([^/]+)$/)
+      if (wsMatch) {
+        const wsOrigin = req.headers.get('origin')
+        if (wsOrigin !== null && (wsOrigin.toLowerCase() === 'null' || !allowedOrigins.has(wsOrigin))) {
+          return json({ error: 'forbidden origin' }, 403, corsHeaders)
+        }
+        const sessionId = safeDecodeParam(wsMatch[1]!)
+        if (!sessionId || !isValidSessionId(sessionId)) return new Response('invalid sessionId', { status: 400 })
+        const lastSeq = Number(url.searchParams.get('lastSeq') ?? 0)
+        const resume = parseResumeRequest(url.searchParams)
+        const ok = srv.upgrade(req, {
+          data: {
+            sessionId,
+            lastSeq: Number.isFinite(lastSeq) ? lastSeq : 0,
+            ...(resume ? { resume } : {}),
+            accessKind: 'local-desktop',
+          },
+        })
+        if (ok) return undefined
+        return new Response('upgrade failed', { status: 400 })
+      }
+
+      return handleBusinessRequest(req, url, corsHeaders, { accessKind: 'local-desktop' }, previewAuthOk)
+    },
+
+    websocket: {
+      maxPayloadLength: 100 * 1024 * 1024,
+      open(ws: Bun.ServerWebSocket<WsData>) {
+        sessionSockets.open(ws)
+      },
+      message(ws: Bun.ServerWebSocket<WsData>, raw: string | Buffer) {
+        return sessionSockets.message(ws, raw)
+      },
+      close(ws: Bun.ServerWebSocket<WsData>, code: number, reason: string) {
+        sessionSockets.close(ws, code, reason)
+      },
+      drain(ws: Bun.ServerWebSocket<WsData>) {
+        sessionSockets.drain(ws)
+      },
+    },
   }
 }
 
@@ -761,6 +887,9 @@ export interface RuntimeServerOptions {
   allowedOrigins?: string[]
   port?: number
   requireAuth?: boolean
+  h5HomeDir?: string
+  publicAccessStorePath?: string
+  staticDistDir?: string
 }
 
 /**
@@ -776,14 +905,26 @@ export function startServer(opts: RuntimeServerOptions = {}): ReturnType<typeof 
   const mgr = new SessionManager()
   const sched = new ScheduledTaskService(mgr)
   const voice = new VoiceService()
-  return Bun.serve<WsData>({
-    ...serverOptions(token, new Set(opts.allowedOrigins ?? []), mgr, sched, voice),
+  const built = buildRuntimeContext(token, new Set(opts.allowedOrigins ?? []), mgr, sched, voice, {
+    h5HomeDir: opts.h5HomeDir,
+    publicAccessStorePath: opts.publicAccessStorePath,
+    staticDistDir: opts.staticDistDir,
+  })
+  const server = Bun.serve<WsData>({
+    ...built.options,
     hostname: HOST,
     port: opts.port ?? 0,
   })
+  const origStop = server.stop.bind(server)
+  ;(server as any).stop = (closeActiveConnections?: boolean) => {
+    built.lanServer.stop()
+    built.publicAccess.disable()
+    return origStop(closeActiveConnections)
+  }
+  return server
 }
 
-async function replayTo(ws: Bun.ServerWebSocket<WsData>, manager: SessionManager, lastSeq: Seq): Promise<void> {
+async function replayTo(ws: SocketLike<WsData>, manager: SessionManager, lastSeq: Seq): Promise<void> {
   const { sessionId } = ws.data
   if (ws.data.replayBuffer) return
   const buffered: MutarkEvent[] = []
@@ -803,8 +944,8 @@ async function replayTo(ws: Bun.ServerWebSocket<WsData>, manager: SessionManager
   } finally {
     ws.data.replayBuffer = undefined
   }
-  // 重连快照：未决的权限请求与用户提问只存在于运行中的 runner 内存里，
-  // 不在事件流中，必须在回放后补发，否则卡片会在重连/切会话后消失（表现为"提问无法使用"）。
+  // 重连快照：未决的权限请求、用户提问与计划审批只存在于运行中的 runner 内存里，
+  // 必须在回放后补发，确保桌面端与手机端重连后都能即时看到待处理决定。
   const runner = manager.getRunner(sessionId)
   if (runner) {
     safeSend(ws, JSON.stringify({ kind: 'event', event: {
@@ -817,6 +958,10 @@ async function replayTo(ws: Bun.ServerWebSocket<WsData>, manager: SessionManager
     const questions = runner.getPendingQuestions()
     if (questions.length > 0) {
       safeSend(ws, JSON.stringify({ kind: 'control', type: 'ask_user_snapshot', questions }))
+    }
+    const plans = runner.getPendingPlanApprovals()
+    if (plans.length > 0) {
+      safeSend(ws, JSON.stringify({ kind: 'control', type: 'plan_approval_snapshot', plans }))
     }
   }
   safeSend(ws, JSON.stringify({ kind: 'control', type: 'replay_done', lastSeq }))
@@ -841,18 +986,25 @@ async function handleCreateSession(
   req: Request,
   corsHeaders: Record<string, string>,
   mgr: SessionManager,
+  h5HomeDir?: string,
 ): Promise<Response> {
   try {
     const body = (await req.json()) as {
       cwd: string
-      provider: ProviderConfig
+      provider?: ProviderConfig
+      providerCardId?: string
       systemPrompt?: string
       model?: string
       sessionId?: string
       permissionMode?: import('../permissions/mode.js').PermissionMode
     }
-    if (!body.cwd || !body.provider) {
-      return json({ error: 'cwd 和 provider 必填' }, 400, corsHeaders)
+    let resolvedProvider = body.provider
+    if (!resolvedProvider || (!resolvedProvider.apiKey && body.providerCardId)) {
+      const fromCatalog = resolveProviderByCardId(body.providerCardId, body.model, h5HomeDir)
+      if (fromCatalog) resolvedProvider = fromCatalog
+    }
+    if (!body.cwd || !resolvedProvider) {
+      return json({ error: 'cwd 和供应商配置必填（请先在电脑端配置至少一个模型供应商）' }, 400, corsHeaders)
     }
     if (body.sessionId !== undefined && !isValidSessionId(body.sessionId)) {
       return json({ error: 'sessionId 格式非法' }, 400, corsHeaders)
@@ -860,7 +1012,14 @@ async function handleCreateSession(
     if (body.permissionMode !== undefined && !isPermissionMode(body.permissionMode)) {
       return json({ error: `无效的 permissionMode: ${String(body.permissionMode)}` }, 400, corsHeaders)
     }
-    const sessionId = await mgr.createSession(body)
+    const sessionId = await mgr.createSession({
+      cwd: body.cwd,
+      provider: resolvedProvider,
+      systemPrompt: body.systemPrompt,
+      model: body.model,
+      sessionId: body.sessionId,
+      permissionMode: body.permissionMode,
+    })
     return json({ sessionId }, 200, corsHeaders)
   } catch (err) {
     return json({ error: (err as Error).message }, 500, corsHeaders)
@@ -1010,17 +1169,31 @@ if (IS_COMPILED_RUNTIME || import.meta.main) {
   const scheduledService = new ScheduledTaskService(manager)
   scheduledService.start()
   const voiceService = new VoiceService()
-  const server = Bun.serve<WsData>(serverOptions(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService))
+  const built = buildRuntimeContext(AUTH_TOKEN, ALLOWED_ORIGINS, manager, scheduledService, voiceService)
+  const server = Bun.serve<WsData>(built.options)
+
+  // 若用户上次开启了局域网 H5 直连，随 runtime 自动恢复监听（端口冲突不阻断主服务启动）
+  try {
+    const h5Settings = built.h5Access.getSettings()
+    if (h5Settings.enabled) {
+      const lanPort = built.lanServer.start(h5Settings.fixedPort)
+      console.log(`[mutark] LAN H5 server restored on http://0.0.0.0:${lanPort}`)
+    }
+  } catch (err) {
+    console.error('[mutark] 恢复局域网 H5 监听失败:', err)
+  }
 
   console.log(`[mutark] runtime server listening on http://${HOST}:${server.port}`)
   console.log(`[mutark] health: http://${HOST}:${server.port}/health`)
 
-  // 进程信号退出时优雅回收定时任务、MCP 子进程树与托管浏览器
+  // 进程信号退出时优雅回收定时任务、局域网/公网监听、MCP 子进程树与托管浏览器
   let shuttingDown = false
   const handleExitSignal = () => {
     if (shuttingDown) return
     shuttingDown = true
     scheduledService.stop()
+    built.lanServer.stop()
+    built.publicAccess.disable()
     void Promise.allSettled([manager.shutdown(), closeManagedBrowser()]).finally(() => {
       try { server.stop(true) } catch { /* ignore */ }
       process.exit(0)

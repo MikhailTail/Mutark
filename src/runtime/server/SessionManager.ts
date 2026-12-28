@@ -843,6 +843,57 @@ export class SessionManager {
     return this.sessions.get(sessionId)
   }
 
+  /** 汇总全部可见会话的实时活性（供手机端首页「等你决定 / 进行中 / 最近」分组） */
+  getSessionsActivity(): Array<{
+    sessionId: string
+    status: 'waiting' | 'running' | 'idle'
+    waitingKind?: 'permission' | 'question' | 'plan'
+    pendingCount: number
+    runningSince: number | null
+    activeSubagents: number
+    swarmActive: boolean
+  }> {
+    const rows = this.listVisibleSessions()
+    return rows.map(row => {
+      const sid = row.id
+      const runner = this.sessions.get(sid)
+      const orch = this.orchestrators.get(sid)
+      const swarm = this.swarms.get(sid)
+      const perms = runner?.getPendingPermissionRequests().length ?? 0
+      const qs = runner?.getPendingQuestions().length ?? 0
+      const plans = runner?.getPendingPlanApprovals().length ?? 0
+      const pendingCount = perms + qs + plans
+      const waitingKind: 'permission' | 'question' | 'plan' | undefined =
+        perms > 0 ? 'permission' : qs > 0 ? 'question' : plans > 0 ? 'plan' : undefined
+      const running = runner?.isTurnRunning() ?? false
+      const runningSince = runner?.getTurnStartedAt() ?? null
+      const activeSubagents = orch
+        ? orch.listAgents().filter(a => a.status === 'running' || a.status === 'pending').length
+        : 0
+      const swarmActive = swarm ? swarm.active : false
+      const status: 'waiting' | 'running' | 'idle' =
+        pendingCount > 0 ? 'waiting' : running || activeSubagents > 0 ? 'running' : 'idle'
+      return {
+        sessionId: sid,
+        status,
+        ...(waitingKind ? { waitingKind } : {}),
+        pendingCount,
+        runningSince,
+        activeSubagents,
+        swarmActive,
+      }
+    })
+  }
+
+  /** 已知全部项目根目录（供手机端只读目录浏览边界白名单使用） */
+  getKnownProjectRoots(): string[] {
+    const out = new Set<string>()
+    for (const row of this.listVisibleSessions()) {
+      if (row.cwd && row.cwd.trim() && row.cwd !== '.') out.add(row.cwd.trim())
+    }
+    return [...out]
+  }
+
   /** 会话的工作目录（文件树/预览用） */
   getSessionCwd(sessionId: string): string | undefined {
     return this.sessionCwd.get(sessionId)

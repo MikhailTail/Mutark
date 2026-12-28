@@ -12,6 +12,7 @@ import {
   type ProviderInput,
   type ProviderPreset,
 } from '../api/client'
+import { fetchPublicProvidersApi, syncProvidersCatalogApi } from '../api/mobileConnect'
 
 const SETTINGS_KEY = 'mutark.settings.v1'
 const PROVIDERS_KEY = 'mutark.providers.v1'
@@ -219,7 +220,50 @@ export function useMutarkSettings(baseUrl: string) {
       if (provider.apiKey) secrets.__active__ = provider.apiKey
       void window.mutarkHost.saveProviderSecrets(secrets)
     }
-  }, [providersStore, provider.apiKey, vaultReady, vaultEnabled])
+    // 桌面端自动把供应商目录同步给本机 runtime（API Key 服务端加密保存，供手机端免密钥选模型与新建任务）
+    if (baseUrl && window.mutarkHost) {
+      void syncProvidersCatalogApi(baseUrl, {
+        providers: providersStore.providers.map(p => ({ ...p, preserveApiKey: !p.apiKey })),
+        defaultId: providersStore.defaultId,
+      })
+    }
+  }, [baseUrl, providersStore, provider.apiKey, vaultReady, vaultEnabled])
+
+  // 手机浏览器 / H5 模式：从服务端拉取脱敏后的供应商列表（不含 apiKey），支持新建任务与热切换模型
+  useEffect(() => {
+    if (!baseUrl || window.mutarkHost) return
+    let cancelled = false
+    void fetchPublicProvidersApi(baseUrl)
+      .then(cat => {
+        if (cancelled || !cat?.providers?.length) return
+        const mapped: SavedProvider[] = cat.providers.map(p => ({
+          id: p.id,
+          name: p.name,
+          providerId: p.providerId,
+          apiFormat: p.apiFormat,
+          apiKey: '',
+          baseURL: p.baseURL,
+          defaultModel: p.defaultModel,
+          models: p.models,
+          contextWindow: p.contextWindow,
+        }))
+        const def = mapped.find(p => p.id === cat.defaultId) ?? mapped[0]!
+        setProvidersStore({ providers: mapped, defaultId: def.id })
+        setProvider({
+          providerId: def.providerId,
+          apiFormat: def.apiFormat,
+          apiKey: '',
+          baseURL: def.baseURL,
+          defaultModel: def.defaultModel,
+          ...(def.contextWindow ? { contextWindow: def.contextWindow } : {}),
+        })
+        setProviderBaseURL(def.baseURL ?? '')
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [baseUrl])
 
   // 供应商卡片缺模型清单时，后台静默拉取一次（让输入栏「供应商 → 模型」分组自动完整）。
   // 每个卡片每次运行只尝试一次；失败不提示（可在设置页手动点「获取模型」重试）。

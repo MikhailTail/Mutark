@@ -71,6 +71,9 @@ export function createWsHandler(sessionId: string): WsHandler {
           .filter(q => q?.requestId)
           .map(q => ({ requestId: q.requestId, questions: q.questions ?? [] }))
         ss0.replaceQuestions(sessionId, list)
+      } else if (msg.type === 'plan_approval_snapshot' && Array.isArray(msg.plans)) {
+        const first = msg.plans.find(p => p?.requestId && typeof p.plan === 'string')
+        ss0.setPlan(sessionId, first ? { requestId: first.requestId, plan: first.plan } : null)
       }
       return
     }

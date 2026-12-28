@@ -11,12 +11,13 @@
     "build:electron": "bun run scripts/build-electron.ts",
     "build:desktop": "cd desktop && bun run build",
     "build:runtime": "bun run scripts/build-runtime.ts",
+    "prepare:cloudflared": "bun run scripts/prepare-cloudflared.ts",
     "build": "bun run build:icon && bun run build:electron && bun run build:desktop",
     "start": "bun run build && electron .",
     "dev:desktop": "cd desktop && bun run dev",
     "typecheck": "tsc --noEmit && cd desktop && ./node_modules/.bin/tsc --noEmit",
     "test": "bun test",
-    "dist:win": "bun run build && bun run build:runtime && electron-builder --win --config"
+    "dist:win": "bun run prepare:cloudflared && bun run build && bun run build:runtime && electron-builder --win --config"
   },
   "build": {
     "appId": "com.mutark.app",
@@ -38,6 +39,14 @@
         "from": "dist-runtime",
         "to": ".",
         "filter": ["mutark-runtime.exe"]
+      },
+      {
+        "from": "dist-runtime/cloudflared",
+        "to": "cloudflared"
+      },
+      {
+        "from": "desktop/dist",
+        "to": "h5-dist"
       },
       {
         "from": "builtin-plugins",

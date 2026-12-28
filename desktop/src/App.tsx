@@ -11,6 +11,8 @@ import { memo, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   createSession,
   forkSessionApi,
+  getRuntimeBaseUrl,
+  getRuntimeToken,
   uploadAttachmentFile,
   searchWorkspaceFiles,
   type ProviderInput,
@@ -20,6 +22,12 @@ import {
   setRuntimeBaseUrl,
   setRuntimeToken,
 } from './api/client'
+import {
+  h5AccessApi,
+  publicAccessApi,
+  type DesktopPublicAccessConfiguration,
+  type DesktopPublicAccessStatus,
+} from './api/mobileConnect'
 import { SessionSocket } from './api/websocket'
 import { createWsHandler, type WsHandler } from './api/wsDispatcher'
 import { useMutarkSettings } from './hooks/useMutarkSettings'
@@ -54,7 +62,7 @@ import { useComposerDictation } from './features/voiceInput/useComposerDictation
 import { VoiceInputButton } from './features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
 import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
-import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, FileIcon } from './components/icons'
+import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
@@ -95,6 +103,14 @@ declare global {
       setCloseAction?: (action: 'tray' | 'quit') => Promise<boolean>
       loadProviderSecrets?: () => Promise<Record<string, string> | null>
       saveProviderSecrets?: (secrets: Record<string, string>) => Promise<boolean>
+      publicAccess?: {
+        getStatus: () => Promise<DesktopPublicAccessStatus>
+        configure: (config: DesktopPublicAccessConfiguration) => Promise<DesktopPublicAccessStatus>
+        start: (consentVersion: number) => Promise<DesktopPublicAccessStatus>
+        stop: () => Promise<DesktopPublicAccessStatus>
+        setAutoStart: (enabled: boolean) => Promise<DesktopPublicAccessStatus>
+        setKeepAwake: (enabled: boolean) => Promise<DesktopPublicAccessStatus>
+      }
       winMinimize?: () => Promise<void>
       winToggleMaximize?: () => Promise<boolean>
       winClose?: () => Promise<void>
@@ -268,6 +284,43 @@ export function App() {
   const enabledScheduledCount = useScheduledStore(s => s.tasks.filter(t => t.enabled).length)
   useEffect(() => {
     if (baseUrl) void useScheduledStore.getState().load(baseUrl)
+  }, [baseUrl, runtimeToken])
+  /** 侧栏「手机连接」实时指示灯（pending 待审批优先，其次 online 在线） */
+  const [mobileConnectIndicator, setMobileConnectIndicator] = useState<'online' | 'pending' | null>(null)
+  useEffect(() => {
+    if (!baseUrl || !window.mutarkHost) {
+      setMobileConnectIndicator(null)
+      return
+    }
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const [desktopPa, serverPa, lan] = await Promise.all([
+          window.mutarkHost?.publicAccess?.getStatus?.().catch(() => null) ?? Promise.resolve(null),
+          publicAccessApi.get(baseUrl).catch(() => null),
+          h5AccessApi.get(baseUrl).catch(() => null),
+        ])
+        if (cancelled) return
+        if ((serverPa?.pending?.length ?? 0) > 0) {
+          setMobileConnectIndicator('pending')
+        } else if (
+          desktopPa?.state === 'online' ||
+          (lan?.settings?.enabled && lan?.diagnostics?.lanListening)
+        ) {
+          setMobileConnectIndicator('online')
+        } else {
+          setMobileConnectIndicator(null)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 4000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
   }, [baseUrl, runtimeToken])
   const openScheduled = () => {
     setSettingsActive(false)
@@ -517,8 +570,9 @@ export function App() {
         void window.mutarkHost.getHome().then(h => setCwd(h))
       }
     } else {
-      const envUrl = (window as any).__MUTARK_RUNTIME_URL__
-      setBaseUrl(envUrl || 'http://127.0.0.1:39999')
+      const tok = getRuntimeToken()
+      if (tok) setRuntimeTokenState(tok)
+      setBaseUrl(getRuntimeBaseUrl())
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -673,7 +727,12 @@ export function App() {
       const prov: ProviderInput = {
         ...(!welcomeModel && baseURL.trim() ? { ...base, baseURL: baseURL.trim() } : base),
       }
-      const sessionId = await createSession(baseUrl, { cwd: workDir, provider: prov, permissionMode })
+      const sessionId = await createSession(baseUrl, {
+        cwd: workDir,
+        provider: prov,
+        ...(card && !card.apiKey ? { providerCardId: card.id } : {}),
+        permissionMode,
+      })
       setWelcomeModel(null)
       attachSocket(sessionId, `对话 ${useSessionStore.getState().tabs.length + 1}`, prov.defaultModel, card?.id)
       // 欢迎页发起的首条消息：连接完成后自动发送
@@ -707,7 +766,8 @@ export function App() {
   const newProject = async () => {
     // 仅在「真正缺少配置」时引导去设置；已配置好但当前没有活跃 tab（connected=false）时
     // 不应跳设置，直接选文件夹新建。
-    if (!baseUrl || !provider.apiKey) {
+    const hasUsableProvider = Boolean(provider.apiKey || (!isElectron && providers.some(p => p.defaultModel)))
+    if (!baseUrl || !hasUsableProvider) {
       openSettings()
       return
     }
@@ -979,6 +1039,7 @@ export function App() {
       sock?.send({
         type: 'set_model',
         model: trimmed,
+        ...(card ? { providerCardId: card.id } : {}),
         ...(provPayload ? { provider: provPayload } : {}),
       })
     }
@@ -1570,6 +1631,8 @@ export function App() {
           scheduledActive={scheduledActive}
           onOpenScheduled={openScheduled}
           enabledScheduledCount={enabledScheduledCount}
+          onOpenMobileConnect={isElectron ? () => openSettings('mobile') : undefined}
+          mobileConnectIndicator={mobileConnectIndicator}
           version={appVersion}
           width={sidebarWidth}
           onResizeWidth={setSidebarWidth}
@@ -1609,7 +1672,7 @@ export function App() {
             <button className="sidebar-expand" onClick={() => setSidebarCollapsed(false)} title="展开侧边栏">
               ›
             </button>
-            <button className="sidebar-rail-btn" onClick={() => { setScheduledActive(false); void connect() }} title="新建对话" disabled={!baseUrl || !provider.apiKey}>
+            <button className="sidebar-rail-btn" onClick={() => { setScheduledActive(false); void connect() }} title="新建对话" disabled={!baseUrl || !(provider.apiKey || (!isElectron && providers.some(p => p.defaultModel)))}>
               ＋
             </button>
             <button
@@ -1619,6 +1682,15 @@ export function App() {
             >
               <IconClock size={15} />
             </button>
+            {isElectron && (
+              <button
+                className="sidebar-rail-btn"
+                onClick={() => openSettings('mobile')}
+                title="手机连接"
+              >
+                <IconSmartphone size={15} />
+              </button>
+            )}
             <button className="sidebar-rail-btn" onClick={() => openSettings()} title="设置">
               ⚙
             </button>
@@ -1816,7 +1888,8 @@ export function App() {
                 if (payload.text.trim() || (payload.attachments && payload.attachments.length > 0)) {
                   pendingFirstMessage.current = payload
                 }
-                void (baseUrl && provider.apiKey ? connect() : Promise.resolve(openSettings()))
+                const canStart = Boolean(baseUrl && (provider.apiKey || (!isElectron && providers.some(p => p.defaultModel))))
+                void (canStart ? connect() : Promise.resolve(openSettings()))
               }}
               modelChoices={availableModels}
               activeModel={welcomeModel ?? provider.defaultModel}

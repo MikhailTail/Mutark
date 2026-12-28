@@ -21,6 +21,7 @@ import {
   IconFork,
   IconNewChat,
   IconPin,
+  IconSmartphone,
   IconTrash,
   IconUndo,
 } from '../../components/icons'
@@ -49,6 +50,10 @@ interface Props {
   onOpenScheduled?: () => void
   /** 已启用的定时任务数量（用于徽章提示） */
   enabledScheduledCount?: number
+  /** 打开「手机连接」设置 */
+  onOpenMobileConnect?: () => void
+  /** 手机连接实时状态指示（在线/待审批） */
+  mobileConnectIndicator?: 'online' | 'pending' | null
   /** 应用版本号 */
   version?: string
   /** 侧栏宽度（可拖拽） */
@@ -112,6 +117,8 @@ export function ProjectSidebar({
   scheduledActive,
   onOpenScheduled,
   enabledScheduledCount,
+  onOpenMobileConnect,
+  mobileConnectIndicator,
   version,
   width,
   onResizeWidth,
@@ -407,23 +414,44 @@ export function ProjectSidebar({
         </div>
       </div>
 
-      {/* 左侧栏上部固定入口：定时任务（参考 cc-haha 布局） */}
-      {onOpenScheduled && (
+      {/* 左侧栏上部固定入口：定时任务 + 手机连接（参考 cc-haha 布局） */}
+      {(onOpenScheduled || onOpenMobileConnect) && (
         <div className="sidebar-nav-section">
-          <button
-            type="button"
-            className={`sidebar-nav-item ${scheduledActive ? 'active' : ''}`}
-            onClick={onOpenScheduled}
-            title="定时任务"
-          >
-            <span className="sidebar-nav-icon">
-              <IconClock size={15} />
-            </span>
-            <span className="sidebar-nav-label">定时任务</span>
-            {enabledScheduledCount != null && enabledScheduledCount > 0 && (
-              <span className="sidebar-nav-badge">{enabledScheduledCount}</span>
-            )}
-          </button>
+          {onOpenScheduled && (
+            <button
+              type="button"
+              className={`sidebar-nav-item ${scheduledActive ? 'active' : ''}`}
+              onClick={onOpenScheduled}
+              title="定时任务"
+            >
+              <span className="sidebar-nav-icon">
+                <IconClock size={15} />
+              </span>
+              <span className="sidebar-nav-label">定时任务</span>
+              {enabledScheduledCount != null && enabledScheduledCount > 0 && (
+                <span className="sidebar-nav-badge">{enabledScheduledCount}</span>
+              )}
+            </button>
+          )}
+          {onOpenMobileConnect && (
+            <button
+              type="button"
+              className="sidebar-nav-item"
+              onClick={onOpenMobileConnect}
+              title="手机连接（同一 Wi-Fi / Cloudflare 外出连接）"
+            >
+              <span className="sidebar-nav-icon">
+                <IconSmartphone size={15} />
+              </span>
+              <span className="sidebar-nav-label">手机连接</span>
+              {mobileConnectIndicator && (
+                <span
+                  className={`sidebar-nav-dot ${mobileConnectIndicator}`}
+                  title={mobileConnectIndicator === 'pending' ? '有手机正在等待配对批准' : '手机连接在线'}
+                />
+              )}
+            </button>
+          )}
         </div>
       )}
 
