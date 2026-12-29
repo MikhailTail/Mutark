@@ -180,6 +180,44 @@ describe('H18: SessionSocket 稳定性与端口热切换', () => {
 
     sock.close()
   })
+
+  test('公网无痕浏览 WS 票据换取：自动附加 wsTicket、新流就绪补发首条消息、401 立刻转 pairing_required', async () => {
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
+    let ticketCalls = 0
+    const sock = new SessionSocket('https://demo.trycloudflare.com', 's-incognito', () => {}, '', {
+      resumable: true,
+      resolveWsTicket: async () => {
+        ticketCalls++
+        if (ticketCalls === 1) return 'wst_one_time_ticket_123'
+        const err = new Error('Device pairing required') as Error & { status?: number }
+        err.status = 401
+        throw err
+      },
+    })
+
+    // 建连并立即入队首条消息（模拟新建任务）
+    sock.connect()
+    sock.send({ type: 'user_message', text: 'hello from private mode' })
+    await new Promise(r => setTimeout(r, 20))
+
+    expect(MockWebSocket.instances.length).toBe(1)
+    const ws1 = MockWebSocket.instances[0]!
+    expect(ws1.url).toContain('wsTicket=wst_one_time_ticket_123')
+
+    // 握手完成收到 stream_attached(reason='new') 后，自动补发握手前入队的首条消息
+    ws1.open()
+    ws1.triggerMessage({ kind: 'control', type: 'stream_attached', resumed: false, reason: 'new', epoch: 'ep-priv', stream: 'st-priv' })
+    expect(sock.getState()).toBe('ready')
+    expect(ws1.sent.some(raw => raw.includes('hello from private mode'))).toBe(true)
+
+    // 若后续重连换票收到 401，立即进入 pairing_required（不再死循环重连）
+    sock.forceReconnect()
+    await new Promise(r => setTimeout(r, 20))
+    expect(sock.getState()).toBe('pairing_required')
+    expect(MockWebSocket.instances.length).toBe(1)
+
+    sock.close()
+  })
 })
 
 describe('H18/H19: wsDispatcher 生命周期与多并发审批队列', () => {

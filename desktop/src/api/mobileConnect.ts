@@ -351,9 +351,9 @@ export class RemoteApiError extends Error {
   }
 }
 
-async function remoteRequest<T>(subPath: string, body?: unknown): Promise<T> {
+async function remoteRequest<T>(subPath: string, body?: unknown, timeoutMs = 15_000): Promise<T> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15_000)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const res = await fetch(`/api/public-access/${subPath}`, {
       signal: controller.signal,
@@ -388,6 +388,9 @@ export const remoteAccessApi = {
       claimSecret,
       ...(os ? { os } : {}),
     }),
+  /** 换取 30 秒一次性 WS 票据，绕过 iOS Safari / 手机无痕浏览 WebSocket 丢 Cookie 缺陷 */
+  wsTicket: (sessionId?: string) =>
+    remoteRequest<{ ticket: string; expiresAt: number }>('ws-ticket', sessionId ? { sessionId } : {}, 8_000),
 }
 
 // ---------------------------------------------------------------------------

@@ -68,23 +68,43 @@ function normalizeToken(raw: string | null | undefined): string | null {
   return trimmed ? trimmed : null
 }
 
+/** 无痕浏览禁用 localStorage 时的内存兜底凭据 */
+let memoryH5Connection: { serverUrl: string | null; token: string | null } = { serverUrl: null, token: null }
+
 export function readStoredH5Connection(): { serverUrl: string | null; token: string | null } {
   if (typeof window === 'undefined') return { serverUrl: null, token: null }
   try {
-    return {
-      serverUrl: normalizeUrl(window.localStorage.getItem(H5_SERVER_URL_KEY)),
-      token: normalizeToken(window.localStorage.getItem(H5_TOKEN_KEY)),
-    }
+    const lsUrl = normalizeUrl(window.localStorage.getItem(H5_SERVER_URL_KEY))
+    const lsTok = normalizeToken(window.localStorage.getItem(H5_TOKEN_KEY))
+    if (lsUrl && lsTok) return { serverUrl: lsUrl, token: lsTok }
   } catch {
-    return { serverUrl: null, token: null }
+    /* 无痕模式可能禁用 localStorage */
   }
+  try {
+    const ssUrl = normalizeUrl(window.sessionStorage.getItem(H5_SERVER_URL_KEY))
+    const ssTok = normalizeToken(window.sessionStorage.getItem(H5_TOKEN_KEY))
+    if (ssUrl && ssTok) return { serverUrl: ssUrl, token: ssTok }
+  } catch {
+    /* ignore */
+  }
+  if (memoryH5Connection.serverUrl && memoryH5Connection.token) {
+    return { ...memoryH5Connection }
+  }
+  return { serverUrl: null, token: null }
 }
 
 export function clearStoredH5Connection(): void {
+  memoryH5Connection = { serverUrl: null, token: null }
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(H5_SERVER_URL_KEY)
       window.localStorage.removeItem(H5_TOKEN_KEY)
+    } catch {
+      /* ignore */
+    }
+    try {
+      window.sessionStorage.removeItem(H5_SERVER_URL_KEY)
+      window.sessionStorage.removeItem(H5_TOKEN_KEY)
     } catch {
       /* ignore */
     }
@@ -97,14 +117,21 @@ export function rememberVerifiedH5Connection(serverUrl: string, token: string): 
   const normUrl = normalizeUrl(serverUrl) ?? serverUrl.replace(/\/+$/, '')
   const normToken = normalizeToken(token)
   if (!normToken) return
+  memoryH5Connection = { serverUrl: normUrl, token: normToken }
   try {
-    if (readStoredH5Connection().serverUrl !== normUrl) {
+    if (normalizeUrl(window.localStorage.getItem(H5_SERVER_URL_KEY)) !== normUrl) {
       window.localStorage.removeItem(H5_TOKEN_KEY)
     }
     window.localStorage.setItem(H5_SERVER_URL_KEY, normUrl)
     window.localStorage.setItem(H5_TOKEN_KEY, normToken)
   } catch {
-    /* 私密模式允许仅在内存中继续使用 */
+    /* 私密模式允许回退 sessionStorage / 内存继续使用 */
+  }
+  try {
+    window.sessionStorage.setItem(H5_SERVER_URL_KEY, normUrl)
+    window.sessionStorage.setItem(H5_TOKEN_KEY, normToken)
+  } catch {
+    /* ignore */
   }
   setRuntimeBaseUrl(normUrl)
   setRuntimeToken(normToken)
@@ -120,9 +147,13 @@ export function isLanPairingPath(): boolean {
 }
 
 function forgetRejectedToken(serverUrl: string, token: string): void {
+  if (memoryH5Connection.serverUrl === serverUrl && memoryH5Connection.token === token) {
+    memoryH5Connection = { serverUrl: null, token: null }
+  }
   const stored = readStoredH5Connection()
   if (stored.serverUrl === serverUrl && stored.token === token) {
     try { window.localStorage.removeItem(H5_TOKEN_KEY) } catch { /* ignore */ }
+    try { window.sessionStorage.removeItem(H5_TOKEN_KEY) } catch { /* ignore */ }
   }
   setRuntimeToken('')
 }

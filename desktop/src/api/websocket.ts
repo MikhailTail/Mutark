@@ -47,6 +47,8 @@ export type EventHandler = (msg: WsIncoming) => void
 export interface SessionSocketOptions {
   resumable?: boolean
   onConnectionChange?: (state: WsConnectionState, failures: number) => void
+  /** 公网外出模式：建连前通过同源 fetch 换取 30 秒一次性 WS 票据，解决无痕浏览 WS 丢 Cookie 问题 */
+  resolveWsTicket?: () => Promise<string | null>
 }
 
 const MAX_OFFLINE_QUEUE = 100
@@ -109,8 +111,11 @@ export class SessionSocket {
   private failures = 0
   private lastMessageAt = 0
   private pendingFreshRestart = false
+  private connectEpoch = 0
+  private openingTicket = false
   private readonly resumable: boolean
   private readonly onConnectionChange?: (state: WsConnectionState, failures: number) => void
+  private readonly resolveWsTicket?: () => Promise<string | null>
 
   // 可续传状态
   private streamId = ''
@@ -129,6 +134,7 @@ export class SessionSocket {
   ) {
     this.resumable = options.resumable === true
     this.onConnectionChange = options.onConnectionChange
+    this.resolveWsTicket = options.resolveWsTicket
     if (this.resumable) this.streamId = generateStreamId()
   }
 
@@ -156,12 +162,12 @@ export class SessionSocket {
     this.connect()
   }
 
-  /** 手机回到前台时温和探活：不打断正在握手中的连接；刚收到数据时直接跳过；否则发 ping 等待 8s */
+  /** 手机回到前台时温和探活：不打断正在握手/换票中的连接；刚收到数据时直接跳过；否则发 ping 等待 8s */
   probeOrResume(): void {
     if (this.closedByUser || this.connectionState === 'pairing_required') return
     const ws = this.ws
-    if (ws && ws.readyState === WebSocket.CONNECTING) {
-      // 正在 Cloudflare 握手途中，绝不粗暴打断重来（由 handshakeTimer 兜底防僵死）
+    if (this.openingTicket || (ws && ws.readyState === WebSocket.CONNECTING)) {
+      // 正在换取票据或 Cloudflare 握手途中，绝不粗暴打断重来（由 handshakeTimer 兜底防僵死）
       return
     }
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -202,6 +208,8 @@ export class SessionSocket {
   connect(): void {
     this.closedByUser = false
     this.pendingFreshRestart = false
+    const epoch = ++this.connectEpoch
+    this.openingTicket = false
     this.clearReconnectTimer()
     this.clearHandshakeTimer()
     this.stopHeartbeat()
@@ -214,9 +222,41 @@ export class SessionSocket {
     const isResumeAttempt = this.resumable && Boolean(this.streamEpoch)
     this.setState(isResumeAttempt ? 'resuming' : this.failures > 0 ? 'reconnecting' : 'connecting')
 
+    if (this.resolveWsTicket) {
+      void this.openWithTicket(epoch)
+      return
+    }
+    this.openWebSocket(epoch)
+  }
+
+  private async openWithTicket(epoch: number): Promise<void> {
+    this.openingTicket = true
+    try {
+      const ticket = await this.resolveWsTicket!()
+      if (this.closedByUser || epoch !== this.connectEpoch) return
+      this.openingTicket = false
+      this.openWebSocket(epoch, ticket ?? undefined)
+    } catch (err) {
+      if (this.closedByUser || epoch !== this.connectEpoch) return
+      this.openingTicket = false
+      const status = (err as { status?: number } | null)?.status
+      if (status === 401) {
+        this.setState('pairing_required')
+        return
+      }
+      this.failures++
+      this.setState('reconnecting')
+      this.onConnectionChange?.('reconnecting', this.failures)
+      this.scheduleReconnect()
+    }
+  }
+
+  private openWebSocket(epoch: number, wsTicket?: string): void {
+    if (this.closedByUser || epoch !== this.connectEpoch) return
     const wsUrl = buildWsUrl(this.baseUrl, this.sessionId, {
       lastSeq: this.lastSeq,
       token: this.token || undefined,
+      wsTicket: wsTicket || undefined,
       ...(this.resumable
         ? {
             stream: this.streamId,
@@ -307,6 +347,16 @@ export class SessionSocket {
           this.reconnectDelay = 1000
           this.streamEpoch = msg.epoch
           this.setState('ready')
+          // 新流就绪时补发握手期间入队的未发送指令（例如新建任务首条消息）
+          for (const item of [...this.outbox]) {
+            if (item.resends > 0) continue
+            item.resends++
+            try {
+              ws.send(JSON.stringify({ cseq: item.cseq, ...item.payload }))
+            } catch {
+              break
+            }
+          }
           this.flushPlainQueue(ws)
         } else {
           // 续传窗口过期/重启换 epoch/断层：不依赖 Cloudflare 是否透传 4001 close code，立即重置并以新流冷同步重连
@@ -392,7 +442,7 @@ export class SessionSocket {
         const wire = JSON.stringify({ cseq, ...payload })
         this.outbox.push({ cseq, payload, resends: 0 })
         if (this.outbox.length > MAX_OFFLINE_QUEUE) this.outbox.shift()
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN && this.connectionState === 'ready') {
           try {
             this.ws.send(wire)
             return
@@ -418,6 +468,8 @@ export class SessionSocket {
 
   close(): void {
     this.closedByUser = true
+    this.connectEpoch++
+    this.openingTicket = false
     this.clearReconnectTimer()
     this.clearHandshakeTimer()
     this.stopHeartbeat()

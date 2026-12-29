@@ -657,7 +657,7 @@ describe('PublicAccessServer — 公网网关配对全流程、Cookie/Native Bea
       expect(setCookie).toContain('__Host-mutark-remote=')
       expect(setCookie).toContain('HttpOnly')
       expect(setCookie).toContain('Secure')
-      expect(setCookie).toContain('SameSite=Strict')
+      expect(setCookie).toContain('SameSite=Lax')
       const cookiePair = setCookie.split(';')[0]!
 
       // 7. 已配对浏览器访问白名单放行、实时在线状态为 true、携带 IP/OS、访问敏感接口 403
@@ -958,8 +958,13 @@ describe('移动端布局判定、只读目录浏览与随包 cloudflared 定位
     expect(mobileCss).toContain('-webkit-text-size-adjust: 100%')
     expect(mobileCss).toContain('.m-scroll-latest-btn')
     expect(mobileCss).toContain('[data-theme="dark"] .m-scroll-latest-btn')
+    expect(mobileCss).toContain('.m-composer-row textarea::placeholder')
+    expect(mobileCss).toContain('white-space: nowrap')
+    expect(mobileCss).toContain('line-height: 22px')
     expect(mobileShell).toContain('m-scroll-latest-btn')
     expect(mobileShell).toContain('跟随手机')
+    expect(mobileShell).toContain('给 Mutark 发消息…')
+    expect(mobileShell).toContain('remoteAccessApi.wsTicket')
     expect(indexHtml).toContain('prefers-color-scheme: dark')
     expect(indexHtml).toContain('apple-touch-icon')
   })
@@ -1185,6 +1190,115 @@ describe('外出连接稳定性回归 — 隧道探测区分、活跃流量免�
       expect(tunnelStarts).toBeGreaterThanOrEqual(2)
     } finally {
       await mgr.dispose()
+    }
+  })
+
+  test('无痕浏览兼容：POST /api/public-access/ws-ticket 支持无 Cookie WS 升级、单次原子消费、会话绑定与撤销即时作废', async () => {
+    const dir = makeTempDir('mutark-pa-wst-')
+    const distDir = makeTempDir('mutark-pa-wst-dist-')
+    writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>OK</body></html>')
+
+    const pa = new PublicAccessServer({
+      storePath: path.join(dir, 'public-access-devices.json'),
+      staticDistDir: distDir,
+      resolveProxy: async () => ({ proxyUrl: null }),
+      verifyGateway: async () => true,
+      verifyPreviewToken: () => false,
+      handleBusinessRequest: async () => new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } }),
+      websocket: { open() {}, message() {}, close() {} },
+    })
+
+    const ORIGIN = 'https://incognito-test.trycloudflare.com'
+    const enabled = pa.enable(ORIGIN)
+    const base = `http://127.0.0.1:${enabled.port}`
+
+    try {
+      // 1. 浏览器配对并获得 HttpOnly Cookie
+      const pairCodeRes = await pa.control(new Request('http://127.0.0.1/api/public-access/pairing', { method: 'POST', body: '{}' }))
+      const { secret } = (await pairCodeRes.json()) as { secret: string }
+      const pairRes = await fetch(`${base}/api/public-access/pair`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ secret, name: 'Safari Private' }),
+      })
+      const { id, claimSecret } = (await pairRes.json()) as { id: string; claimSecret: string }
+      await pa.control(new Request('http://127.0.0.1/api/public-access/approve', { method: 'POST', body: JSON.stringify({ id }) }))
+      const claimRes = await fetch(`${base}/api/public-access/claim`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ id, claimSecret }),
+      })
+      const cookiePair = (claimRes.headers.get('set-cookie') ?? '').split(';')[0]!
+      expect(cookiePair).toContain('__Host-mutark-remote=')
+
+      // 未鉴权请求 ws-ticket 必须返回 401
+      const unauthTicket = await fetch(`${base}/api/public-access/ws-ticket`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-priv' }),
+      })
+      expect(unauthTicket.status).toBe(401)
+
+      // 2. 通过普通同源 fetch（携带 Cookie）换取 30 秒一次性 WS 票据
+      const ticketRes = await fetch(`${base}/api/public-access/ws-ticket`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Cookie: cookiePair, 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-priv' }),
+      })
+      expect(ticketRes.status).toBe(200)
+      const { ticket } = (await ticketRes.json()) as { ticket: string; expiresAt: number }
+      expect(ticket.startsWith('wst_')).toBe(true)
+
+      // 3. 模拟无痕浏览 WS 握手丢弃 Cookie：不传 Cookie 头，仅带 wsTicket 成功建立 WS
+      const ws = new WebSocket(`ws://127.0.0.1:${enabled.port}/ws/sess-priv?wsTicket=${encodeURIComponent(ticket)}`, {
+        headers: { Origin: ORIGIN },
+      } as unknown as string[])
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('ws-ticket open timeout')), 3000)
+        ws.onopen = () => {
+          clearTimeout(t)
+          resolve()
+        }
+        ws.onerror = () => {
+          clearTimeout(t)
+          reject(new Error('ws-ticket open error'))
+        }
+      })
+      expect(ws.readyState).toBe(WebSocket.OPEN)
+      ws.close()
+
+      // 4. 同一票据不可二次复用（升级请求返回 401）
+      const replayRes = await fetch(`${base}/ws/sess-priv?wsTicket=${encodeURIComponent(ticket)}`, {
+        headers: { Origin: ORIGIN },
+      })
+      expect(replayRes.status).toBe(401)
+
+      // 5. 绑定到 sess-a 的票据用于 sess-b 时被拒并销毁
+      const ticketRes2 = await fetch(`${base}/api/public-access/ws-ticket`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Cookie: cookiePair, 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-a' }),
+      })
+      const { ticket: ticket2 } = (await ticketRes2.json()) as { ticket: string }
+      const wrongSidRes = await fetch(`${base}/ws/sess-b?wsTicket=${encodeURIComponent(ticket2)}`, {
+        headers: { Origin: ORIGIN },
+      })
+      expect(wrongSidRes.status).toBe(401)
+
+      // 6. 撤销设备立即作废未消费票据
+      const ticketRes3 = await fetch(`${base}/api/public-access/ws-ticket`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Cookie: cookiePair, 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-c' }),
+      })
+      const { ticket: ticket3 } = (await ticketRes3.json()) as { ticket: string }
+      await pa.control(new Request('http://127.0.0.1/api/public-access/revoke', { method: 'POST', body: JSON.stringify({ id }) }))
+      const afterRevokeRes = await fetch(`${base}/ws/sess-c?wsTicket=${encodeURIComponent(ticket3)}`, {
+        headers: { Origin: ORIGIN },
+      })
+      expect(afterRevokeRes.status).toBe(401)
+    } finally {
+      pa.disable()
     }
   })
 })

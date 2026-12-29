@@ -70,6 +70,14 @@ export function RemoteAccessGate({ children }: { children: ReactNode }) {
         if (!active) return
         if (res.status === 'approved') {
           setClaim(null)
+          // 立即确认浏览器实际接受并回传了安全 Cookie，避免「阻止所有 Cookie」的无痕窗口误入主页后死循环断连
+          const verified = await remoteAccessApi.session().catch(() => null)
+          if (!active) return
+          if (verified && !verified.authenticated) {
+            setErrDetail('当前浏览器的无痕/隐私设置阻止了 Cookie 保存，无法维持安全会话。请关闭「阻止所有 Cookie」或改用普通浏览标签页重新扫码。')
+            setState('unpaired')
+            return
+          }
           setState('ready')
         } else if (res.status === 'rejected') {
           setClaim(null)

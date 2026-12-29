@@ -13,7 +13,7 @@
  *   - 零 API Key 落地：新建任务与切模型均仅传 `providerCardId`，由电脑端服务端解析真实密钥。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   createSession,
   fetchFile,
@@ -26,6 +26,7 @@ import {
 import {
   fetchPublicProvidersApi,
   fetchSessionsActivityApi,
+  remoteAccessApi,
   type PublicProviderCard,
   type SessionActivityItem,
 } from '../../api/mobileConnect'
@@ -301,6 +302,8 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
         handlersRef.current.set(sessionId, handler)
         sock = new SessionSocket(baseUrl, sessionId, handler, token, {
           resumable: true,
+          resolveWsTicket:
+            mode === 'remote-public' ? () => remoteAccessApi.wsTicket(sessionId).then(r => r.ticket) : undefined,
           onConnectionChange: (st, failCount) => {
             if (useSessionStore.getState().activeId === sessionId) {
               setWsState(st)
@@ -345,6 +348,8 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
       handlersRef.current.set(sessionId, handler)
       const sock = new SessionSocket(baseUrl, sessionId, handler, token, {
         resumable: true,
+        resolveWsTicket:
+          mode === 'remote-public' ? () => remoteAccessApi.wsTicket(sessionId).then(r => r.ticket) : undefined,
         onConnectionChange: (st, failCount) => {
           if (useSessionStore.getState().activeId === sessionId) {
             setWsState(st)
@@ -869,6 +874,21 @@ function MobileChatView({
     onChange: setInput,
   })
 
+  // 输入框随内容自动增高（单行锁死 40px 与左右按钮齐平，避免占位文字换行溢出到底部）
+  useLayoutEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    if (!input) {
+      el.style.height = '40px'
+      el.style.overflowY = 'hidden'
+      return
+    }
+    el.style.height = '40px'
+    const next = Math.min(120, Math.max(40, el.scrollHeight))
+    el.style.height = `${next}px`
+    el.style.overflowY = el.scrollHeight > 120 ? 'auto' : 'hidden'
+  }, [input])
+
   useEffect(() => {
     setCurrentModel(sessionRow?.model || '')
     setCurrentPermMode(sessionRow?.permissionMode || 'default')
@@ -1248,7 +1268,7 @@ function MobileChatView({
               <textarea
                 ref={composerRef}
                 rows={1}
-                placeholder={isRunning ? '追加一条消息（本轮结束后自动发送）…' : '给电脑上的 Mutark 发指令…'}
+                placeholder={isRunning ? '追加消息…' : '给 Mutark 发消息…'}
                 value={input}
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={e => {

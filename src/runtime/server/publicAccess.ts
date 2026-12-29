@@ -23,7 +23,9 @@ import { handleStaticH5Request } from './staticH5.js'
 const PREFIX = '/api/public-access'
 const COOKIE = '__Host-mutark-remote'
 const NATIVE_TOKEN_PREFIX = 'native_'
+const WS_TICKET_PREFIX = 'wst_'
 const PAIR_TTL_MS = 5 * 60_000
+const WS_TICKET_TTL_MS = 30_000
 const SESSION_TTL_MS = 30 * 24 * 60 * 60_000
 const ONLINE_IDLE_MS = 45_000
 
@@ -202,6 +204,7 @@ export class PublicAccessServer {
   private loaded = false
   private pairing: { hash: string; expiresAt: number } | null = null
   private pending = new Map<string, PendingPair>()
+  private wsTickets = new Map<string, { deviceId: string; sessionId: string | null; expiresAt: number }>()
   private sockets = new Set<ServerWebSocket<RemoteSocketData>>()
   private lastSeenAt = new Map<string, number>()
   private clientMeta = new Map<string, ClientMeta>()
@@ -279,12 +282,14 @@ export class PublicAccessServer {
     const now = this.now()
     for (const [k, r] of this.rates) if (now - r.start >= 60_000) this.rates.delete(k)
     for (const [id, p] of this.pending) if (p.expiresAt <= now) this.pending.delete(id)
+    for (const [h, t] of this.wsTickets) if (t.expiresAt <= now) this.wsTickets.delete(h)
     const before = this.stored.devices
     this.stored.devices = before.filter(d => d.expiresAt > now)
     for (const d of before) {
       if (!this.stored.devices.includes(d)) {
         this.lastSeenAt.delete(d.id)
         this.clientMeta.delete(d.id)
+        this.revokeDeviceTickets(d.id)
         this.deps.terminateDeviceStreams?.(d.id)
       }
     }
@@ -293,6 +298,49 @@ export class PublicAccessServer {
         this.closeTerminal(ws, 1008, 'Remote access revoked')
       }
     }
+  }
+
+  private revokeDeviceTickets(deviceId: string) {
+    for (const [h, t] of this.wsTickets) {
+      if (t.deviceId === deviceId) this.wsTickets.delete(h)
+    }
+  }
+
+  private issueWsTicket(deviceId: string, sessionId: string | null): { ticket: string; expiresAt: number } {
+    const now = this.now()
+    for (const [h, t] of this.wsTickets) if (t.expiresAt <= now) this.wsTickets.delete(h)
+    while (this.wsTickets.size >= 64) {
+      const oldestKey = this.wsTickets.keys().next().value
+      if (!oldestKey) break
+      this.wsTickets.delete(oldestKey)
+    }
+    const ticket = `${WS_TICKET_PREFIX}${randomSecret()}`
+    const expiresAt = now + WS_TICKET_TTL_MS
+    this.wsTickets.set(sha256Hex(ticket), { deviceId, sessionId, expiresAt })
+    return { ticket, expiresAt }
+  }
+
+  private discardWsTicket(ticket: string | null | undefined) {
+    if (!ticket || !ticket.startsWith(WS_TICKET_PREFIX) || ticket.length > 128) return
+    this.wsTickets.delete(sha256Hex(ticket))
+  }
+
+  private consumeWsTicket(ticket: string, sessionId: string, meta?: ClientMeta): PairedDevice | undefined {
+    if (!this.server || !ticket.startsWith(WS_TICKET_PREFIX) || ticket.length > 128) return undefined
+    const h = sha256Hex(ticket)
+    const entry = this.wsTickets.get(h)
+    if (!entry) return undefined
+    // 一次性票据：命中即原子销毁，绝不二次复用
+    this.wsTickets.delete(h)
+    const now = this.now()
+    if (entry.expiresAt <= now) return undefined
+    if (entry.sessionId && entry.sessionId !== sessionId) return undefined
+    const matched = this.stored.devices.find(d => d.id === entry.deviceId && d.expiresAt > now)
+    if (matched) {
+      this.lastSeenAt.set(matched.id, now)
+      if (meta) this.recordClientMeta(matched.id, meta)
+    }
+    return matched
   }
 
   private closeTerminal(ws: ServerWebSocket<RemoteSocketData>, code: number, reason: string) {
@@ -361,6 +409,7 @@ export class PublicAccessServer {
     }
     if (this.publicUrl && this.publicUrl !== url.origin) {
       this.pending.clear()
+      this.wsTickets.clear()
       this.pairing = null
       for (const ws of [...this.sockets]) this.closeTerminal(ws, 1008, 'Remote origin changed')
       this.terminateAllStreams()
@@ -453,6 +502,7 @@ export class PublicAccessServer {
     this.gatewayId = null
     this.pairing = null
     this.pending.clear()
+    this.wsTickets.clear()
     this.rates.clear()
     if (this.timer) clearInterval(this.timer)
     this.timer = null
@@ -540,6 +590,7 @@ export class PublicAccessServer {
         if (id) {
           this.lastSeenAt.delete(id)
           this.clientMeta.delete(id)
+          this.revokeDeviceTickets(id)
           this.deps.terminateDeviceStreams?.(id)
         }
         this.prune()
@@ -590,6 +641,20 @@ export class PublicAccessServer {
       const reqMeta = extractClientMeta(request, directIp, { trustProxyHeaders: true })
 
       const route = url.pathname.split('/').filter(Boolean).join('/')
+      if (route === 'api/public-access/ws-ticket' && request.method === 'POST') {
+        const device = this.deviceFor(request, reqMeta)
+        if (!device) return jsonRes({ error: 'Device pairing required' }, 401)
+        if (!this.rate(`ws-ticket:${device.id}`, 120)) return jsonRes({ error: 'Too many requests' }, 429)
+        const input = await this.readInput(request)
+        let sessionId: string | null = null
+        if (input.sessionId !== undefined && input.sessionId !== null && input.sessionId !== '') {
+          if (typeof input.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(input.sessionId)) {
+            return jsonRes({ error: 'Invalid sessionId' }, 400)
+          }
+          sessionId = input.sessionId
+        }
+        return jsonRes(this.issueWsTicket(device.id, sessionId))
+      }
       if (route.startsWith('api/public-access/')) {
         if (!this.rate('pairing-global', 180)) return jsonRes({ error: 'Too many requests' }, 429)
         if (route === 'api/public-access/session' && request.method === 'GET') {
@@ -677,7 +742,7 @@ export class PublicAccessServer {
               { status: 'approved', expiresAt: device.expiresAt },
               {
                 headers: {
-                  'Set-Cookie': `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${SESSION_TTL_MS / 1000}`,
+                  'Set-Cookie': `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`,
                 },
               },
             ),
@@ -691,7 +756,19 @@ export class PublicAccessServer {
           request.method === 'GET' &&
           url.pathname === '/api/fs/raw' &&
           this.deps.verifyPreviewToken(url.searchParams.get('previewToken') ?? '', url.searchParams.get('sessionId') ?? '')
-        const device = this.deviceFor(request, reqMeta)
+        let device = this.deviceFor(request, reqMeta)
+        let wsSessionId = ''
+        if (firstSeg === 'ws') {
+          const rawSid = url.pathname.split('/')[2] ?? ''
+          try { wsSessionId = decodeURIComponent(rawSid) } catch { wsSessionId = '' }
+          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(wsSessionId)) return jsonRes({ error: 'Invalid sessionId' }, 400)
+          const wsTicket = url.searchParams.get('wsTicket')
+          if (!device && wsTicket) {
+            device = this.consumeWsTicket(wsTicket, wsSessionId, reqMeta)
+          } else if (device && wsTicket) {
+            this.discardWsTicket(wsTicket)
+          }
+        }
         if (!device && !previewOk) return jsonRes({ error: 'Device pairing required' }, 401)
         if (!isPublicBusinessPathAllowed(url, request.method)) {
           return jsonRes({ error: 'Desktop-only capability' }, 403)
@@ -701,15 +778,11 @@ export class PublicAccessServer {
         }
         if (firstSeg === 'ws') {
           if (!device) return jsonRes({ error: 'Device pairing required' }, 401)
-          const rawSid = url.pathname.split('/')[2] ?? ''
-          let sessionId = ''
-          try { sessionId = decodeURIComponent(rawSid) } catch { sessionId = '' }
-          if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return jsonRes({ error: 'Invalid sessionId' }, 400)
           const lastSeq = Number(url.searchParams.get('lastSeq') ?? 0)
           const resume = parseResumeRequest(url.searchParams)
           const upgraded = server.upgrade(request, {
             data: {
-              sessionId,
+              sessionId: wsSessionId,
               lastSeq: Number.isFinite(lastSeq) ? lastSeq : 0,
               ...(resume ? { resume } : {}),
               remoteDeviceId: device.id,
