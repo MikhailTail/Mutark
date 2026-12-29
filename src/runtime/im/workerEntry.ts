@@ -15,6 +15,7 @@ import { runWechatAdapter } from './platforms/wechat.js'
 import { runTelegramAdapter } from './platforms/telegram.js'
 import { runSlackAdapter } from './platforms/slack.js'
 import { runQqAdapter } from './platforms/qq.js'
+import { runMuseAdapter } from './platforms/muse.js'
 
 export function parseImAdapterArg(argv: string[]): ImPlatform | null {
   const idx = argv.indexOf('--im-adapter')
@@ -97,6 +98,9 @@ export async function runImAdapterWorker(platform: ImPlatform): Promise<void> {
         break
       case 'qq':
         shutdownFn = await runQqAdapter({ ...common, config: config.qq! })
+        break
+      case 'muse':
+        shutdownFn = await runMuseAdapter({ ...common, config: config.muse! })
         break
     }
   } catch (err) {

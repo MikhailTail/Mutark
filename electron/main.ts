@@ -209,6 +209,8 @@ function startRuntime(): Promise<string> {
       MUTARK_H5_DIST_DIR: app.isPackaged
         ? join(process.resourcesPath, 'h5-dist')
         : resolve(app.getAppPath(), 'desktop', 'dist'),
+      // 打包态资源目录（供 runtime 内 IM 适配器定位随包 cloudflared 等工具）
+      MUTARK_RESOURCES_PATH: app.isPackaged ? process.resourcesPath : '',
       // dev 时渲染进程来自 Vite dev server；否则通过受信任自定义协议 mutark://app 加载（禁止放行 Origin: null）
       MUTARK_ALLOWED_ORIGINS: process.env.MUTARK_DEV_URL
         ? new URL(process.env.MUTARK_DEV_URL).origin

@@ -24,6 +24,7 @@ import { useQrBinding } from '../../hooks/useQrBinding'
 import { useImAdapterStore } from '../../stores/imAdapterStore'
 import { copyText } from '../../utils/clipboard'
 import { IconCopy, IconEye, IconEyeOff, IconFolder, IconGlobe, IconQrCode, IconRefresh } from '../../components/icons'
+import { MuseConfigCard } from './MuseConfigCard'
 import './imAdapters.css'
 
 const PLATFORM_META: Record<
@@ -80,6 +81,11 @@ const PLATFORM_META: Record<
     hasQr: true,
     qrButtonLabel: 'QQ 扫码创建机器人',
     qrHint: '使用 QQ 扫描二维码创建并授权机器人；二维码到期时会自动刷新。',
+  },
+  muse: {
+    name: 'Muse (MCP)',
+    shortDesc: 'Meta Muse 官方 Remote Streamable HTTP MCP · 随包 cloudflared · Bearer + OAuth 2.1',
+    hasQr: false,
   },
 }
 
@@ -382,7 +388,7 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
         <div>
           <h3>IM 接入</h3>
           <p className="im-desc">
-            将本机 Mutark 接入飞书、钉钉、企业微信、微信、Telegram、Slack 或 QQ。所有平台均走官方长连接或长轮询，无需公网 IP，凭据加密存储于本机，与桌面端共享完整会话、流式输出和双向审批。
+            将本机 Mutark 接入飞书、钉钉、企业微信、微信、Telegram、Slack、QQ 或 Meta Muse (MCP)。IM 机器人均走官方长连接/长轮询，Meta Muse 走官方 Remote Streamable HTTP MCP 与随包 cloudflared 隧道，凭据加密存储于本机，与桌面端共享完整会话与安全白名单。
           </p>
         </div>
         {toast && <div className="im-toast">{toast}</div>}
@@ -600,27 +606,50 @@ export function ImAdaptersTab({ baseUrl, defaultCwd }: ImAdaptersTabProps) {
         })}
       </div>
 
-      <PlatformConfigCard
-        key={activePlatform}
-        platform={activePlatform}
-        baseUrl={baseUrl}
-        config={config ?? {}}
-        status={activeStatus}
-        saving={saving}
-        restarting={restarting}
-        confirmUnbind={confirmUnbindPlatform === activePlatform}
-        onSavePatch={handleSavePlatformPatch}
-        onRestart={() => void handleRestart(activePlatform)}
-        onUnbind={() => void handleUnbindPlatform(activePlatform)}
-        onCancelUnbind={() => setConfirmUnbindPlatform(null)}
-        onQrBound={async cfg => {
-          if (cfg) applyLoadedConfig(cfg)
-          const rt = await imAdaptersApi.getRuntimeStatus(baseUrl).catch(() => null)
-          if (rt) setStatuses(rt.platforms)
-          showToast(`${PLATFORM_META[activePlatform].name} 扫码绑定成功，已自动启动连接！`)
-        }}
-        showToast={showToast}
-      />
+      {activePlatform === 'muse' ? (
+        <MuseConfigCard
+          key="muse"
+          baseUrl={baseUrl}
+          config={config ?? {}}
+          status={activeStatus}
+          saving={saving}
+          restarting={restarting}
+          confirmUnbind={confirmUnbindPlatform === 'muse'}
+          onSavePatch={handleSavePlatformPatch}
+          onRestart={() => void handleRestart('muse')}
+          onUnbind={() => void handleUnbindPlatform('muse')}
+          onCancelUnbind={() => setConfirmUnbindPlatform(null)}
+          onMuseSynced={(cfg, list, msg) => {
+            applyLoadedConfig(cfg)
+            setStatuses(list)
+            setError(null)
+            showToast(msg)
+          }}
+          showToast={showToast}
+        />
+      ) : (
+        <PlatformConfigCard
+          key={activePlatform}
+          platform={activePlatform}
+          baseUrl={baseUrl}
+          config={config ?? {}}
+          status={activeStatus}
+          saving={saving}
+          restarting={restarting}
+          confirmUnbind={confirmUnbindPlatform === activePlatform}
+          onSavePatch={handleSavePlatformPatch}
+          onRestart={() => void handleRestart(activePlatform)}
+          onUnbind={() => void handleUnbindPlatform(activePlatform)}
+          onCancelUnbind={() => setConfirmUnbindPlatform(null)}
+          onQrBound={async cfg => {
+            if (cfg) applyLoadedConfig(cfg)
+            const rt = await imAdaptersApi.getRuntimeStatus(baseUrl).catch(() => null)
+            if (rt) setStatuses(rt.platforms)
+            showToast(`${PLATFORM_META[activePlatform].name} 扫码绑定成功，已自动启动连接！`)
+          }}
+          showToast={showToast}
+        />
+      )}
     </section>
   )
 }
@@ -658,6 +687,7 @@ function PlatformConfigCard(props: PlatformCardProps) {
       case 'slack': return config.slack?.botToken ?? ''
       case 'qq': return config.qq?.appId ?? ''
       case 'wechat': return config.wechat?.accountId ?? ''
+      case 'muse': return ''
     }
   })
   const [f2, setF2] = useState(() => {
@@ -1209,6 +1239,9 @@ function renderManualFields(p: {
       p2: '留空或保留 **** 掩码则不覆盖已有密钥',
       s2: true,
       allowHint: 'QQ openid 白名单（逗号分隔，可留空走 /pair 配对）',
+    },
+    muse: {
+      allowHint: '',
     },
   }
 

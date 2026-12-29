@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, chmodSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { randomInt } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import { writeJsonAtomicSync } from '../persist/atomic.js'
 import { decryptSecret, encryptSecret } from '../persist/secret.js'
 import type {
@@ -33,6 +33,11 @@ const SECRET_FIELDS: Record<ImPlatform, readonly string[]> = {
   telegram: ['botToken'],
   slack: ['botToken', 'appToken'],
   qq: ['appSecret'],
+  muse: ['accessToken', 'tunnelToken'],
+}
+
+export function generateMuseAccessToken(): string {
+  return `mutark_muse_${randomBytes(24).toString('base64url')}`
 }
 
 export function getImConfigPath(baseDir = join(homedir(), '.mutark')): string {

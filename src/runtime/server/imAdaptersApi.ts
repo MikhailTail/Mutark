@@ -9,12 +9,13 @@
  */
 
 import QRCode from 'qrcode'
-import { ImConfigStore } from '../im/configStore.js'
+import { generateMuseAccessToken, ImConfigStore } from '../im/configStore.js'
 import { ImAdapterSupervisor } from '../im/supervisor.js'
 import {
   IM_PLATFORMS,
   isImPlatform,
   type AdapterHealthState,
+  type AdapterRuntimeMeta,
   type ImAdapterFileConfig,
   type ImPlatform,
   type PairedUser,
@@ -309,6 +310,61 @@ function parsePatch(body: unknown): { patch: Partial<ImAdapterFileConfig>; touch
     touchedPlatforms.push('qq')
   }
 
+  if ('muse' in body) {
+    if (!isRecord(body.muse)) throw new Error('muse 必须是对象')
+    assertKeys(
+      body.muse,
+      [
+        'accessToken',
+        'tunnelMode',
+        'localPort',
+        'tunnelToken',
+        'publicUrl',
+        'allowRemoteApproval',
+        'syncWaitSec',
+        'allowedUsers',
+        'pairedUsers',
+        'defaultWorkDir',
+        'allowedProjectRoots',
+        'enabled',
+      ],
+      'muse',
+    )
+    const dst: Record<string, unknown> = {}
+    for (const k of ['accessToken', 'tunnelToken', 'publicUrl'] as const) {
+      if (k in body.muse) dst[k] = readStr(body.muse[k], `muse.${k}`)
+    }
+    if ('tunnelMode' in body.muse) {
+      if (body.muse.tunnelMode !== 'quick' && body.muse.tunnelMode !== 'named' && body.muse.tunnelMode !== 'custom') {
+        throw new Error("muse.tunnelMode 必须是 'quick'、'named' 或 'custom'")
+      }
+      dst.tunnelMode = body.muse.tunnelMode
+    }
+    if ('localPort' in body.muse) {
+      const p = body.muse.localPort
+      if (!Number.isInteger(p) || Number(p) < 1024 || Number(p) > 65535) {
+        throw new Error('muse.localPort 必须是 1024–65535 之间的整数')
+      }
+      dst.localPort = Number(p)
+    }
+    if ('allowRemoteApproval' in body.muse) {
+      if (typeof body.muse.allowRemoteApproval !== 'boolean') {
+        throw new Error('muse.allowRemoteApproval 必须是布尔值')
+      }
+      dst.allowRemoteApproval = body.muse.allowRemoteApproval
+    }
+    if ('syncWaitSec' in body.muse) {
+      const s = body.muse.syncWaitSec
+      if (typeof s !== 'number' || !Number.isFinite(s) || s < 5 || s > 120) {
+        throw new Error('muse.syncWaitSec 必须在 5–120 秒之间')
+      }
+      dst.syncWaitSec = Math.round(s)
+    }
+    readCommonPlatform(body.muse, dst, 'muse')
+    patch.muse = dst
+    touchedPlatforms.push('muse')
+  }
+
   return { patch, touchedPlatforms }
 }
 
@@ -388,6 +444,10 @@ export async function handleImAdaptersHttp(
           accountLabel:
             body.accountLabel === null || typeof body.accountLabel === 'string'
               ? body.accountLabel
+              : undefined,
+          meta:
+            body.meta === null || isRecord(body.meta)
+              ? (body.meta as AdapterRuntimeMeta | null)
               : undefined,
         })
         if (!accepted) {
@@ -746,6 +806,87 @@ export async function handleImAdaptersHttp(
       })
       supervisor.syncWithConfig('telegram')
       return jsonRes(await store.getMaskedConfig(), 200, corsHeaders)
+    }
+
+    // --- Meta Muse (Remote Streamable HTTP MCP) 一键开启 / 密钥轮换 / 显式复制 / 解绑 ---
+    if (tail[0] === 'muse') {
+      if (req.method === 'POST' && tail[1] === 'setup') {
+        const body = await req.json().catch(() => ({}))
+        const current = store.readDecryptedSync().muse ?? {}
+        const token = current.accessToken?.trim() || generateMuseAccessToken()
+        const tunnelMode =
+          isRecord(body) && (body.tunnelMode === 'quick' || body.tunnelMode === 'named' || body.tunnelMode === 'custom')
+            ? body.tunnelMode
+            : current.tunnelMode ?? 'quick'
+        const publicUrl =
+          isRecord(body) && typeof body.publicUrl === 'string'
+            ? body.publicUrl.trim()
+            : current.publicUrl ?? ''
+        const tunnelToken =
+          isRecord(body) && typeof body.tunnelToken === 'string' && body.tunnelToken.trim()
+            ? body.tunnelToken.trim()
+            : current.tunnelToken
+        await store.updateConfig({
+          muse: {
+            accessToken: token,
+            tunnelMode,
+            localPort: current.localPort ?? 17464,
+            ...(tunnelToken ? { tunnelToken } : {}),
+            publicUrl,
+            allowRemoteApproval: current.allowRemoteApproval ?? false,
+            syncWaitSec: current.syncWaitSec ?? 45,
+            enabled: true,
+          },
+        })
+        supervisor.syncWithConfig('muse')
+        return jsonRes(
+          {
+            config: await store.getMaskedConfig(),
+            platforms: supervisor.getStatuses(),
+            accessToken: token,
+          },
+          200,
+          { 'cache-control': 'no-store', ...corsHeaders },
+        )
+      }
+      if (req.method === 'POST' && tail[1] === 'rotate-token') {
+        const token = generateMuseAccessToken()
+        await store.updateConfig({
+          muse: {
+            accessToken: token,
+            enabled: true,
+          },
+        })
+        supervisor.syncWithConfig('muse')
+        return jsonRes(
+          {
+            config: await store.getMaskedConfig(),
+            platforms: supervisor.getStatuses(),
+            accessToken: token,
+          },
+          200,
+          { 'cache-control': 'no-store', ...corsHeaders },
+        )
+      }
+      if (req.method === 'POST' && tail[1] === 'reveal-token') {
+        const token = store.readDecryptedSync().muse?.accessToken?.trim() ?? ''
+        if (!token) return jsonRes({ error: '尚未生成 Muse Access Token' }, 404, corsHeaders)
+        return jsonRes({ accessToken: token }, 200, { 'cache-control': 'no-store', ...corsHeaders })
+      }
+      if (req.method === 'POST' && tail[1] === 'unbind') {
+        await store.updateConfig({
+          muse: {
+            accessToken: undefined,
+            tunnelToken: undefined,
+            publicUrl: undefined,
+            allowedUsers: [],
+            pairedUsers: [],
+            enabled: false,
+          },
+        })
+        supervisor.syncWithConfig('muse')
+        return jsonRes(await store.getMaskedConfig(), 200, corsHeaders)
+      }
     }
 
     // --- 通用配置读写 GET/PUT /api/adapters ---

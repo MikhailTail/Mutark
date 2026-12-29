@@ -296,7 +296,7 @@ describe('Attachments boundary, selection pagination, dedup, and QR security', (
     expect(bootRes?.status).toBe(200)
     const bootJson = (await bootRes!.json()) as { config: unknown; platforms: unknown[] }
     expect(Array.isArray(bootJson.platforms)).toBe(true)
-    expect(bootJson.platforms.length).toBe(7)
+    expect(bootJson.platforms.length).toBe(8)
   })
 
   test('extractQqPayload handles QQBotInboundMessage (author/senderId, c2c, voice ASR, filters group & bot)', () => {

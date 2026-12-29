@@ -569,3 +569,185 @@
   padding: 4px 9px;
   font-size: var(--fs-xs);
 }
+
+
+/* ── Meta Muse (Remote MCP) 专属样式 ── */
+.im-muse-brand-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.im-muse-setup-box,
+.im-muse-endpoint-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.im-muse-mode-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.im-muse-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.im-muse-mode-card:hover {
+  border-color: var(--border-strong);
+}
+
+.im-muse-mode-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.im-muse-mode-card strong {
+  font-size: var(--fs-sm);
+}
+
+.im-muse-mode-card span {
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  line-height: 1.45;
+}
+
+.im-muse-endpoint-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.im-muse-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.im-muse-url {
+  margin-top: 5px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.im-muse-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-full);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.im-muse-pill.ok { background: var(--green-soft); color: var(--green); }
+.im-muse-pill.warn { background: var(--yellow-soft); color: var(--yellow); }
+.im-muse-pill.err { background: var(--red-soft); color: var(--red); }
+
+.im-muse-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.im-muse-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.im-muse-step-head strong {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.im-muse-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.im-muse-audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.im-muse-audit-head strong {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.im-muse-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.im-muse-audit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+
+.im-muse-audit-tool {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.im-muse-audit-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}

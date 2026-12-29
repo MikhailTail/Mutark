@@ -12,9 +12,32 @@ export const IM_PLATFORMS = [
   'telegram',
   'slack',
   'qq',
+  'muse',
 ] as const
 
 export type ImPlatform = (typeof IM_PLATFORMS)[number]
+
+export type MuseTunnelMode = 'quick' | 'named' | 'custom'
+
+export interface MuseToolAuditEntry {
+  id: string
+  ts: number
+  tool: string
+  sessionId?: string
+  status: 'ok' | 'denied' | 'error'
+  durationMs: number
+  summary?: string
+}
+
+export interface AdapterRuntimeMeta {
+  endpointUrl?: string | null
+  localUrl?: string | null
+  tunnelMode?: MuseTunnelMode
+  tunnelPhase?: 'starting' | 'registering' | 'ready' | 'local' | 'error'
+  oauthClientCount?: number
+  activeMcpSessions?: number
+  recentCalls?: MuseToolAuditEntry[]
+}
 
 export interface PairedUser {
   userId: string | number
@@ -103,6 +126,20 @@ export interface ImAdapterConfig {
     allowedProjectRoots?: string[]
     enabled?: boolean
   }
+  muse?: {
+    accessToken?: string
+    tunnelMode?: MuseTunnelMode
+    localPort?: number
+    tunnelToken?: string
+    publicUrl?: string
+    allowRemoteApproval?: boolean
+    syncWaitSec?: number
+    allowedUsers?: string[]
+    pairedUsers?: PairedUser[]
+    defaultWorkDir?: string
+    allowedProjectRoots?: string[]
+    enabled?: boolean
+  }
 }
 
 export type AdapterHealthState =
@@ -128,6 +165,7 @@ export interface AdapterRuntimeStatus {
   errorCode: string | null
   consecutiveFailures: number
   accountLabel: string | null
+  meta?: AdapterRuntimeMeta | null
 }
 
 const DEFAULT_TIMEOUT_MS = 8_000
@@ -364,5 +402,32 @@ export const imAdaptersApi = {
   // --- Slack Manifest ---
   getSlackManifest(baseUrl: string): Promise<{ manifest: string; createAppUrl: string }> {
     return authJson<{ manifest: string; createAppUrl: string }>(`${baseUrl}/api/adapters/slack/manifest`)
+  },
+
+  // --- Meta Muse (Remote Streamable HTTP MCP) ---
+  setupMuse(
+    baseUrl: string,
+    opts?: { tunnelMode?: MuseTunnelMode; publicUrl?: string; tunnelToken?: string },
+  ): Promise<{ config: ImAdapterConfig; platforms: AdapterRuntimeStatus[]; accessToken: string }> {
+    return reqJson(
+      baseUrl,
+      '/api/adapters/muse/setup',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(opts ?? {}),
+      },
+      15_000,
+    )
+  },
+
+  rotateMuseToken(
+    baseUrl: string,
+  ): Promise<{ config: ImAdapterConfig; platforms: AdapterRuntimeStatus[]; accessToken: string }> {
+    return reqJson(baseUrl, '/api/adapters/muse/rotate-token', { method: 'POST' }, 15_000)
+  },
+
+  revealMuseToken(baseUrl: string): Promise<{ accessToken: string }> {
+    return reqJson(baseUrl, '/api/adapters/muse/reveal-token', { method: 'POST' }, 8_000)
   },
 }

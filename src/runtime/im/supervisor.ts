@@ -20,6 +20,7 @@ import {
   isPlatformConfigured,
   isPlatformEnabled,
   type AdapterHealthState,
+  type AdapterRuntimeMeta,
   type AdapterRuntimeReport,
   type AdapterRuntimeStatus,
   type ImPlatform,
@@ -45,6 +46,7 @@ type ManagedWorker = {
   errorCode: string | null
   consecutiveFailures: number
   accountLabel: string | null
+  meta: AdapterRuntimeMeta | null
   restartTimer: ReturnType<typeof setTimeout> | null
   stopping: boolean
 }
@@ -114,6 +116,7 @@ export class ImAdapterSupervisor {
         errorCode: null,
         consecutiveFailures: 0,
         accountLabel: null,
+        meta: null,
         restartTimer: null,
         stopping: false,
       })
@@ -187,6 +190,7 @@ export class ImAdapterSupervisor {
     if (report.lastError !== undefined) worker.lastError = report.lastError
     if (report.errorCode !== undefined) worker.errorCode = report.errorCode
     if (report.accountLabel !== undefined) worker.accountLabel = report.accountLabel
+    if (report.meta !== undefined) worker.meta = report.meta
     if (report.state === 'online') {
       worker.consecutiveFailures = 0
     }
@@ -225,6 +229,7 @@ export class ImAdapterSupervisor {
         errorCode: worker.errorCode,
         consecutiveFailures: worker.consecutiveFailures,
         accountLabel: worker.accountLabel,
+        ...(worker.meta ? { meta: worker.meta } : {}),
       }
     })
   }
@@ -251,6 +256,7 @@ export class ImAdapterSupervisor {
     worker.state = 'stopped'
     worker.startedAt = null
     worker.connectedAt = null
+    worker.meta = null
     if (child) {
       terminateChildTree(child, sync)
     }

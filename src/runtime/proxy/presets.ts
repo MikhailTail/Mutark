@@ -72,6 +72,21 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     websiteUrl: 'https://platform.moonshot.cn',
   },
   {
+    id: 'meta-muse',
+    name: 'Meta Muse',
+    baseURL: 'https://api.meta.ai/v1',
+    apiFormat: 'openai-compat',
+    suggestedModels: ['muse-wonder-1.0', 'muse-spark-1.3', 'muse-ember-1.1'],
+    needsApiKey: true,
+    websiteUrl: 'https://dev.meta.ai',
+    contextWindow: 1_048_576,
+    modelContextWindows: {
+      'muse-wonder-1.0': 1_048_576,
+      'muse-spark-1.3': 1_048_576,
+      'muse-ember-1.1': 1_048_576,
+    },
+  },
+  {
     id: 'openai-compat',
     name: 'OpenAI 兼容端点',
     baseURL: 'https://api.openai.com/v1',

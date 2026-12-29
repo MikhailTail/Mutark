@@ -4,7 +4,7 @@
  * 若主 Runtime 返回 409 RUNTIME_LEASE_EXPIRED（已被新实例接管），触发 onSuperseded 优雅自退。
  */
 
-import type { AdapterHealthState, ImPlatform } from '../types.js'
+import type { AdapterHealthState, AdapterRuntimeMeta, ImPlatform } from '../types.js'
 
 const HEARTBEAT_INTERVAL_MS = 15_000
 
@@ -16,6 +16,7 @@ export class WorkerHealthReporter {
   private lastError: string | null = null
   private errorCode: string | null = null
   private accountLabel: string | null = null
+  private meta: AdapterRuntimeMeta | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private stopped = false
 
@@ -82,6 +83,16 @@ export class WorkerHealthReporter {
     this.lastOutboundAt = Date.now()
   }
 
+  setMeta(meta: AdapterRuntimeMeta | null): void {
+    this.meta = meta
+    void this.push()
+  }
+
+  patchMeta(patch: Partial<AdapterRuntimeMeta>): void {
+    this.meta = { ...(this.meta ?? {}), ...patch }
+    void this.push()
+  }
+
   async push(): Promise<void> {
     if (this.stopped || !this.opts.leaseId) return
     try {
@@ -100,6 +111,7 @@ export class WorkerHealthReporter {
           lastError: this.lastError,
           errorCode: this.errorCode,
           accountLabel: this.accountLabel,
+          ...(this.meta !== null ? { meta: this.meta } : {}),
         }),
         signal: AbortSignal.timeout(8_000),
       })

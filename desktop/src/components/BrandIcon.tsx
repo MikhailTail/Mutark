@@ -20,6 +20,7 @@ type Brand =
   | 'googlegemini'
   | 'openrouter'
   | 'ollama'
+  | 'meta'
 
 /** 预设 id → 品牌 */
 const PRESET_BRAND: Record<string, Brand> = {
@@ -27,6 +28,7 @@ const PRESET_BRAND: Record<string, Brand> = {
   deepseek: 'deepseek',
   zhipu: 'zhipu',
   kimi: 'moonshotai',
+  'meta-muse': 'meta',
   'openai-compat': 'openai',
 }
 
@@ -41,6 +43,7 @@ function matchText(text: string): Brand | null {
   if (/minimax/.test(t)) return 'minimax'
   if (/mistral|mixtral/.test(t)) return 'mistralai'
   if (/google|gemini/.test(t)) return 'googlegemini'
+  if (/meta\.ai|meta[\s_-]*muse|\bmuse-(wonder|spark|ember|realtime)/.test(t)) return 'meta'
   if (/openrouter/.test(t)) return 'openrouter'
   if (/ollama/.test(t)) return 'ollama'
   if (/openai|chatgpt|\bgpt-|\bo[1-5]-/.test(t)) return 'openai'

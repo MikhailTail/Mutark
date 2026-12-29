@@ -131,6 +131,13 @@ export class ImHttpClient {
     return Boolean(data?.ok)
   }
 
+  async exportSessionMarkdown(sessionId: string): Promise<string> {
+    const res = await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/export`)
+    if (!res.ok) throw new Error(`读取会话记录失败 (HTTP ${res.status})`)
+    const data = (await res.json().catch(() => null)) as { markdown?: string } | null
+    return typeof data?.markdown === 'string' ? data.markdown : ''
+  }
+
   async listRecentProjects(): Promise<RecentProject[]> {
     const res = await this.request('/api/sessions/recent-projects')
     if (!res.ok) throw new Error(`拉取项目列表失败 (HTTP ${res.status})`)
