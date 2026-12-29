@@ -941,16 +941,120 @@ button:disabled {
   font-size: var(--fs-xs);
   max-height: 120px;
 }
+.permission-bar.high-risk {
+  border-top-color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--panel));
+}
+.perm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perm-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-full);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 11.5px;
+  font-weight: 600;
+}
 .perm-actions {
   display: flex;
   gap: 8px;
   margin-top: 6px;
+  flex-wrap: wrap;
 }
 .perm-actions .approve {
   background: var(--green);
 }
+.perm-actions .remember {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.perm-actions .remember:hover {
+  background: var(--surface-2);
+}
+.perm-actions .remember.persistent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
 .perm-actions .deny {
   background: var(--red);
+}
+/* 设置 → 安全与权限 */
+.sec-perm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sec-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sec-inline-form input {
+  flex: 1;
+  min-width: 0;
+}
+.sec-rule-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sec-rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text);
+}
+.sec-rule-chip.allow {
+  border-color: rgba(31, 157, 85, 0.35);
+  background: var(--green-soft);
+}
+.sec-rule-chip.ask {
+  border-color: rgba(194, 124, 14, 0.35);
+  background: var(--yellow-soft);
+}
+.sec-rule-chip.deny {
+  border-color: rgba(214, 69, 69, 0.35);
+  background: var(--red-soft);
+}
+.sec-rule-chip code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.sec-rule-chip button {
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sec-rule-chip button:hover {
+  color: var(--red);
+}
+.sec-plain-list {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.sec-env-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
 }
 
 /* composer */

@@ -1695,15 +1695,23 @@ export function App() {
     if (activeId) useSessionStore.getState().cancelRunningTools(activeId)
   }
 
-  const respondPermission = (allowed: boolean) => {
+  const respondPermission = (
+    allowed: boolean,
+    opts?: { rememberScope?: 'session' | 'persistent'; rememberRule?: string },
+  ) => {
     const req = session.pendingPermission
     const sock = activeSock()
     if (!req || !activeId || !sock) return
     sock.send({
       type: 'permission_response',
-      payload: { requestId: req.requestId, allowed },
+      payload: {
+        requestId: req.requestId,
+        allowed,
+        ...(opts?.rememberScope ? { rememberScope: opts.rememberScope } : {}),
+        ...(opts?.rememberRule ? { rememberRule: opts.rememberRule } : {}),
+      },
     })
-    useSessionStore.getState().setPermission(activeId, null)
+    useSessionStore.getState().resolvePermission(activeId, req.requestId)
   }
 
   return (
@@ -2389,26 +2397,60 @@ export function App() {
             }
           />
 
-          {session.pendingPermission && (
-            <div className="permission-bar">
-              <span>
-                需要批准
-                {session.pendingPermission.agentId && session.pendingPermission.agentId !== 'main'
-                  ? `（成员 ${teamAgents[session.pendingPermission.agentId]?.name ?? session.pendingPermission.agentId}）`
-                  : ''}
-                ：{session.pendingPermission.displayName}
-              </span>
-              <pre>{JSON.stringify(session.pendingPermission.input, null, 2).slice(0, 400)}</pre>
-              <div className="perm-actions">
-                <button className="approve" onClick={() => respondPermission(true)}>
-                  批准
-                </button>
-                <button className="deny" onClick={() => respondPermission(false)}>
-                  拒绝
-                </button>
+          {session.pendingPermission && (() => {
+            const perm = session.pendingPermission
+            const isHighRisk = perm.riskLevel === 'high' || Boolean(perm.riskReason)
+            const ruleToRemember = perm.suggestedRule ?? (perm.toolName !== 'Bash' ? perm.toolName : undefined)
+            return (
+              <div className={`permission-bar ${isHighRisk ? 'high-risk' : ''}`}>
+                <div className="perm-header">
+                  <span>
+                    需要批准
+                    {perm.agentId && perm.agentId !== 'main'
+                      ? `（成员 ${teamAgents[perm.agentId]?.name ?? perm.agentId}）`
+                      : ''}
+                    ：{perm.displayName}
+                  </span>
+                  {isHighRisk && (
+                    <span className="perm-risk-badge">
+                      ⚠ 高危{perm.riskReason ? `：${perm.riskReason}` : ''}
+                    </span>
+                  )}
+                </div>
+                <pre>{JSON.stringify(perm.input, null, 2).slice(0, 400)}</pre>
+                <div className="perm-actions">
+                  <button className="approve" onClick={() => respondPermission(true)}>
+                    批准
+                  </button>
+                  {!isHighRisk && ruleToRemember && (
+                    <>
+                      <button
+                        className="remember"
+                        title={`仅在当前会话自动放行 ${ruleToRemember}`}
+                        onClick={() =>
+                          respondPermission(true, { rememberScope: 'session', rememberRule: ruleToRemember })
+                        }
+                      >
+                        本会话允许 {ruleToRemember}
+                      </button>
+                      <button
+                        className="remember persistent"
+                        title={`写入 ~/.mutark/permission-rules.json 长期生效`}
+                        onClick={() =>
+                          respondPermission(true, { rememberScope: 'persistent', rememberRule: ruleToRemember })
+                        }
+                      >
+                        永久记住规则
+                      </button>
+                    </>
+                  )}
+                  <button className="deny" onClick={() => respondPermission(false)}>
+                    拒绝
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )
+          })()}
 
           {pendingPlan && (
             <div className="plan-pending-bar">

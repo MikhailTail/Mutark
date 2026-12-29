@@ -54,6 +54,7 @@ import { ImAdapterSupervisor } from '../im/supervisor.js'
 import { handleImAdaptersHttp } from './imAdaptersApi.js'
 import { DiagnosticsService } from '../diagnostics/service.js'
 import { handleDiagnosticsHttp } from './diagnosticsApi.js'
+import { handlePermissionRulesHttp } from './permissionRulesApi.js'
 import { parseImAdapterArg, runImAdapterWorker } from '../im/workerEntry.js'
 import { isCliInvocation } from '../../cli/args.js'
 import { createWriteStream, mkdirSync, rmSync } from 'node:fs'
@@ -777,6 +778,8 @@ function buildRuntimeContext(
     if (imRes) return imRes
     const diagRes = await handleDiagnosticsHttp(req, url, corsHeaders, diagnostics, mgr, ctx.accessKind === 'local-desktop')
     if (diagRes) return diagRes
+    const permRulesRes = await handlePermissionRulesHttp(req, url, corsHeaders, ctx.accessKind, extra?.h5HomeDir)
+    if (permRulesRes) return permRulesRes
     const memRes = await handleMemoryHttp(req, url, corsHeaders)
     if (memRes) return memRes
     const schedRes = await handleScheduledTasksHttp(req, url, sched, corsHeaders)

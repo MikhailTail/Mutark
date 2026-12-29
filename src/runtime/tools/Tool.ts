@@ -39,6 +39,9 @@ export interface ToolContext {
     input: Record<string, unknown>
     /** 发起请求的 agent（子 agent 冒泡审批时用于标明是谁） */
     agentId?: string
+    riskLevel?: 'normal' | 'high'
+    riskReason?: string
+    suggestedRule?: string
   }) => Promise<{ allowed: boolean; updatedInput?: Record<string, unknown>; denyMessage?: string }>
   /**
    * 向用户提问并等待回答（AskUserQuestion 用）。

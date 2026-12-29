@@ -53,6 +53,12 @@ export interface PermissionPrompt {
   input: Record<string, unknown>
   /** 发起请求的 agent（子 agent 冒泡审批时用于标明是谁） */
   agentId?: string
+  /** 风险等级（高危命令不提供记住永久规则） */
+  riskLevel?: 'normal' | 'high'
+  /** 命中越界或高危检查的具体原因 */
+  riskReason?: string
+  /** 建议记住的细粒度规则，例如 "Bash(bun test:*)" */
+  suggestedRule?: string
 }
 
 export interface AskPrompt {

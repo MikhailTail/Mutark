@@ -64,6 +64,9 @@ export function createWsHandler(sessionId: string): WsHandler {
             displayName: r.displayName,
             input: r.input ?? {},
             agentId: r.agentId,
+            riskLevel: r.riskLevel,
+            riskReason: r.riskReason,
+            suggestedRule: r.suggestedRule,
           }))
         ss0.replacePermissions(sessionId, list)
       } else if (msg.type === 'ask_user_snapshot' && Array.isArray(msg.questions)) {
@@ -210,6 +213,9 @@ export function createWsHandler(sessionId: string): WsHandler {
           displayName: p.displayName,
           input: p.input,
           agentId: p.agentId,
+          riskLevel: p.riskLevel,
+          riskReason: p.riskReason,
+          suggestedRule: p.suggestedRule,
         })
         break
       case 'permission_resolved':

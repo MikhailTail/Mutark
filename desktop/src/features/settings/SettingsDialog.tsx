@@ -23,6 +23,7 @@ import { MobileConnectTab } from './MobileConnectTab'
 import { ImAdaptersTab } from './ImAdaptersTab'
 import { TerminalCliTab } from './TerminalCliTab'
 import { DiagnosticsTab } from './DiagnosticsTab'
+import { SecurityPermissionsTab } from './SecurityPermissionsTab'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
@@ -109,6 +110,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
   // 设置分区（左侧可拖动 tab 条）
   const ALL_TABS = [
     { key: 'provider', label: '模型与供应商', icon: <IconChip size={15} /> },
+    { key: 'security', label: '安全与权限', icon: <IconShield size={15} /> },
     { key: 'terminal', label: '终端与 CLI', icon: <IconTerminal size={15} /> },
     { key: 'mobile', label: '手机连接', icon: <IconSmartphone size={15} /> },
     { key: 'im', label: 'IM 接入', icon: <IconChat size={15} /> },
@@ -552,6 +554,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
               })()}
           </section>
           )}
+
+          {activeTab === 'security' && <SecurityPermissionsTab baseUrl={props.baseUrl} />}
 
           {activeTab === 'terminal' && <TerminalCliTab cwd={props.cwd} />}
 

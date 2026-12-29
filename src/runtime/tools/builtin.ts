@@ -16,6 +16,11 @@ import { spawn } from 'node:child_process'
 import { Glob } from 'bun'
 import type { Tool, ToolContext, ToolResult } from './Tool.js'
 import { sanitizedChildEnv } from '../shared/childEnv.js'
+import { checkSensitivePathReal } from '../permissions/sensitivePaths.js'
+import { loadPermissionRules } from '../permissions/rulesStore.js'
+import { analyzeShellCommand, detectCwdEscape, detectCwdEscapeRisk } from '../permissions/shellAnalyzer.js'
+
+export { analyzeShellCommand, detectCwdEscape, detectCwdEscapeRisk }
 
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024
 const MAX_GREP_BYTES = 2 * 1024 * 1024
@@ -86,8 +91,20 @@ async function assertInsideReal(
   abs: string,
   extraRoots?: string[],
   permissionMode?: string,
+  access: 'read' | 'write' = 'read',
 ): Promise<string> {
-  // 跳过权限（bypassPermissions）模式下允许跨工作目录读写文件
+  // 敏感路径硬保护：任何权限模式（含 bypassPermissions）均优先校验，防止静默读写主密钥/SSH/云凭据/Git hooks
+  const rules = loadPermissionRules()
+  const sens = await checkSensitivePathReal(resolve(abs), {
+    access,
+    allowlist: rules.sensitivePathAllowlist,
+    protectSensitivePaths: rules.protectSensitivePaths,
+  })
+  if (sens.kind !== 'ok') {
+    throw new Error(sens.reason)
+  }
+
+  // 跳过权限（bypassPermissions）模式下允许跨工作目录读写普通非敏感文件
   if (permissionMode === 'bypassPermissions') {
     return resolve(abs)
   }
@@ -129,7 +146,7 @@ export const ReadTool: Tool<{ path: string; offset?: number; limit?: number }> =
   }),
   displayName: i => `Read ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode, 'write')
     const info = await stat(abs)
     if (info.size > MAX_READ_FILE_BYTES) {
       return {
@@ -164,7 +181,7 @@ export const WriteTool: Tool<{ path: string; content: string }> = {
   }),
   displayName: i => `Write ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode, 'write')
     await ctx.onBeforeFileWrite?.(abs)
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, input.content, 'utf-8')
@@ -189,7 +206,7 @@ export const EditTool: Tool<{ path: string; oldString: string; newString: string
   }),
   displayName: i => `Edit ${i.path}`,
   async execute(input, ctx): Promise<ToolResult> {
-    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode)
+    const abs = await assertInsideReal(ctx.cwd, toAbs(ctx.cwd, input.path), ctx.allowedRoots, ctx.permissionMode, 'write')
     const info = await stat(abs)
     if (info.size > MAX_READ_FILE_BYTES) {
       return {
@@ -335,237 +352,8 @@ export const GrepTool: Tool<{ pattern: string; path?: string }> = {
 
 // ---------------------------------------------------------------------------
 // Bash —— shell 命令（独占执行，写类）
+// 命令分词、越界检测与 PowerShell 深度安全分析已抽离至 ../permissions/shellAnalyzer.ts
 // ---------------------------------------------------------------------------
-
-/**
- * 尽力检测命令是否会越出 cwd。
- *
- * 两层检查：
- *   1. 段首 `cd` 到工作目录之外（含 `~`、绝对路径）——直接拒绝的依据。
- *   2. 其他越界迹象（`..`、cwd 之外的绝对路径、`git -C`、`Set-Location`/`pushd`/`cmd /c`）
- *      ——返回标记，由权限层强制走用户确认，不再静默放行。
- *
- * 说明：这只是静态检查，**不构成安全边界**——任意 shell 都能构造绕过。
- * 真正的路径约束依赖平台级沙箱；读写越界路径请使用 Read/Write（它们有 realpath 校验）。
- */
-/** 按未加引号的 shell 分隔符（&& / || / ; / | / 换行）拆分命令段 */
-function splitShellSegments(command: string): string[] {
-  const segments: string[] = []
-  let cur = ''
-  let quote: '"' | "'" | null = null
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!
-    if (quote) {
-      cur += ch
-      // 仅对转义引号 \" 做特殊处理，避免吞掉 Windows 路径分隔符 \（如 "C:\Users\..."）
-      if (ch === '\\' && quote === '"' && command[i + 1] === '"') {
-        cur += command[++i]!
-      } else if (ch === quote) {
-        quote = null
-      }
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      cur += ch
-      continue
-    }
-    if (ch === '&' && command[i + 1] === '&') {
-      segments.push(cur)
-      cur = ''
-      i++
-      continue
-    }
-    if (ch === '|' && command[i + 1] === '|') {
-      segments.push(cur)
-      cur = ''
-      i++
-      continue
-    }
-    if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
-      segments.push(cur)
-      cur = ''
-      continue
-    }
-    cur += ch
-  }
-  if (cur) segments.push(cur)
-  return segments
-}
-
-interface ShellToken {
-  value: string
-  quoted: boolean
-}
-
-/** 将单个命令段按空白分词（保留引号内容并去除外层引号） */
-function tokenizeShellSegment(segment: string): ShellToken[] {
-  const tokens: ShellToken[] = []
-  let cur = ''
-  let quoted = false
-  let inToken = false
-  let quote: '"' | "'" | null = null
-  for (let i = 0; i < segment.length; i++) {
-    const ch = segment[i]!
-    if (quote) {
-      // 仅对转义引号 \" 做特殊处理，完整保留 Windows 路径中的反斜杠分隔符
-      if (ch === '\\' && quote === '"' && segment[i + 1] === '"') {
-        cur += segment[++i]!
-      } else if (ch === quote) {
-        quote = null
-      } else {
-        cur += ch
-      }
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      quoted = true
-      inToken = true
-      continue
-    }
-    if (/\s/.test(ch)) {
-      if (inToken) {
-        tokens.push({ value: cur, quoted })
-        cur = ''
-        quoted = false
-        inToken = false
-      }
-      continue
-    }
-    inToken = true
-    cur += ch
-  }
-  if (inToken) tokens.push({ value: cur, quoted })
-  return tokens
-}
-
-function isAbsolutePathOutsideCwd(rawPath: string, cwd: string): boolean {
-  const p = rawPath.trim()
-  if (!p) return false
-  if (p.startsWith('\\\\') || p.startsWith('//')) return true // UNC 路径一律判为越界
-  if (process.platform === 'win32') {
-    if (!/^[A-Za-z]:[\\/]/.test(p)) return false
-  } else {
-    if (!p.startsWith('/') || p === '/') return false
-  }
-  const rel = relative(resolve(cwd), resolve(p))
-  return isRelativeEscape(rel)
-}
-
-export function detectCwdEscape(command: string, cwd: string): string | null {
-  for (const seg of splitShellSegments(command)) {
-    const tokens = tokenizeShellSegment(seg)
-    if (tokens.length === 0) continue
-    // 跳过前置 PowerShell 调用符 `&`
-    const idx = tokens[0]!.value === '&' ? 1 : 0
-    const cmd = (tokens[idx]?.value ?? '').toLowerCase()
-    const isDirCmd = cmd === 'cd' || cmd === 'set-location' || cmd === 'sl' || cmd === 'chdir'
-    if (!isDirCmd) continue
-    // 跳过 PowerShell 参数名（如 -Path / -LiteralPath）
-    let argIdx = idx + 1
-    if (argIdx < tokens.length && /^-(?:literal)?path$/i.test(tokens[argIdx]!.value)) argIdx++
-    const target = (tokens[argIdx]?.value ?? '').trim()
-    if (!target) continue
-    if (target === '-' || target === '~' || /^~[\\/]/.test(target)) return `${cmd} ${target}`
-    const abs = isAbsolute(target) ? target : resolve(cwd, target)
-    const rel = relative(cwd, abs)
-    if (isRelativeEscape(rel)) return `${cmd} 到工作目录之外：${target}`
-  }
-  return null
-}
-
-/**
- * 检测「虽不是 cd 越界、但可能读写 cwd 之外」的迹象。
- * 命中时权限层应强制弹确认（即使在 bypassPermissions 下也一样）。
- * 通过分词逐个检查（含带引号参数），仅对 git commit/tag -m 等消息参数豁免，防止引号绕过。
- */
-export function detectCwdEscapeRisk(command: string, cwd: string): string | null {
-  if (detectCwdEscape(command, cwd)) return null // 已被硬拦截，无需重复标记
-
-  for (const seg of splitShellSegments(command)) {
-    const tokens = tokenizeShellSegment(seg)
-    if (tokens.length === 0) continue
-
-    const idx = tokens[0]!.value === '&' ? 1 : 0
-    const first = (tokens[idx]?.value ?? '').toLowerCase()
-    const second = (tokens[idx + 1]?.value ?? '').toLowerCase()
-
-    // 目录切换命令与别名
-    if (
-      first === 'set-location' ||
-      first === 'push-location' ||
-      first === 'pushd' ||
-      first === 'popd' ||
-      first === 'sl' ||
-      first === 'chdir'
-    ) {
-      return `命令包含目录切换（${tokens[idx]!.value}）`
-    }
-
-    // 间接命令执行（cmd /c、PowerShell iex / Invoke-Expression / -EncodedCommand）
-    if ((first === 'cmd' || first === 'cmd.exe') && tokens.some(t => /^\/[ck]$/i.test(t.value))) {
-      return '命令经由 cmd /c 间接执行'
-    }
-    if (first === 'iex' || first === 'invoke-expression') {
-      return `命令包含间接执行（${tokens[idx]!.value}）`
-    }
-    if (
-      (first === 'powershell' || first === 'powershell.exe' || first === 'pwsh' || first === 'pwsh.exe') &&
-      tokens.some(t => /^-(?:enc|encodedcommand|e)$/i.test(t.value))
-    ) {
-      return '命令包含 PowerShell 编码执行参数（-EncodedCommand）'
-    }
-
-    const isGitMsgCmd = first === 'git' && (second === 'commit' || second === 'tag' || second === 'notes')
-    const isSearchCmd = first === 'rg' || first === 'grep' || first === 'egrep' || first === 'fgrep' || first === 'findstr'
-    let skipNextAsText = false
-
-    for (let i = idx + 1; i < tokens.length; i++) {
-      const tok = tokens[i]!
-      const val = tok.value
-
-      if (skipNextAsText) {
-        skipNextAsText = false
-        continue
-      }
-      if (isGitMsgCmd && (val === '-m' || val === '--message' || val === '-F')) {
-        if (val !== '-F') skipNextAsText = true
-        continue
-      }
-      if (isGitMsgCmd && /^--message=/.test(val)) continue
-
-      // 未加引号的 -C / -c 目录切换选项
-      if (!tok.quoted && /^-[Cc]$/.test(val) && i + 1 < tokens.length) {
-        return '命令使用了 -C 切换目录'
-      }
-
-      // 子命令替换（未加单引号的 $(...) 或反引号）
-      if (!tok.quoted && (val.includes('$(') || val.includes('`'))) {
-        return '命令包含子表达式替换'
-      }
-
-      // 对 rg/grep 的第一个非选项正则模式跳过 `..` 误报，但仍检查后续路径参数
-      if (isSearchCmd && !val.startsWith('-') && i === idx + 1 && !isAbsolutePathOutsideCwd(val, cwd)) {
-        continue
-      }
-
-      // 拆出 `--flag=value` / `-Path:value` 的值部分一并检查
-      const eqIdx = val.indexOf('=')
-      const candidates = eqIdx > 0 ? [val, val.slice(eqIdx + 1)] : [val]
-      for (const cand of candidates) {
-        const clean = cand.replace(/^["']|["']$/g, '')
-        if (!clean) continue
-        if (/(^|[\\/])\.\.([\\/]|$)/.test(clean)) return '命令包含 .. 路径'
-        if (clean === '~' || /^~[\\/]/.test(clean)) return '命令引用了家目录路径'
-        if (isAbsolutePathOutsideCwd(clean, cwd)) {
-          return `命令引用了工作目录之外的绝对路径：${clean}`
-        }
-      }
-    }
-  }
-  return null
-}
 
 const BASH_OUTPUT_LIMIT = 30_000
 const BASH_PREVIEW_LIMIT = 6_000
@@ -676,12 +464,15 @@ export const BashTool: Tool<{ command: string; description?: string; timeout?: n
   }),
   displayName: i => `Bash: ${i.command.slice(0, 80)}`,
   async execute(input, ctx): Promise<ToolResult> {
-    // 简化沙箱：拒绝明显的越界指令（cd 到工作目录之外、切到根/家目录）。
-    // 注意：这是"尽力而为"的静态检查，无法完全约束任意 shell，真正的强隔离需 OS 级沙箱。
-    const escape = detectCwdEscape(input.command, ctx.cwd)
-    if (escape) {
+    // 硬拒绝检查：越出工作目录（cd 越界）或直接访问 ~/.mutark/secret.key 等绝对硬禁文件
+    const rules = loadPermissionRules()
+    const analysis = analyzeShellCommand(input.command, ctx.cwd, {
+      allowlist: rules.sensitivePathAllowlist,
+      protectSensitivePaths: rules.protectSensitivePaths,
+    })
+    if (analysis.hardDenyReason) {
       return {
-        content: `已拒绝：命令试图离开工作目录（${escape}）。Bash 仅允许在 ${ctx.cwd} 内操作。`,
+        content: `已拒绝：${analysis.hardDenyReason}。Bash 仅允许在 ${ctx.cwd} 内安全操作。`,
         isError: true,
       }
     }

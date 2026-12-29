@@ -1196,12 +1196,14 @@ function MobileChatView({
             questions={bucket.pendingQuestions}
             plan={bucket.pendingPlan}
             onPermissionDecision={(requestId, allowed, opts) => {
+              const scope = opts?.rememberScope ?? (opts?.allowSession ? 'session' : undefined)
               socket?.send({
                 type: 'permission_response',
                 payload: {
                   requestId,
                   allowed,
-                  ...(opts?.allowSession ? { allowSession: true } : {}),
+                  ...(scope ? { rememberScope: scope, alwaysAllow: scope === 'session' } : {}),
+                  ...(opts?.rememberRule ? { rememberRule: opts.rememberRule } : {}),
                   ...(opts?.denyMessage ? { denyMessage: opts.denyMessage } : {}),
                 },
               })

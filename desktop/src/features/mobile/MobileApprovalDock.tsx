@@ -22,7 +22,12 @@ export interface MobileApprovalDockProps {
   onPermissionDecision: (
     requestId: string,
     allowed: boolean,
-    opts?: { allowSession?: boolean; denyMessage?: string },
+    opts?: {
+      allowSession?: boolean
+      rememberScope?: 'session' | 'persistent'
+      rememberRule?: string
+      denyMessage?: string
+    },
   ) => void
   onAskSubmit: (
     requestId: string,
@@ -107,6 +112,11 @@ export function MobileApprovalDock({
                   ? currentAsk.questions[0]?.question || '请展开查看问题并作答'
                   : (currentPlan?.plan ?? '').replace(/[#*`]/g, '').slice(0, 120)}
             </p>
+            {currentPerm && (currentPerm.riskLevel === 'high' || currentPerm.riskReason) && (
+              <div className="m-approval-risk-badge">
+                ⚠ 高危{currentPerm.riskReason ? `：${currentPerm.riskReason}` : ''}
+              </div>
+            )}
           </div>
         </div>
 
@@ -132,13 +142,21 @@ export function MobileApprovalDock({
               <button type="button" className="m-text-btn" onClick={() => setDetailOpen(true)}>
                 查看完整参数
               </button>
-              <button
-                type="button"
-                className="m-text-btn"
-                onClick={() => onPermissionDecision(currentPerm.requestId, true, { allowSession: true })}
-              >
-                本会话同类不再询问
-              </button>
+              {!(currentPerm.riskLevel === 'high' || currentPerm.riskReason) &&
+                (currentPerm.suggestedRule || currentPerm.toolName !== 'Bash') && (
+                  <button
+                    type="button"
+                    className="m-text-btn"
+                    onClick={() =>
+                      onPermissionDecision(currentPerm.requestId, true, {
+                        rememberScope: 'session',
+                        rememberRule: currentPerm.suggestedRule ?? currentPerm.toolName,
+                      })
+                    }
+                  >
+                    {currentPerm.suggestedRule ? `本会话允许 ${currentPerm.suggestedRule}` : '本会话同类不再询问'}
+                  </button>
+                )}
             </div>
             {reasonOpen ? (
               <form className="m-approval-reason-form" onSubmit={submitDenyReason}>

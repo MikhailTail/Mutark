@@ -193,6 +193,12 @@ export interface PermissionRequestPayload {
   agentId?: AgentId
   /** 自动拒绝截止时间（ms 时间戳），超时视为拒绝 */
   autoDenyDeadline?: number
+  /** 风险等级（高危命令不允许记住永久规则） */
+  riskLevel?: 'normal' | 'high'
+  /** 命中越界或高危规则的说明 */
+  riskReason?: string
+  /** 建议记住的细粒度权限规则，例如 "Bash(bun test:*)" */
+  suggestedRule?: string
 }
 
 /** 结构化提问（AskUserQuestion） */
@@ -219,8 +225,12 @@ export interface AskUserResponsePayload {
 export interface PermissionResponsePayload {
   requestId: RequestId
   allowed: boolean
-  /** 此次会话内自动放行同类工具（如 IM 端「永久允许 / 回复 2」） */
+  /** 此次会话内自动放行同类工具/规则（如 IM 端「永久允许 / 回复 2」） */
   alwaysAllow?: boolean
+  /** 细粒度记住范围：仅本会话 | 持久化到 ~/.mutark/permission-rules.json */
+  rememberScope?: 'session' | 'persistent'
+  /** 细粒度规则文本，例如 "Bash(bun test:*)" */
+  rememberRule?: string
   /** 用户可能修改后的工具输入 */
   updatedInput?: Record<string, unknown>
   /** 拒绝时给模型的理由 */

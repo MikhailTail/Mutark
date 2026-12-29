@@ -23,7 +23,8 @@ import type { Tool } from '../tools/Tool.js'
 import type { AgentToolSpec } from '../tools/pool.js'
 import { runAgentTurn, sanitizeToolPairs, type AgentLoopEvent, type AgentTurnOutcome } from './AgentStateMachine.js'
 import { estimateTokens, compactHistory } from '../context/compact.js'
-import type { EventLog } from '../persist/jsonl.js'
+import { EventLog } from '../persist/jsonl.js'
+import { addPersistentPermissionRule, findMatchingRule, parsePermissionRule } from '../permissions/rulesStore.js'
 import type {
   MutarkEvent,
   PermissionRequestPayload,
@@ -293,8 +294,8 @@ export class SessionRunner {
   private interruptedEmittedThisTurn = false
   /** 串行化的事件发射链，保证 seq 顺序与落盘完成 */
   private emitChain: Promise<void> = Promise.resolve()
-  /** 本会话内经用户选择「永久允许」自动放行的工具名 */
-  private sessionAllowedTools = new Set<string>()
+  /** 本会话内经用户选择「允许同类」自动放行的细粒度规则（如 "Bash(bun test:*)"） */
+  private sessionAllowRules = new Set<string>()
   private pendingPermissions = new Map<
     string,
     {
@@ -761,6 +762,7 @@ export class SessionRunner {
           : undefined,
         permissionMode: this.permissionMode,
         getPermissionMode: () => this.permissionMode,
+        getSessionAllowRules: () => this.sessionAllowRules,
         emit: e => this.handleLoopEvent(e),
         signal: this.abortController.signal,
       })
@@ -834,8 +836,33 @@ export class SessionRunner {
     }
     clearTimeout(pending.timer)
     this.pendingPermissions.delete(resp.requestId)
-    if (resp.allowed && resp.alwaysAllow && pending.request.toolName) {
-      this.sessionAllowedTools.add(pending.request.toolName)
+    if (resp.allowed && pending.request.toolName) {
+      const isHighRisk = pending.request.riskLevel === 'high' || Boolean(pending.request.riskReason)
+      const scope = resp.rememberScope ?? (resp.alwaysAllow ? 'session' : undefined)
+      if (scope && !isHighRisk) {
+        let candidateRule: string | null = null
+        if (typeof resp.rememberRule === 'string' && resp.rememberRule.trim()) {
+          const parsed = parsePermissionRule(resp.rememberRule.trim())
+          // 防止把宽泛的裸 "Bash" 写入持久规则或会话放行
+          if (parsed && !(parsed.toolName.toLowerCase() === 'bash' && !parsed.pattern)) {
+            candidateRule = parsed.raw
+          }
+        } else if (pending.request.suggestedRule) {
+          candidateRule = pending.request.suggestedRule
+        } else if (pending.request.toolName !== 'Bash') {
+          candidateRule = pending.request.toolName
+        }
+        if (candidateRule) {
+          this.sessionAllowRules.add(candidateRule)
+          if (scope === 'persistent') {
+            try {
+              addPersistentPermissionRule('allow', candidateRule)
+            } catch {
+              /* 规则落盘失败不影响当次批准 */
+            }
+          }
+        }
+      }
     }
     pending.resolve({
       allowed: resp.allowed,
@@ -881,12 +908,28 @@ export class SessionRunner {
     displayName: string
     input: Record<string, unknown>
     agentId?: string
+    riskLevel?: 'normal' | 'high'
+    riskReason?: string
+    suggestedRule?: string
   }): Promise<{ allowed: boolean; updatedInput?: Record<string, unknown>; denyMessage?: string }> {
     if (this.closed) {
       return Promise.resolve({ allowed: false, denyMessage: '会话已关闭' })
     }
-    if (this.sessionAllowedTools.has(req.toolName)) {
-      return Promise.resolve({ allowed: true })
+    const isHighRisk = req.riskLevel === 'high' || Boolean(req.riskReason)
+    // 高危或带风险原因的调用绝不走本会话自动放行，彻底消除 risky 穿透漏洞
+    if (!isHighRisk && this.sessionAllowRules.size > 0) {
+      const rawCommand = req.toolName === 'Bash' && typeof req.input?.command === 'string' ? req.input.command : undefined
+      const rawFilePath = typeof req.input?.path === 'string' ? req.input.path : undefined
+      if (
+        findMatchingRule(this.sessionAllowRules, {
+          toolName: req.toolName,
+          command: rawCommand,
+          filePath: rawFilePath,
+          cwd: this.opts.cwd,
+        })
+      ) {
+        return Promise.resolve({ allowed: true })
+      }
     }
     const requestId = randomUUID()
     const timeout = this.opts.permissionTimeoutMs ?? 5 * 60_000
@@ -900,6 +943,9 @@ export class SessionRunner {
       // 标明发起者（子 agent 冒泡审批时用户能看到是哪个成员）
       agentId: req.agentId,
       autoDenyDeadline: deadline,
+      ...(req.riskLevel ? { riskLevel: req.riskLevel } : {}),
+      ...(req.riskReason ? { riskReason: req.riskReason } : {}),
+      ...(req.suggestedRule ? { suggestedRule: req.suggestedRule } : {}),
     }
 
     return new Promise(resolve => {

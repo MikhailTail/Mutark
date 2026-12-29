@@ -1350,3 +1350,81 @@ export async function cancelOptimizePrompt(
     : `/api/prompt-optimize/${encodeURIComponent(requestId)}`
   await authFetch(`${baseUrl}${path}`, { method: 'DELETE' }).catch(() => {})
 }
+
+// ---------------------------------------------------------------------------
+// 安全与细粒度权限规则（~/.mutark/permission-rules.json，仅本机桌面端可读写）
+// ---------------------------------------------------------------------------
+
+export interface PermissionRulesConfig {
+  version: 1
+  autoAllowSafeReadOnlyBash: boolean
+  protectSensitivePaths: boolean
+  allow: string[]
+  deny: string[]
+  ask: string[]
+  sensitivePathAllowlist: string[]
+  extraStrippedEnvKeys: string[]
+  envPassthroughAllowlist: string[]
+}
+
+export interface PermissionRulesSnapshot {
+  config: PermissionRulesConfig
+  path: string
+  builtinProtected: {
+    hardDeny: string[]
+    protectedDefaults: string[]
+  }
+  alwaysStrippedEnvKeys: string[]
+  defaultStrippedEnvKeys: string[]
+}
+
+export async function fetchPermissionRulesApi(baseUrl: string): Promise<PermissionRulesSnapshot> {
+  return authJson<PermissionRulesSnapshot>(`${baseUrl}/api/permissions/rules`, {}, '读取安全与权限规则失败')
+}
+
+export async function savePermissionRulesApi(
+  baseUrl: string,
+  patch: Partial<PermissionRulesConfig>,
+): Promise<PermissionRulesSnapshot> {
+  return authJson<PermissionRulesSnapshot>(
+    `${baseUrl}/api/permissions/rules`,
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    '保存安全与权限规则失败',
+  )
+}
+
+export async function addPermissionRuleApi(
+  baseUrl: string,
+  bucket: 'allow' | 'deny' | 'ask',
+  rule: string,
+): Promise<PermissionRulesSnapshot> {
+  return authJson<PermissionRulesSnapshot>(
+    `${baseUrl}/api/permissions/rules/add`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bucket, rule }),
+    },
+    '添加权限规则失败',
+  )
+}
+
+export async function removePermissionRuleApi(
+  baseUrl: string,
+  bucket: 'allow' | 'deny' | 'ask',
+  rule: string,
+): Promise<PermissionRulesSnapshot> {
+  return authJson<PermissionRulesSnapshot>(
+    `${baseUrl}/api/permissions/rules/remove`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bucket, rule }),
+    },
+    '移除权限规则失败',
+  )
+}

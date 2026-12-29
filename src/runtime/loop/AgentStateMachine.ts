@@ -24,8 +24,11 @@ import type { Tool, ToolContext } from '../tools/Tool.js'
 import { orchestrateTools, type ToolCall } from '../tools/orchestrator.js'
 import { resolveToolPool, type AgentToolSpec } from '../tools/pool.js'
 import type { RunStatus } from '../shared/events.js'
+import { isAbsolute, resolve } from 'node:path'
 import { decidePermission, type PermissionMode } from '../permissions/mode.js'
-import { detectCwdEscapeRisk } from '../tools/builtin.js'
+import { findMatchingRule, loadPermissionRules } from '../permissions/rulesStore.js'
+import { checkSensitivePathReal } from '../permissions/sensitivePaths.js'
+import { analyzeShellCommand } from '../permissions/shellAnalyzer.js'
 
 export interface AgentLoopDeps {
   beforeModelRequest?: () => void
@@ -70,6 +73,8 @@ export interface AgentLoopDeps {
   permissionMode?: PermissionMode
   /** 实时读取权限模式（批准计划后同回合内即可生效）；优先于 permissionMode */
   getPermissionMode?: () => PermissionMode
+  /** 本会话临时放行的细粒度权限规则（如 "Bash(bun test:*)"） */
+  getSessionAllowRules?: () => ReadonlySet<string>
   /** 事件接收器 */
   emit: (event: AgentLoopEvent) => void
   /** 信号：外部中断 */
@@ -418,18 +423,77 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
         }
       }
 
-      // 按权限模式裁定（照搬 cc-haha：default/plan/acceptEdits/bypassPermissions/dontAsk）
+      // 按权限模式 + 细粒度持久化规则 + 敏感路径硬保护 + PowerShell 深度分析综合裁定
       const currentMode = deps.getPermissionMode ? deps.getPermissionMode() : deps.permissionMode ?? 'default'
-      // Bash 有越界迹象时强制确认
-      const risky =
-        call.name === 'Bash' &&
-        typeof (call.input as { command?: unknown }).command === 'string' &&
-        detectCwdEscapeRisk((call.input as { command: string }).command, deps.cwd) !== null
+      const rules = loadPermissionRules()
+      const rawCommand = call.name === 'Bash' && typeof (call.input as { command?: unknown }).command === 'string'
+        ? (call.input as { command: string }).command
+        : undefined
+      const rawFilePath =
+        (call.name === 'Read' || call.name === 'Write' || call.name === 'Edit' || call.name === 'Grep') &&
+        typeof (call.input as { path?: unknown }).path === 'string'
+          ? (call.input as { path: string }).path
+          : undefined
+
+      let hardDenyReason: string | undefined
+      let risky = false
+      let riskLevel: 'normal' | 'high' = 'normal'
+      let riskReason: string | undefined
+      let safeReadOnlyShell = false
+      let suggestedRule: string | undefined
+
+      if (rawCommand !== undefined) {
+        const analysis = analyzeShellCommand(rawCommand, deps.cwd, {
+          allowlist: rules.sensitivePathAllowlist,
+          protectSensitivePaths: rules.protectSensitivePaths,
+        })
+        if (analysis.hardDenyReason) hardDenyReason = analysis.hardDenyReason
+        risky = analysis.riskyReasons.length > 0
+        riskLevel = analysis.riskLevel
+        riskReason = analysis.riskyReasons[0]
+        safeReadOnlyShell = rules.autoAllowSafeReadOnlyBash && analysis.isSafeReadOnly
+        suggestedRule = analysis.suggestedRule ?? undefined
+      } else if (rawFilePath) {
+        const abs = isAbsolute(rawFilePath) ? resolve(rawFilePath) : resolve(deps.cwd, rawFilePath)
+        const access: 'read' | 'write' = call.name === 'Write' || call.name === 'Edit' ? 'write' : 'read'
+        const sens = await checkSensitivePathReal(abs, {
+          access,
+          allowlist: rules.sensitivePathAllowlist,
+          protectSensitivePaths: rules.protectSensitivePaths,
+        })
+        if (sens.kind !== 'ok') hardDenyReason = sens.reason
+      }
+
+      const matchInput = {
+        toolName: call.name,
+        command: rawCommand,
+        filePath: rawFilePath,
+        cwd: deps.cwd,
+      }
+      const denyRule = findMatchingRule(rules.deny, matchInput)
+      const askRule = !denyRule ? findMatchingRule(rules.ask, matchInput) : null
+      const allowRule =
+        !denyRule && !askRule
+          ? (findMatchingRule(rules.allow, matchInput) ??
+            (deps.getSessionAllowRules ? findMatchingRule(deps.getSessionAllowRules(), matchInput) : null))
+          : null
+      const matchedRule = denyRule
+        ? ({ kind: 'deny', rule: denyRule } as const)
+        : askRule
+          ? ({ kind: 'ask', rule: askRule } as const)
+          : allowRule
+            ? ({ kind: 'allow', rule: allowRule } as const)
+            : null
+
       const decision = decidePermission(currentMode, {
         name: call.name,
         isReadOnly: tool.isReadOnly,
         category: tool.category,
         risky,
+        riskReason,
+        hardDenyReason,
+        safeReadOnlyShell,
+        matchedRule,
       })
 
       if (decision.kind === 'deny') {
@@ -458,6 +522,9 @@ export async function runAgentTurn(deps: AgentLoopDeps): Promise<AgentTurnOutcom
           toolUseId: call.toolUseId,
           displayName: display,
           input: call.input,
+          ...(riskLevel === 'high' ? { riskLevel } : {}),
+          ...(riskReason ? { riskReason } : {}),
+          ...(suggestedRule ? { suggestedRule } : {}),
         })
         if (!resp.allowed) {
           toolResults.push({
