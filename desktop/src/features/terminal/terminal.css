@@ -540,6 +540,16 @@
   line-height: 1.55;
   margin-top: 3px;
 }
+.term-cli-card-desc code,
+.term-cli-page .provider-desc code,
+.term-cli-row-label code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--text);
+}
 
 .term-cli-badge {
   display: inline-flex;
@@ -601,10 +611,13 @@
   border: 1px solid var(--border);
   background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text);
 }
 .term-cli-cmd-chip code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

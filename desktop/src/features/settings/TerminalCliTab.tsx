@@ -234,8 +234,8 @@ export function TerminalCliTab({ cwd }: { cwd: string }) {
           <div className="term-cli-row">
             <div className="term-cli-row-label">
               <strong>命令目录</strong>
-              <span style={{ fontFamily: 'var(--font-mono)' }}>
-                {cliStatus.binDir}（命令：{cliStatus.commands.join(' / ')}）
+              <span>
+                <code>{cliStatus.binDir}</code>（命令：{cliStatus.commands.join(' / ')}）
               </span>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
