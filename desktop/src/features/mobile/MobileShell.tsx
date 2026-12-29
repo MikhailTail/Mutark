@@ -149,6 +149,25 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
 
   const socketsRef = useRef<Map<string, SessionSocket>>(new Map())
   const handlersRef = useRef<Map<string, WsHandler>>(new Map())
+  const lastProbeAtRef = useRef(0)
+
+  /** 手机端按 LRU 保持最多 2 条活跃 WS，防止反复切会话泄漏连接并触达服务端 8 连接上限 */
+  const pruneMobileSockets = useCallback((keepSessionId: string) => {
+    const socks = socketsRef.current
+    const handlers = handlersRef.current
+    const MAX_MOBILE_SOCKETS = 2
+    if (socks.size <= MAX_MOBILE_SOCKETS) return
+    for (const sid of [...socks.keys()]) {
+      if (socks.size <= MAX_MOBILE_SOCKETS) break
+      if (sid === keepSessionId) continue
+      const stale = socks.get(sid)
+      socks.delete(sid)
+      stale?.close()
+      const h = handlers.get(sid)
+      handlers.delete(sid)
+      h?.dispose()
+    }
+  }, [])
 
   const activeSessionId = route.kind === 'session' || route.kind === 'swarm' ? route.sessionId : null
 
@@ -235,10 +254,13 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
     }
   }, [refreshHome])
 
-  // 手机切回前台时立即探活当前会话 WS 并刷新首页活性
+  // 手机切回前台 / 网络恢复时防抖探活当前会话 WS（600ms 内合并重复触发，避免 iOS 同时派发 visibilitychange + online 互相打断）
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      if (now - lastProbeAtRef.current < 600) return
+      lastProbeAtRef.current = now
       setForegroundTick(n => n + 1)
       void refreshHome()
       if (activeSessionId) {
@@ -287,15 +309,19 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
           },
         })
         socketsRef.current.set(sessionId, sock)
+        pruneMobileSockets(sessionId)
         sock.connect()
       } else {
-        setWsState('ready')
-        setWsFailures(0)
+        // 刷新 LRU 顺序并同步真实连接状态，不盲目覆盖为 ready
+        socketsRef.current.delete(sessionId)
+        socketsRef.current.set(sessionId, sock)
+        setWsState(sock.getState())
+        setWsFailures(sock.getFailures())
         sock.probeOrResume()
       }
       pushRoute({ kind: 'session', sessionId })
     },
-    [baseUrl, token, sessions, pushRoute],
+    [baseUrl, token, sessions, pushRoute, pruneMobileSockets],
   )
 
   const handleCreateTask = useCallback(
@@ -327,13 +353,14 @@ export function MobileShell({ layout, mode, baseUrl, token }: MobileShellProps) 
         },
       })
       socketsRef.current.set(sessionId, sock)
+      pruneMobileSockets(sessionId)
       sock.connect()
       if (opts.initialPrompt) {
         sock.send({ type: 'user_message', text: opts.initialPrompt })
       }
       pushRoute({ kind: 'session', sessionId })
     },
-    [baseUrl, token, refreshHome, pushRoute],
+    [baseUrl, token, refreshHome, pushRoute, pruneMobileSockets],
   )
 
   // 首页任务分组与计数
@@ -1004,13 +1031,15 @@ function MobileChatView({
         </div>
       </header>
 
-      {/* 防抖连接提示横幅（正常短暂切后台不闪烁） */}
+      {/* 防抖连接提示横幅（正常短暂切后台不闪烁；连续失败 >= 3 次时给出临时域名可能已变更的明确引导） */}
       {notice.banner && (
         <div className={`m-conn-banner ${wsState === 'pairing_required' ? 'err' : 'warn'}`} role="status">
           <span>
             {wsState === 'pairing_required'
               ? '这台手机的访问授权已失效或被撤销，请重新扫码配对。'
-              : '与电脑的连接暂时断开，正在自动重连…'}
+              : mode === 'remote-public' && wsFailures >= 3
+                ? '连接多次失败：若电脑端重启了「快速连接」，临时域名会变更，请在电脑重新扫码（或切换固定域名）。'
+                : '与电脑的连接暂时断开，正在自动重连…'}
           </span>
           {wsState === 'pairing_required' ? (
             <button type="button" className="m-btn primary sm" onClick={() => window.location.reload()}>

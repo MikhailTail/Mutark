@@ -37,7 +37,11 @@ import { H5AccessService } from '../persist/h5Access.js'
 import { LanAccessServer } from './lanAccessServer.js'
 import { handleH5AccessHttp } from './h5AccessApi.js'
 import { PublicAccessServer, isPublicAccessControlPath } from './publicAccess.js'
-import { resolveRemoteAccessProxy, verifyRemoteAccessGateway } from './remoteAccessConnectivity.js'
+import {
+  resolveRemoteAccessProxy,
+  verifyRemoteAccessGateway,
+  verifyRemoteAccessGatewayDetailed,
+} from './remoteAccessConnectivity.js'
 import { createResumableSocketHandler, parseResumeRequest, type ResumableSocketData, type SocketLike } from './resumableStreams.js'
 import { handleMemoryHttp } from './memoryApi.js'
 import { handleScheduledTasksHttp } from './scheduledApi.js'
@@ -235,7 +239,12 @@ function buildRuntimeContext(
         safeSend(ws, JSON.stringify({ kind: 'event', event }))
       })
       ;(ws as any).__unsub = unsub
-      void replayTo(ws, mgr, ws.data.lastSeq)
+      const startReplay = () => void replayTo(ws, mgr, ws.data.lastSeq)
+      if (!mgr.getRunner(sessionId)) {
+        void mgr.restoreSession(sessionId).catch(() => false).finally(startReplay)
+      } else {
+        startReplay()
+      }
     },
     async message(ws: SocketLike<WsData>, raw: string | Buffer) {
       let msg: ClientMessage
@@ -244,16 +253,21 @@ function buildRuntimeContext(
       } catch {
         return
       }
-      const runner = mgr.getRunner(ws.data.sessionId)
+      if (msg.type === 'ping') {
+        safeSend(ws, JSON.stringify({ kind: 'control', type: 'pong' }))
+        return
+      }
+      let runner = mgr.getRunner(ws.data.sessionId)
+      if (!runner) {
+        await mgr.restoreSession(ws.data.sessionId).catch(() => false)
+        runner = mgr.getRunner(ws.data.sessionId)
+      }
       if (!runner) {
         safeSend(ws, JSON.stringify({ kind: 'error', message: 'session not found' }))
         return
       }
 
       switch (msg.type) {
-        case 'ping':
-          safeSend(ws, JSON.stringify({ kind: 'control', type: 'pong' }))
-          break
         case 'sync':
           await replayTo(ws, mgr, msg.lastSeq)
           break
@@ -821,6 +835,7 @@ function buildRuntimeContext(
     verifyPreviewToken,
     resolveProxy: resolveRemoteAccessProxy,
     verifyGateway: verifyRemoteAccessGateway,
+    verifyGatewayDetailed: verifyRemoteAccessGatewayDetailed,
     storePath: extra?.publicAccessStorePath,
     staticDistDir: extra?.staticDistDir,
   })

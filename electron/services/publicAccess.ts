@@ -55,6 +55,8 @@ export interface PublicAccessManagerOptions {
   onState?: (status: DesktopPublicAccessStatus) => void
   powerSaveBlocker?: Pick<PowerSaveBlocker, 'start' | 'stop'>
   healthCheckIntervalMs?: number
+  healthVerifyWaitsMs?: readonly number[]
+  healthRecheckDelayMs?: number
 }
 
 const SETTINGS_VERSION = 1
@@ -66,11 +68,14 @@ const WAKE_SETTLE_MS = 2_000
 const WAKE_VERIFY_WAITS_MS = [0, 2_000, 4_000]
 const WAKE_VERIFY_BUDGET_MS = 15_000
 const HEALTH_CHECK_INTERVAL_MS = 5 * 60_000
+const HEALTH_RECHECK_AFTER_INCONCLUSIVE_MS = 60_000
+const HEALTH_RECHECK_AFTER_FAILURE_MS = 30_000
 const HEALTH_VERIFY_WAITS_MS = [0, 5_000, 10_000]
-const HEALTH_VERIFY_BUDGET_MS = 35_000
+const HEALTH_VERIFY_BUDGET_MS = 45_000
 const STABLE_ONLINE_MS = 60_000
 
 type AttachOutcome = 'online' | 'superseded' | 'failed'
+type VerifyOutcome = 'ok' | 'failed' | 'inconclusive' | null
 
 function pause(ms: number, signal: AbortSignal): Promise<boolean> {
   return new Promise(resolve => {
@@ -173,6 +178,7 @@ export class PublicAccessManager {
   private wakeProbe: AbortController | null = null
   private healthTimer: ReturnType<typeof setTimeout> | null = null
   private healthProbe: AbortController | null = null
+  private consecutiveHealthFailures = 0
   private suspended = false
   private suspendedGeneration: number | null = null
   private blockerId: number | null = null
@@ -370,8 +376,10 @@ export class PublicAccessManager {
     signal: AbortSignal,
     waits: readonly number[] = VERIFY_WAITS_MS,
     budgetMs = VERIFY_BUDGET_MS,
-  ): Promise<boolean | null> {
+    allowRecentTraffic = false,
+  ): Promise<VerifyOutcome> {
     const deadline = Date.now() + budgetMs
+    let sawInconclusive = false
     for (const [index, wait] of waits.entries()) {
       if (index > 0) {
         const remaining = deadline - Date.now()
@@ -379,11 +387,16 @@ export class PublicAccessManager {
         if (!(await pause(Math.min(wait, remaining), signal))) return null
       }
       if (!live()) return null
-      const result = await this.options.backend.request<{ ok: boolean }>('/verify', 'POST')
+      const result = await this.options.backend.request<{ ok: boolean; inconclusive?: boolean }>(
+        '/verify',
+        'POST',
+        allowRecentTraffic ? { allowRecentTraffic: true } : undefined,
+      )
       if (!live()) return null
-      if (result.ok === true) return true
+      if (result.ok === true) return 'ok'
+      if (result.inconclusive === true) sawInconclusive = true
     }
-    return false
+    return sawInconclusive ? 'inconclusive' : 'failed'
   }
 
   private async waitForRoute(
@@ -469,7 +482,7 @@ export class PublicAccessManager {
       this.update({ phase: 'checking' })
       const verified = await this.verifyPublicUrl(() => this.current(generation), controller.signal)
       if (verified === null) return this.getStatus()
-      if (!verified) {
+      if (verified !== 'ok') {
         throw new CloudflareTunnelError(
           proxyUrl ? 'proxy' : 'network',
           '公网域名未能连通本机受限网关',
@@ -479,6 +492,7 @@ export class PublicAccessManager {
       this.established = { publicUrl, key: this.tunnelKey() }
       this.onlineSince = Date.now()
       this.retryCount = 0
+      this.consecutiveHealthFailures = 0
       this.update({ publicUrl, state: 'online', phase: null, error: null })
     } catch (error) {
       if (error instanceof CloudflareTunnelError && error.retryStop) {
@@ -569,8 +583,8 @@ export class PublicAccessManager {
     this.healthProbe = null
   }
 
-  private scheduleHealthCheck(generation = this.generation): void {
-    const intervalMs = this.options.healthCheckIntervalMs ?? HEALTH_CHECK_INTERVAL_MS
+  private scheduleHealthCheck(generation = this.generation, overrideDelayMs?: number): void {
+    const intervalMs = overrideDelayMs ?? this.options.healthCheckIntervalMs ?? HEALTH_CHECK_INTERVAL_MS
     if (!Number.isFinite(intervalMs) || intervalMs <= 0) return
     if (!this.current(generation) || !this.wanted || this.stopUnconfirmed || this.stopping > 0) return
     if (this.status.state !== 'online' || !this.tunnel || !this.established) return
@@ -603,22 +617,39 @@ export class PublicAccessManager {
       this.wakeProbe === null &&
       this.attaching === null &&
       this.pending === null
-    let verified: boolean | null = false
-    let inconclusive = false
+    let verified: VerifyOutcome = 'failed'
     try {
-      verified = await this.verifyPublicUrl(live, controller.signal, HEALTH_VERIFY_WAITS_MS, HEALTH_VERIFY_BUDGET_MS)
+      verified = await this.verifyPublicUrl(
+        live,
+        controller.signal,
+        this.options.healthVerifyWaitsMs ?? HEALTH_VERIFY_WAITS_MS,
+        HEALTH_VERIFY_BUDGET_MS,
+        true,
+      )
     } catch {
       if (!live()) return
-      inconclusive = true
+      verified = 'inconclusive'
     } finally {
       if (this.healthProbe === controller) this.healthProbe = null
     }
-    if (!live()) return
-    if (inconclusive || verified === true) {
+    if (!live() || verified === null) return
+    if (verified === 'ok') {
+      this.consecutiveHealthFailures = 0
       this.scheduleHealthCheck(generation)
       return
     }
-    if (verified === null) return
+    if (verified === 'inconclusive') {
+      // 本机外发探测超时/代理抖动绝不销毁正在运行的隧道（尤其 Quick Tunnel 销毁会永久换域名导致手机彻底失联）
+      this.scheduleHealthCheck(generation, this.options.healthRecheckDelayMs ?? HEALTH_RECHECK_AFTER_INCONCLUSIVE_MS)
+      return
+    }
+    // 明确收到 530/404/网关不匹配：Quick Tunnel 需连续 2 轮确认才重建，避免偶发边缘误判
+    this.consecutiveHealthFailures += 1
+    if (this.settings.mode === 'quick' && this.consecutiveHealthFailures < 2) {
+      this.scheduleHealthCheck(generation, this.options.healthRecheckDelayMs ?? HEALTH_RECHECK_AFTER_FAILURE_MS)
+      return
+    }
+    this.consecutiveHealthFailures = 0
     await this.rebuildTunnel(generation)
   }
 
@@ -676,18 +707,24 @@ export class PublicAccessManager {
     this.wakeProbe = controller
     const live = () =>
       this.current(generation) && !controller.signal.aborted && this.tunnel === tunnel && this.status.state === 'online'
-    let verified: boolean | null = false
+    let verified: VerifyOutcome = 'failed'
     try {
-      verified = await this.verifyPublicUrl(live, controller.signal, WAKE_VERIFY_WAITS_MS, WAKE_VERIFY_BUDGET_MS)
+      verified = await this.verifyPublicUrl(live, controller.signal, WAKE_VERIFY_WAITS_MS, WAKE_VERIFY_BUDGET_MS, true)
     } catch {
       if (!live()) return
-      verified = false
+      verified = 'inconclusive'
     } finally {
       if (this.wakeProbe === controller) this.wakeProbe = null
     }
     if (!live() || verified === null) return
-    if (verified) {
+    if (verified === 'ok') {
+      this.consecutiveHealthFailures = 0
       this.scheduleHealthCheck(generation)
+      return
+    }
+    if (verified === 'inconclusive' && this.settings.mode === 'quick') {
+      // 唤醒初期网络/代理尚未完全恢复，先延迟复查，避免过早销毁 Quick Tunnel 换域名
+      this.scheduleHealthCheck(generation, HEALTH_RECHECK_AFTER_FAILURE_MS)
       return
     }
     await this.rebuildTunnel(generation)
@@ -846,7 +883,8 @@ export class PublicAccessManager {
       if (!live()) return 'superseded'
       const verified = await this.verifyPublicUrl(live, controller.signal)
       if (verified === null) return 'superseded'
-      if (!verified) return 'failed'
+      if (verified !== 'ok') return 'failed'
+      this.consecutiveHealthFailures = 0
       this.update({ state: 'online', phase: null, error: null, publicUrl })
       return 'online'
     } catch {

@@ -154,6 +154,8 @@ export class LanAccessServer {
       fetch: (req, server) => self.handleFetch(req, server),
       websocket: {
         maxPayloadLength: 16 * 1024 * 1024,
+        idleTimeout: 960,
+        sendPings: true,
         open(ws) {
           self.sockets.add(ws)
           self.touchPresence(ws.data.remoteDeviceId ?? MANUAL_SESSION_KEY)

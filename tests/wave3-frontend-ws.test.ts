@@ -46,9 +46,9 @@ class MockWebSocket {
     this.readyState = MockWebSocket.CLOSED
   }
 
-  triggerClose(): void {
+  triggerClose(code = 1006, reason = ''): void {
     this.readyState = MockWebSocket.CLOSED
-    this.onclose?.()
+    ;(this.onclose as unknown as ((ev: { code: number; reason: string }) => void) | null)?.({ code, reason })
   }
 
   triggerMessage(payload: unknown): void {
@@ -130,6 +130,54 @@ describe('H18: SessionSocket 稳定性与端口热切换', () => {
     const ws3 = MockWebSocket.instances[2]!
     ws3.open()
     expect(ws3.sent).toEqual([])
+    sock.close()
+  })
+
+  test('外出连接移动模式：probeOrResume 不打断握手、任意业务帧取消 pong 超时、流过期 1006 无缝重建、1008 limit 不误踢重配对', async () => {
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
+    const states: Array<{ state: string; failures: number }> = []
+    const sock = new SessionSocket('https://demo.trycloudflare.com', 's-mobile', () => {}, '', {
+      resumable: true,
+      onConnectionChange: (state, failures) => states.push({ state, failures }),
+    })
+
+    // 1. 正在 CONNECTING 握手时手机切前台触发 probeOrResume，绝不能粗暴切断并新建第 2 条 socket
+    sock.connect()
+    expect(MockWebSocket.instances.length).toBe(1)
+    const ws1 = MockWebSocket.instances[0]!
+    sock.probeOrResume()
+    expect(MockWebSocket.instances.length).toBe(1)
+    expect(ws1.closed).toBe(false)
+
+    // 完成握手进入 ready
+    ws1.open()
+    ws1.triggerMessage({ kind: 'control', type: 'stream_attached', resumed: false, reason: 'new', epoch: 'ep-1', stream: 'st-1' })
+    expect(sock.getState()).toBe('ready')
+    expect(sock.getFailures()).toBe(0)
+
+    // 2. 服务端拒绝续传（stream_attached resumed=false, reason='expired'）且 Cloudflare 将 close code 改写为 1006：
+    //    应自动以新流无缝重连，且不累加失败计数
+    ws1.triggerMessage({ kind: 'control', type: 'stream_attached', resumed: false, reason: 'expired' })
+    ws1.triggerClose(1006, '')
+    expect(sock.getFailures()).toBe(0)
+    expect(sock.getState()).toBe('connecting')
+    await new Promise(r => setTimeout(r, 250))
+    expect(MockWebSocket.instances.length).toBe(2)
+
+    // 3. 1008 Remote connection limit 必须走自动重连，不能误判为 pairing_required（授权撤销）
+    const ws2 = MockWebSocket.instances[1]!
+    ws2.open()
+    ws2.triggerClose(1008, 'Remote connection limit')
+    expect(sock.getState()).toBe('reconnecting')
+    expect(states.some(s => s.state === 'pairing_required')).toBe(false)
+
+    // 4. 真正的 1008 Remote access revoked 仍正确进入 pairing_required
+    await new Promise(r => setTimeout(r, 1050))
+    const ws3 = MockWebSocket.instances[2]!
+    ws3.open()
+    ws3.triggerClose(1008, 'Remote access revoked')
+    expect(sock.getState()).toBe('pairing_required')
+
     sock.close()
   })
 })

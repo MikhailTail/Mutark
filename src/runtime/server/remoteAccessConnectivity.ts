@@ -16,7 +16,13 @@ export async function resolveRemoteAccessProxy(): Promise<{ proxyUrl: string | n
   return { proxyUrl }
 }
 
-export async function verifyRemoteAccessGateway(
+export interface GatewayVerifyResult {
+  ok: boolean
+  /** true 表示本次探测因超时/代理波动/边缘 5xx 无法下结论，不应据此销毁正在工作的隧道 */
+  inconclusive: boolean
+}
+
+export async function verifyRemoteAccessGatewayDetailed(
   origin: string,
   gatewayId: string,
   deps: {
@@ -24,15 +30,17 @@ export async function verifyRemoteAccessGateway(
     resolveProxy?: () => Promise<{ proxyUrl: string | null }>
     timeoutMs?: number
   } = {},
-): Promise<boolean> {
-  if (!gatewayId) return false
+): Promise<GatewayVerifyResult> {
+  if (!gatewayId) return { ok: false, inconclusive: false }
   let target: URL
   try {
     target = new URL('/health', origin)
   } catch {
-    return false
+    return { ok: false, inconclusive: false }
   }
-  if (target.protocol !== 'https:' || target.origin !== origin) return false
+  if (target.protocol !== 'https:' || target.origin !== origin) {
+    return { ok: false, inconclusive: false }
+  }
 
   try {
     const { proxyUrl } = await (deps.resolveProxy ?? resolveRemoteAccessProxy)()
@@ -41,20 +49,28 @@ export async function verifyRemoteAccessGateway(
       method: 'GET',
       redirect: 'manual',
       cache: 'no-store',
-      signal: AbortSignal.timeout(deps.timeoutMs ?? 6000),
+      signal: AbortSignal.timeout(deps.timeoutMs ?? 12_000),
       headers: { Accept: 'application/json' },
       ...(proxyUrl ? { proxy: proxyUrl } : {}),
     }
     const response = await fetchImpl(target, init)
-    if (!response.ok) return false
-    if (!(response.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) return false
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      // Cloudflare 530 / 404 / 410 明确表示隧道或路由已不存在；其余 5xx/429 视为瞬态波动
+      const definitive = response.status === 530 || response.status === 404 || response.status === 410
+      return { ok: false, inconclusive: !definitive }
+    }
+    if (!(response.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) {
+      await response.body?.cancel().catch(() => {})
+      return { ok: false, inconclusive: false }
+    }
     const declaredLen = Number(response.headers.get('content-length') ?? 0)
     if (Number.isFinite(declaredLen) && declaredLen > 4096) {
       await response.body?.cancel().catch(() => {})
-      return false
+      return { ok: false, inconclusive: false }
     }
     const reader = response.body?.getReader()
-    if (!reader) return false
+    if (!reader) return { ok: false, inconclusive: true }
     let body = ''
     const decoder = new TextDecoder()
     try {
@@ -64,7 +80,7 @@ export async function verifyRemoteAccessGateway(
         body += decoder.decode(value, { stream: true })
         if (body.length > 4096) {
           await reader.cancel().catch(() => {})
-          return false
+          return { ok: false, inconclusive: false }
         }
       }
       body += decoder.decode()
@@ -75,12 +91,31 @@ export async function verifyRemoteAccessGateway(
     try {
       parsed = JSON.parse(body)
     } catch {
-      return false
+      return { ok: false, inconclusive: false }
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, inconclusive: false }
+    }
     const rec = parsed as Record<string, unknown>
-    return rec.status === 'ok' && rec.gatewayId === gatewayId
+    return {
+      ok: rec.status === 'ok' && rec.gatewayId === gatewayId,
+      inconclusive: false,
+    }
   } catch {
-    return false
+    // 电脑自身外发探测超时、DNS 抖动或本地代理瞬断，绝不等同于隧道已死
+    return { ok: false, inconclusive: true }
   }
+}
+
+export async function verifyRemoteAccessGateway(
+  origin: string,
+  gatewayId: string,
+  deps: {
+    fetch?: typeof fetch
+    resolveProxy?: () => Promise<{ proxyUrl: string | null }>
+    timeoutMs?: number
+  } = {},
+): Promise<boolean> {
+  const res = await verifyRemoteAccessGatewayDetailed(origin, gatewayId, deps)
+  return res.ok
 }

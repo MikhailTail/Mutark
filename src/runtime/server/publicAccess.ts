@@ -187,6 +187,7 @@ export interface PublicAccessDeps {
   verifyPreviewToken: (token: string, sessionId: string) => boolean
   resolveProxy: () => Promise<{ proxyUrl: string | null }>
   verifyGateway: (origin: string, gatewayId: string) => Promise<boolean>
+  verifyGatewayDetailed?: (origin: string, gatewayId: string) => Promise<{ ok: boolean; inconclusive: boolean }>
   storePath?: string
   staticDistDir?: string
   now?: () => number
@@ -397,12 +398,21 @@ export class PublicAccessServer {
       fetch: (req, srv) => self.fetch(req, srv),
       websocket: {
         maxPayloadLength: 16 * 1024 * 1024,
+        idleTimeout: 960,
+        sendPings: true,
         open(ws) {
-          if (
-            !self.authorizedDevice(ws.data.remoteDeviceId) ||
-            self.sockets.size >= 64 ||
-            [...self.sockets].filter(s => s.data.remoteDeviceId === ws.data.remoteDeviceId).length >= 8
-          ) {
+          if (!self.authorizedDevice(ws.data.remoteDeviceId)) {
+            ws.close(1008, 'Remote access revoked')
+            return
+          }
+          // 同一设备弱网重连时旧的半开 TCP 连接可能尚未触发 close；优先淘汰该设备最旧连接，绝不锁死新连接
+          const sameDeviceSockets = [...self.sockets].filter(s => s.data.remoteDeviceId === ws.data.remoteDeviceId)
+          while (sameDeviceSockets.length >= 8) {
+            const oldest = sameDeviceSockets.shift()!
+            self.sockets.delete(oldest)
+            try { oldest.close(4000, 'Superseded by newer connection') } catch { /* ignore */ }
+          }
+          if (self.sockets.size >= 64) {
             ws.close(1008, 'Remote connection limit')
             return
           }
@@ -494,14 +504,25 @@ export class PublicAccessServer {
         return respond(this.status())
       }
       if (route === 'verify' && request.method === 'POST') {
-        if (!this.server || !this.publicUrl || !this.gatewayId) return respond({ ok: false })
+        if (!this.server || !this.publicUrl || !this.gatewayId) return respond({ ok: false, inconclusive: false })
         const origin = this.publicUrl
         const gatewayId = this.gatewayId
-        const ok = await this.deps.verifyGateway(origin, gatewayId)
-        if (ok && this.server !== null && this.publicUrl === origin && this.gatewayId === gatewayId) {
+        // 后台健康巡检：只要网关当前存在活跃手机 WS 或近 2 分钟有已鉴权流量，直接说明隧道畅通，避免本机外发探测超时误杀正在使用的隧道
+        if (input.allowRecentTraffic === true && this.verifiedPublicUrl === origin) {
+          const now = this.now()
+          const hasRecentClient =
+            this.sockets.size > 0 || [...this.lastSeenAt.values()].some(ts => now - ts < 120_000)
+          if (hasRecentClient) {
+            return respond({ ok: true, activeTraffic: true })
+          }
+        }
+        const detailed = this.deps.verifyGatewayDetailed
+          ? await this.deps.verifyGatewayDetailed(origin, gatewayId)
+          : { ok: await this.deps.verifyGateway(origin, gatewayId), inconclusive: false }
+        if (detailed.ok && this.server !== null && this.publicUrl === origin && this.gatewayId === gatewayId) {
           this.confirmOriginVerified(origin)
         }
-        return respond({ ok })
+        return respond({ ok: detailed.ok, inconclusive: detailed.inconclusive })
       }
       if (route === 'disable' && request.method === 'POST') {
         return respond(this.disable({ restart: input.reason === 'restart' }))

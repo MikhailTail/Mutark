@@ -25,6 +25,7 @@ import {
   PublicAccessServer,
   isPublicBusinessPathAllowed,
 } from '../src/runtime/server/publicAccess.js'
+import { verifyRemoteAccessGatewayDetailed } from '../src/runtime/server/remoteAccessConnectivity.js'
 import {
   createResumableSocketHandler,
   parseResumeRequest,
@@ -961,5 +962,229 @@ describe('移动端布局判定、只读目录浏览与随包 cloudflared 定位
     expect(mobileShell).toContain('跟随手机')
     expect(indexHtml).toContain('prefers-color-scheme: dark')
     expect(indexHtml).toContain('apple-touch-icon')
+  })
+})
+
+describe('外出连接稳定性回归 — 隧道探测区分、活跃流量免误杀与僵尸连接驱逐', () => {
+  test('verifyRemoteAccessGatewayDetailed 区分瞬态超时/502（inconclusive）与明确死链 530/404/网关不匹配', async () => {
+    const okRes = await verifyRemoteAccessGatewayDetailed('https://demo.trycloudflare.com', 'gw-123', {
+      resolveProxy: async () => ({ proxyUrl: null }),
+      fetch: (async () =>
+        new Response(JSON.stringify({ status: 'ok', gatewayId: 'gw-123' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as unknown as typeof fetch,
+    })
+    expect(okRes).toEqual({ ok: true, inconclusive: false })
+
+    // 代理抖动 / 外发超时：inconclusive=true，绝不触发销毁 Quick Tunnel
+    const timeoutRes = await verifyRemoteAccessGatewayDetailed('https://demo.trycloudflare.com', 'gw-123', {
+      resolveProxy: async () => ({ proxyUrl: null }),
+      fetch: (async () => {
+        throw new Error('The operation timed out')
+      }) as unknown as typeof fetch,
+    })
+    expect(timeoutRes).toEqual({ ok: false, inconclusive: true })
+
+    const transient502 = await verifyRemoteAccessGatewayDetailed('https://demo.trycloudflare.com', 'gw-123', {
+      resolveProxy: async () => ({ proxyUrl: null }),
+      fetch: (async () => new Response('Bad Gateway', { status: 502 })) as unknown as typeof fetch,
+    })
+    expect(transient502).toEqual({ ok: false, inconclusive: true })
+
+    // Cloudflare 530 明确代表隧道已死：inconclusive=false
+    const dead530 = await verifyRemoteAccessGatewayDetailed('https://demo.trycloudflare.com', 'gw-123', {
+      resolveProxy: async () => ({ proxyUrl: null }),
+      fetch: (async () => new Response('Origin DNS error', { status: 530 })) as unknown as typeof fetch,
+    })
+    expect(dead530).toEqual({ ok: false, inconclusive: false })
+
+    // gatewayId 不匹配：明确路由串台，inconclusive=false
+    const mismatch = await verifyRemoteAccessGatewayDetailed('https://demo.trycloudflare.com', 'gw-123', {
+      resolveProxy: async () => ({ proxyUrl: null }),
+      fetch: (async () =>
+        new Response(JSON.stringify({ status: 'ok', gatewayId: 'other-gw' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as unknown as typeof fetch,
+    })
+    expect(mismatch).toEqual({ ok: false, inconclusive: false })
+  })
+
+  test('PublicAccessServer /verify 在手机有近期流量时走活跃流量短路，且同设备超 8 条连接自动驱逐最旧连接而非拒连', async () => {
+    const dir = makeTempDir('mutark-pa-stab-')
+    const distDir = makeTempDir('mutark-pa-stab-dist-')
+    writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>OK</body></html>')
+
+    let probeState: { ok: boolean; inconclusive: boolean } = { ok: true, inconclusive: false }
+    let probeCalls = 0
+    const pa = new PublicAccessServer({
+      storePath: path.join(dir, 'public-access-devices.json'),
+      staticDistDir: distDir,
+      resolveProxy: async () => ({ proxyUrl: null }),
+      verifyGateway: async () => probeState.ok,
+      verifyGatewayDetailed: async () => {
+        probeCalls++
+        return probeState
+      },
+      verifyPreviewToken: () => false,
+      handleBusinessRequest: async () => new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } }),
+      websocket: { open() {}, message() {}, close() {} },
+    })
+
+    const ORIGIN = 'https://stable-test.trycloudflare.com'
+    const enabled = pa.enable(ORIGIN)
+    const base = `http://127.0.0.1:${enabled.port}`
+
+    try {
+      // 1. 首次启动校验通过（记录 verifiedPublicUrl）
+      const v1 = await pa.control(new Request('http://127.0.0.1/api/public-access/verify', { method: 'POST', body: '{}' }))
+      expect(await v1.json()).toEqual({ ok: true, inconclusive: false })
+      expect(probeCalls).toBe(1)
+
+      // 2. 完成一次手机配对并产生真实请求刷新 lastSeenAt
+      const pairCodeRes = await pa.control(new Request('http://127.0.0.1/api/public-access/pairing', { method: 'POST', body: '{}' }))
+      const { secret } = (await pairCodeRes.json()) as { secret: string }
+      const pairRes = await fetch(`${base}/api/public-access/pair`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ secret, name: 'Test iPhone', clientType: 'native' }),
+      })
+      const { id, claimSecret } = (await pairRes.json()) as { id: string; claimSecret: string }
+      await pa.control(
+        new Request('http://127.0.0.1/api/public-access/approve', {
+          method: 'POST',
+          body: JSON.stringify({ id }),
+        }),
+      )
+      const claimRes = await fetch(`${base}/api/public-access/claim`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'content-type': 'application/json' },
+        body: JSON.stringify({ id, claimSecret }),
+      })
+      const { token } = (await claimRes.json()) as { token: string }
+      const apiRes = await fetch(`${base}/api/sessions`, {
+        headers: { Origin: ORIGIN, Authorization: `Bearer ${token}` },
+      })
+      expect(apiRes.status).toBe(200)
+
+      // 3. 即使此时本机外发探测超时，带 allowRecentTraffic=true 的定时巡检仍直接放行，不触发外发探测
+      probeState = { ok: false, inconclusive: true }
+      const v2 = await pa.control(
+        new Request('http://127.0.0.1/api/public-access/verify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ allowRecentTraffic: true }),
+        }),
+      )
+      expect(await v2.json()).toEqual({ ok: true, activeTraffic: true })
+      expect(probeCalls).toBe(1)
+
+      // 4. 同设备连续建立 10 条 WebSocket，第 9/10 条必须成功握手并驱逐最旧连接（而非 1008 锁死手机）
+      const sockets: WebSocket[] = []
+      const closedCodes: number[] = []
+      try {
+        for (let i = 0; i < 10; i++) {
+          const ws = new WebSocket(`ws://127.0.0.1:${enabled.port}/ws/sess-${i}`, {
+            headers: { Origin: ORIGIN, Authorization: `Bearer ${token}` },
+          } as unknown as string[])
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error(`ws-${i} open timeout`)), 3000)
+            ws.onopen = () => {
+              clearTimeout(t)
+              resolve()
+            }
+            ws.onerror = () => {
+              clearTimeout(t)
+              reject(new Error(`ws-${i} error`))
+            }
+          })
+          ws.onclose = ev => {
+            closedCodes.push(ev.code)
+          }
+          sockets.push(ws)
+        }
+        await new Promise(r => setTimeout(r, 80))
+        // 前 2 条最旧连接被 4000 驱逐，后 8 条（含最新 2 条）保持 OPEN
+        expect(closedCodes.filter(c => c === 4000).length).toBeGreaterThanOrEqual(2)
+        expect(sockets[8]!.readyState).toBe(WebSocket.OPEN)
+        expect(sockets[9]!.readyState).toBe(WebSocket.OPEN)
+      } finally {
+        for (const ws of sockets) {
+          try { ws.close() } catch { /* ignore */ }
+        }
+      }
+    } finally {
+      pa.disable()
+    }
+  })
+
+  test('PublicAccessManager 定时健康检查：inconclusive 绝不销毁 Quick Tunnel，明确死链需连续 2 轮才重建', async () => {
+    const dir = makeTempDir('mutark-pam-hc-')
+    let tunnelStarts = 0
+    let verifyReply: { ok: boolean; inconclusive?: boolean } = { ok: true, inconclusive: false }
+    let verifyCount = 0
+
+    const makeFakeTunnel = (url: string): CloudflareTunnel => ({
+      url,
+      async publishedRoutes() { return null },
+      async stop() {},
+      onExit() { return () => {} },
+    })
+
+    const mgr = new PublicAccessManager({
+      directory: dir,
+      backend: {
+        async request<T>(route: string) {
+          if (route === '/network') return { proxyUrl: null } as T
+          if (route === '/enable') {
+            return { enabled: true, port: DEFAULT_PUBLIC_ACCESS_PORT, publicUrl: `https://t${tunnelStarts}.trycloudflare.com`, pending: [], devices: [] } as T
+          }
+          if (route === '/origin') {
+            return { enabled: true, port: DEFAULT_PUBLIC_ACCESS_PORT, publicUrl: `https://t${tunnelStarts}.trycloudflare.com`, pending: [], devices: [] } as T
+          }
+          if (route === '/verify') {
+            verifyCount++
+            // 首次建连（verifyCount === 1）放行；后续巡检返回当前 verifyReply
+            if (verifyCount === 1) return { ok: true, inconclusive: false } as T
+            return verifyReply as T
+          }
+          if (route === '/disable') return { enabled: false, port: null, publicUrl: null, pending: [], devices: [] } as T
+          return {} as T
+        },
+      },
+      startTunnel: async () => {
+        tunnelStarts++
+        return makeFakeTunnel(`https://t${tunnelStarts}.trycloudflare.com`)
+      },
+      powerSaveBlocker: { start: () => 1, stop: () => true },
+      healthCheckIntervalMs: 30,
+      healthVerifyWaitsMs: [0],
+      healthRecheckDelayMs: 30,
+    })
+
+    try {
+      // 1. 开启进入 online，随后模拟持续 inconclusive（如本机代理超时）
+      verifyReply = { ok: false, inconclusive: true }
+      const st = await mgr.start(PUBLIC_ACCESS_CONSENT_VERSION)
+      expect(st.state).toBe('online')
+      expect(tunnelStarts).toBe(1)
+
+      // 等待多轮健康检查：inconclusive 绝不能销毁 Quick Tunnel 或换域名
+      await new Promise(r => setTimeout(r, 140))
+      expect(mgr.getStatus().state).toBe('online')
+      expect(tunnelStarts).toBe(1)
+      expect(verifyCount).toBeGreaterThanOrEqual(3)
+
+      // 2. 改为明确失败（如 530），连续 2 轮失败后才真正重建隧道
+      verifyReply = { ok: false, inconclusive: false }
+      const startRebuildWait = Date.now()
+      while (tunnelStarts < 2 && Date.now() - startRebuildWait < 2000) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(tunnelStarts).toBeGreaterThanOrEqual(2)
+    } finally {
+      await mgr.dispose()
+    }
   })
 })

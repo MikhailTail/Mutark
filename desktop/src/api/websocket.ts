@@ -52,7 +52,14 @@ export interface SessionSocketOptions {
 const MAX_OFFLINE_QUEUE = 100
 const STREAM_ACK_EVERY = 500
 const MAX_COMMAND_RESENDS = 2
-const RESUME_PROBE_TIMEOUT_MS = 2500
+/** 手机切回前台通过 Cloudflare 隧道探活的宽容超时（避免高延迟蜂窝网络误杀健康连接） */
+const RESUME_PROBE_TIMEOUT_MS = 8_000
+/** 仅在距上次收到任意服务端帧超过该时长时才在切回前台发起主动探活 */
+const PROBE_FRESH_WINDOW_MS = 4_000
+/** WS 建连 + 等待 stream_attached 的握手超时，防止移动网络半开僵死 */
+const HANDSHAKE_TIMEOUT_MS = 12_000
+const MOBILE_HEARTBEAT_INTERVAL_MS = 20_000
+const MOBILE_PONG_TIMEOUT_MS = 15_000
 
 function generateStreamId(): string {
   const bytes = new Uint8Array(16)
@@ -93,12 +100,15 @@ export class SessionSocket {
   private lastSeq = 0
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = 1000
   private closedByUser = false
   private queue: string[] = []
   private connectionState: WsConnectionState = 'offline'
   private failures = 0
+  private lastMessageAt = 0
+  private pendingFreshRestart = false
   private readonly resumable: boolean
   private readonly onConnectionChange?: (state: WsConnectionState, failures: number) => void
 
@@ -122,6 +132,14 @@ export class SessionSocket {
     if (this.resumable) this.streamId = generateStreamId()
   }
 
+  getState(): WsConnectionState {
+    return this.connectionState
+  }
+
+  getFailures(): number {
+    return this.failures
+  }
+
   private setState(next: WsConnectionState): void {
     if (this.connectionState === next) return
     this.connectionState = next
@@ -138,11 +156,18 @@ export class SessionSocket {
     this.connect()
   }
 
-  /** 手机回到前台时立即探活：若连接仍通 2.5s 内收到 pong 继续用，否则立刻重连续传 */
+  /** 手机回到前台时温和探活：不打断正在握手中的连接；刚收到数据时直接跳过；否则发 ping 等待 8s */
   probeOrResume(): void {
     if (this.closedByUser || this.connectionState === 'pairing_required') return
     const ws = this.ws
+    if (ws && ws.readyState === WebSocket.CONNECTING) {
+      // 正在 Cloudflare 握手途中，绝不粗暴打断重来（由 handshakeTimer 兜底防僵死）
+      return
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if (this.connectionState === 'ready' && Date.now() - this.lastMessageAt < PROBE_FRESH_WINDOW_MS) {
+        return
+      }
       try {
         ws.send(JSON.stringify(this.resumable ? { type: 'ping', ack: this.streamLastFrameSeq } : { type: 'ping' }))
         this.clearPongTimer()
@@ -176,7 +201,9 @@ export class SessionSocket {
 
   connect(): void {
     this.closedByUser = false
+    this.pendingFreshRestart = false
     this.clearReconnectTimer()
+    this.clearHandshakeTimer()
     this.stopHeartbeat()
     const prev = this.ws
     this.ws = null
@@ -200,17 +227,26 @@ export class SessionSocket {
     const ws = new WebSocket(wsUrl)
     this.ws = ws
 
-    let opened = false
+    // 防止移动端弱网 / Cloudflare 半开连接长期卡在 CONNECTING 或迟迟不发 stream_attached
+    this.handshakeTimer = setTimeout(() => {
+      if (this.ws === ws && this.connectionState !== 'ready') {
+        try { ws.close() } catch { /* ignore */ }
+      }
+    }, HANDSHAKE_TIMEOUT_MS)
+
+    let readyReached = false
     ws.onopen = () => {
       if (this.closedByUser || ws !== this.ws) {
         try { ws.close() } catch { /* ignore */ }
         return
       }
-      opened = true
-      this.failures = 0
-      this.reconnectDelay = 1000
+      this.lastMessageAt = Date.now()
       this.startHeartbeat()
       if (!this.resumable) {
+        readyReached = true
+        this.clearHandshakeTimer()
+        this.failures = 0
+        this.reconnectDelay = 1000
         this.setState('ready')
         this.flushPlainQueue(ws)
       }
@@ -218,6 +254,10 @@ export class SessionSocket {
 
     ws.onmessage = ev => {
       if (this.closedByUser || ws !== this.ws) return
+      // 收到任意服务端帧即证明链路存活，立即清除待超时的 pongTimer（避免流式输出期间误杀）
+      this.lastMessageAt = Date.now()
+      this.clearPongTimer()
+
       let msg: WsIncoming
       try {
         msg = JSON.parse(String(ev.data)) as WsIncoming
@@ -238,7 +278,11 @@ export class SessionSocket {
 
       // 可续传握手与命令确认控制帧（不透传到业务层）
       if (msg.kind === 'control' && msg.type === 'stream_attached') {
+        this.clearHandshakeTimer()
         if (msg.resumed) {
+          readyReached = true
+          this.failures = 0
+          this.reconnectDelay = 1000
           this.streamEpoch = msg.epoch
           this.setState('ready')
           const cack = typeof msg.cack === 'number' ? msg.cack : 0
@@ -258,16 +302,22 @@ export class SessionSocket {
           }
           this.flushPlainQueue(ws)
         } else if (msg.reason === 'new') {
+          readyReached = true
+          this.failures = 0
+          this.reconnectDelay = 1000
           this.streamEpoch = msg.epoch
           this.setState('ready')
           this.flushPlainQueue(ws)
         } else {
-          // 续传窗口过期/重启换 epoch/断层：马上开启新流冷同步
+          // 续传窗口过期/重启换 epoch/断层：不依赖 Cloudflare 是否透传 4001 close code，立即重置并以新流冷同步重连
           this.streamId = generateStreamId()
           this.streamEpoch = undefined
           this.streamLastFrameSeq = 0
           this.streamAckedSeq = 0
           this.outbox = []
+          this.pendingFreshRestart = true
+          this.reconnectDelay = 150
+          try { ws.close(1000, 'restart fresh stream') } catch { /* ignore */ }
         }
         return
       }
@@ -280,34 +330,35 @@ export class SessionSocket {
         if (msg.event.seq <= this.lastSeq) return
         this.lastSeq = msg.event.seq
       }
-      if (msg.kind === 'control' && msg.type === 'pong') {
-        this.clearPongTimer()
-      }
       this.onMessage(msg)
     }
 
     ws.onclose = ev => {
       if (ws !== this.ws) return
       this.ws = null
+      this.clearHandshakeTimer()
       this.stopHeartbeat()
       if (this.closedByUser) return
-      // 1008（撤销授权 / Token 失效）：不再无脑重连，立即切 pairing_required 提醒用户
-      if (ev.code === 1008 && /revoked|token|unauthorized|limit/i.test(ev.reason || '')) {
+      const closeCode = ev?.code ?? 1006
+      const closeReason = ev?.reason || ''
+      // 仅对真正的授权撤销/令牌无效/Origin 拒绝停止重连，绝不把并发连接数或限流误判为“授权撤销”
+      if (closeCode === 1008 && /revoked|token|unauthorized|origin/i.test(closeReason)) {
         this.setState('pairing_required')
         return
       }
-      // 4001（流不可续传）：立即用新流重连，不计入失败退避
-      if (ev.code === 4001 && this.resumable) {
+      // 4001 或已收到 stream_attached 拒绝：无缝用新流快速重连，不计入失败退避
+      if (this.pendingFreshRestart || (closeCode === 4001 && this.resumable)) {
+        this.pendingFreshRestart = false
         this.streamId = generateStreamId()
         this.streamEpoch = undefined
         this.streamLastFrameSeq = 0
         this.streamAckedSeq = 0
-        this.reconnectDelay = 300
-        this.setState('reconnecting')
+        this.reconnectDelay = 200
+        this.setState('connecting')
         this.scheduleReconnect()
         return
       }
-      if (!opened) this.failures++
+      if (!readyReached) this.failures++
       this.setState('reconnecting')
       this.onConnectionChange?.('reconnecting', this.failures)
       this.scheduleReconnect()
@@ -368,6 +419,7 @@ export class SessionSocket {
   close(): void {
     this.closedByUser = true
     this.clearReconnectTimer()
+    this.clearHandshakeTimer()
     this.stopHeartbeat()
     this.queue = []
     this.outbox = []
@@ -387,7 +439,8 @@ export class SessionSocket {
 
   private startHeartbeat(): void {
     this.stopHeartbeat()
-    const intervalMs = this.resumable ? 15_000 : 30_000
+    const intervalMs = this.resumable ? MOBILE_HEARTBEAT_INTERVAL_MS : 30_000
+    const pongTimeoutMs = this.resumable ? MOBILE_PONG_TIMEOUT_MS : 10_000
     this.pingTimer = setInterval(() => {
       const ws = this.ws
       if (!ws || ws.readyState !== WebSocket.OPEN) return
@@ -406,7 +459,7 @@ export class SessionSocket {
         if (this.ws === ws) {
           try { ws.close() } catch { /* ignore */ }
         }
-      }, 10_000)
+      }, pongTimeoutMs)
     }, intervalMs)
   }
 
@@ -419,6 +472,11 @@ export class SessionSocket {
   private clearPongTimer(): void {
     if (this.pongTimer) clearTimeout(this.pongTimer)
     this.pongTimer = null
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer) clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
   }
 
   private clearReconnectTimer(): void {
