@@ -23,7 +23,8 @@
 
 ### 3. 多模型热切换与凭据加密
 - **统一 IR 架构**：内部以 Anthropic Messages 作为统一中间表示，原生兼容 Anthropic 与 OpenAI 协议。
-- **开箱即用预设**：内置 **Claude 官方、DeepSeek、智谱 GLM、Kimi (Moonshot)、Meta Muse（1M 上下文）、OpenAI 兼容端点及自定义** 多卡片配置，支持在对话中无中断热切换模型与推理强度。
+- **开箱即用预设**：内置 **Claude 官方、DeepSeek、智谱 GLM、Kimi (Moonshot)、Meta Muse（1M 上下文）、OpenAI 兼容端点及自定义** 多卡片配置，支持在对话中无中断热切换模型与推理强度。  
+  <sub>注：需自备对应模型服务商的 API Key，Mutark 仅作为本地客户端与运行工具，软件本身不提供大模型服务。</sub>
 - **本地加密持久化**：Electron 主进程优先使用 OS 级 `safeStorage` 保护密钥，服务端以 AES-256-GCM 加密落盘（密钥文件 `~/.mutark/secret.key`，权限 `0600`），会话事件采用 JSONL 真相源 + SQLite 索引持久化。
 
 ### 4. MCP、Skills、Plugins 与桌面自动化
@@ -38,7 +39,7 @@
   - 手机单栈导航（支持返回手势）/ 平板分栏自适应壳层，支持浅色 / 深色 / 跟随手机（平板）主题同步及悬浮「回到最新」按钮；
   - 可续传 WebSocket 断线增量补帧 + 30 秒单次原子消费 `ws-ticket`（兼容 iOS Safari / 手机浏览器无痕模式）、拇指区审批 Dock、工作区只读文件预览与下载。
 
-### 6. 8 平台 IM 机器人接入
+### 6. IM 平台接入
 - 内置独立子进程守护的 IM 适配器，支持 **QQ、微信、企业微信、钉钉、飞书、Telegram、Slack** 以及 **Meta Muse（Remote Streamable HTTP MCP，支持 Bearer 与 OAuth 2.1 PKCE）**。
 - 支持扫码快捷配对 / 6 位配对码审批、流式回复、图片附件安全边界校验及远程工具权限审批交互。
 
@@ -46,8 +47,9 @@
 - **宿主机交互终端**：基于 `node-pty` + `xterm.js`，支持对话区底部与右侧栏一键切换停靠、多标签管理及 PowerShell 7 / Windows PowerShell / CMD / Git Bash 启动配置。
 - **命令行工具（`mutark` / 短别名 `mtk`）**：与桌面端共享供应商、会话、Skills、Plugins 与 MCP 配置；支持交互式 REPL、`-p` 管道非交互模式（`text` / `json` / `stream-json`）、`-c` / `-r` 续接桌面端会话，并支持在设置页或 Windows 安装向导中一键加入系统 `PATH`。
 
-### 8. 诊断与一键自检（Diagnostics & Doctor）
-- 设置页内置诊断中心并对应 `mutark doctor` 命令，覆盖运行环境、Runtime 健康度、模型连通性、系统代理、Shell 与 PATH 检测及脱敏诊断报告导出。
+### 8. 本地安全、细粒度权限与一键诊断
+- **细粒度权限治理**：内置持久化 `allow` / `ask` / `deny` 规则引擎（`~/.mutark/permission-rules.json`，仅桌面端可修改），支持只读安全命令自动免审、按命令前缀记住允许（如 `Bash(bun test:*)`）、敏感路径硬保护（`~/.mutark/secret.key`、`~/.ssh`、`.git/hooks` 等）、PowerShell / Bash 深度风险解析以及子进程 AI/搜索密钥环境变量清洗。
+- **诊断与自检（Diagnostics & Doctor）**：设置页内置诊断中心并对应 `mutark doctor` 命令，覆盖运行环境、Runtime 健康度、模型连通性、系统代理、Shell 与 PATH 检测及脱敏诊断报告导出。
 
 ---
 
@@ -61,56 +63,17 @@
 
 ### 目录结构
 
-```text
-bin/                        # CLI 入口包装（mutark / mtk）
-builtin-plugins/            # 随包内置插件（cad-zh / wps-office）
-electron/                   # Electron Host（main / preload / services）
-└─ services/                # 终端 PTY / CLI Shim / Cloudflare 隧道与代理 / 外出连接状态机
+点击任意目录跳转查看该模块的详细子目录说明：
 
-src/
-├─ cli/                     # Mutark CLI（REPL / -p 打印模式 / 会话桥接 / 子命令）
-└─ runtime/                 # 独立 Agent Runtime 进程
-   ├─ agents/               # 内置 Agent 定义与管理
-   ├─ browser/              # Browser Use 浏览器自动化
-   ├─ computer/             # Computer Use 桌面操作与门控
-   ├─ context/              # 上下文窗口计算与自动压缩
-   ├─ diagnostics/          # 系统诊断与 Doctor 探测
-   ├─ im/                   # 8 平台 IM 接入（含 Meta Muse MCP Server）
-   ├─ loop/                 # Agent Loop 状态机、SessionRunner 与轮次文件快照
-   ├─ mcp/                  # MCP 客户端运行时与 MCP Apps 桥接
-   ├─ memory/               # 持久记忆存储
-   ├─ orchestrator/         # 多 Agent 编排（mailbox / taskboard / worktree）
-   ├─ permissions/          # 权限策略与审批流
-   ├─ persist/              # JSONL EventLog + SQLite 索引 + 加密凭据/设置持久化
-   ├─ plugins/              # 插件市场与本地插件加载
-   ├─ proxy/                # 模型客户端（Anthropic / OpenAI 兼容）与预设
-   ├─ scheduled/            # 定时任务调度器
-   ├─ server/               # 主网关 / 局域网网关 / 公网受限网关 / 可续传 WS 流
-   ├─ shared/               # 统一事件协议（seq 包络）
-   ├─ skills/               # 技能发现、解析与管理
-   ├─ swarm/                # Swarm 留言板、成员角色、关系图与工作区管理
-   ├─ tools/                # 内置工具集（含原生 WebSearch / WebFetch）
-   └─ voice/                # 本地语音识别服务
-
-desktop/src/                # React 前端（桌面端 + 移动端 H5）
-├─ api/                     # HTTP / 可续传 WS 客户端与事件分发
-├─ stores/                  # Zustand 状态库（session / team / plan / swarm / im / terminal…）
-├─ hooks/                   # 主题同步（浅色/深色/跟随系统）、设置管理
-├─ lib/                     # 移动端运行时、诊断采集与自愈
-└─ features/
-   ├─ chat/                 # 对话流、富输入（/ 与 @）、子代理卡片、回退、Minimap
-   ├─ mobile/               # 手机/平板壳层、配对门控、审批 Dock、新建任务
-   ├─ scheduled/            # 定时任务面板
-   ├─ settings/             # 模型、MCP、插件、IM、手机连接、终端、诊断、记忆等设置页
-   ├─ sidebar/              # 项目 / 会话侧栏与拖拽排序
-   ├─ swarm/                # 蜂巢关系图（Hive / Mentions）、回放与 GIF 导出
-   ├─ teams/                # 团队看板、通信流与计划审批
-   ├─ terminal/             # 内嵌 xterm.js 终端停靠区（底部 / 右侧）
-   ├─ voiceInput/           # 语音听写组件
-   └─ workspace/            # 文件树、内置预览（代码/图片/PDF/MD/HTML）与轨迹视图
-
-tests/                      # 单元与集成测试套件（Mock 模型，零额度消耗）
-```
+| 目录 | 说明 |
+|---|---|
+| [`src/runtime/`](./src/runtime/) | 独立 Agent Runtime 进程（Agent Loop、工具、权限、MCP、Swarm、IM、网关与持久化） |
+| [`src/cli/`](./src/cli/) | Mutark CLI 源码（交互 REPL、`-p` 管道模式、会话桥接与管理子命令） |
+| [`desktop/src/`](./desktop/src/) | React 前端（桌面端与手机/平板 H5 值守端共用同一套构建产物） |
+| [`electron/`](./electron/) | Electron 主进程与预加载脚本（窗口、密钥托管、PTY 终端、Cloudflare 隧道与 CLI Shim） |
+| [`builtin-plugins/`](./builtin-plugins/) | 随包内置插件（`cad-zh`、`wps-office`） |
+| [`bin/`](./bin/) | CLI 入口脚本（`mutark` / `mtk`） |
+| [`tests/`](./tests/) | 单元与集成测试套件（Mock 模型，零额度消耗） |
 
 ---
 
@@ -181,7 +144,8 @@ mutark doctor --probe         # 诊断环境与模型连通性
 
 首次启动进入 **设置 → 模型与供应商**：
 
-1. 点击 **「＋ 添加模型」**，选择预设（Claude / DeepSeek / 智谱 GLM / Kimi / Meta Muse / OpenAI 兼容）或填写自定义 Base URL、API Key 与模型；
+1. 点击 **「＋ 添加模型」**，选择预设（Claude / DeepSeek / 智谱 GLM / Kimi / Meta Muse / OpenAI 兼容）或填写自定义 Base URL、API Key 与模型；  
+   <sub>注：需自备 API Key，软件本身不提供大模型服务。</sub>
 2. 点击卡片上的 **「测试」** 验证连通性，并设为默认模型；
 3. 上下文窗口支持自动探测与预设回退，无需手动维护。
 
@@ -209,14 +173,15 @@ MUTARK_PORT=39999 bun run src/runtime/server/index.ts
 - [x] Subagents 实时内嵌卡片/抽屉 + Swarm 像素蜜蜂蜂巢图（回放 · 倍速 · GIF 导出）
 - [x] MCP 运行时、MCP Apps 交互式 UI、Skills / Plugins 体系与内置插件
 - [x] 手机连接（局域网 Wi-Fi + Cloudflare 外出连接、配对审批、可续传 WS、无痕浏览兼容、自适应明暗主题）
-- [x] 8 平台 IM 机器人接入（QQ / 微信 / 企业微信 / 钉钉 / 飞书 / Telegram / Slack / Meta Muse）
+- [x] IM 平台接入（QQ / 微信 / 企业微信 / 钉钉 / 飞书 / Telegram / Slack / Meta Muse）
 - [x] 内嵌 PTY 终端（底部/右侧双停靠）与 `mutark` / `mtk` 命令行工具
+- [x] 细粒度持久化权限规则（`allow` / `ask` / `deny`）、敏感路径硬保护、PowerShell/Bash 深度解析与子进程环境变量清洗
 - [x] 诊断中心（Diagnostics & Doctor）、定时任务、持久记忆、语音输入、Computer Use & Browser Use
-- [ ] **规划中**：OS 级强隔离沙箱（AppContainer / 容器）、Token 成本统计面板、macOS / Linux 安装包
+- [ ] **规划中**：Token 成本统计面板、macOS / Linux 安装包
 
 ## 已知说明
 
-1. **Bash 沙箱边界**：内置 Read / Write / Edit 工具有严格的工作区路径校验；Bash 工具当前为提示性路径拦截，强隔离环境建议配合容器或操作系统级沙箱使用。
+1. **安全边界（不做 OS 级沙箱隔离）**：Mutark 通过敏感路径硬保护（`~/.mutark/secret.key`、`~/.ssh`、`.git/hooks` 等）、PowerShell/Bash 深度风险解析、子进程环境变量剥离与细粒度权限规则提供本地应用层防线，**不提供也不会内置** AppContainer / 容器等操作系统级沙箱隔离；如需强隔离运行不受信任代码，请自行在外部容器或虚拟机中使用。
 2. **TeamPlan 派发**：支持计划提交 → 人工审批 → 驱动执行，复杂子任务拆分与派发由协调代理按已批准计划自主推进。
 
 ## 许可
