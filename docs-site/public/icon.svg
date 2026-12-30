@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="b1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="b2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="b3" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="0" y="0" width="512" height="512" rx="96"/>
+    </clipPath>
+  </defs>
+
+  <!-- 透明底：不放白色块，图形直接浮在透明背景上 -->
+  <g clip-path="url(#tile)">
+   <!-- 整体放大面孔（围绕中心 256,256 缩放 1.6，尽量填满画布） -->
+   <g transform="translate(256 256) scale(1.6) translate(-256 -256)">
+    <!-- 毕加索式几何解构脸：蓝色块面错位拼合（正面+侧面交错），所有元素围绕中心构图 -->
+    <g>
+      <!-- 面部主块面（几何拼贴，非写实轮廓） -->
+      <path d="M256 96 L370 150 L352 300 L256 392 L160 300 L142 150 Z" fill="url(#b1)"/>
+      <!-- 左侧面块（侧面朝向，立体主义解构） -->
+      <path d="M256 96 L142 150 L160 300 L256 392 Z" fill="url(#b2)" opacity="0.92"/>
+      <!-- 右上高光块 -->
+      <path d="M256 96 L370 150 L352 230 L256 220 Z" fill="url(#b3)" opacity="0.85"/>
+
+      <!-- 眼睛：一只正视圆眼 + 一只侧视三角眼（毕加索特征） -->
+      <circle cx="300" cy="232" r="34" fill="#ffffff"/>
+      <circle cx="300" cy="232" r="15" fill="#1d4ed8"/>
+      <path d="M170 232 L214 208 L214 256 Z" fill="#ffffff"/>
+      <circle cx="196" cy="232" r="8" fill="#1d4ed8"/>
+
+      <!-- 鼻子：几何三角拼贴 -->
+      <path d="M256 232 L282 300 L238 300 Z" fill="#ffffff" opacity="0.95"/>
+      <path d="M238 300 L256 268" stroke="#1d4ed8" stroke-width="6" stroke-linecap="round"/>
+
+      <!-- 胡子：解构为几何半圆/几何块拼贴 -->
+      <path d="M196 320 C226 300 246 312 256 320 C266 312 286 300 316 320 C296 342 268 344 256 344 C244 344 216 342 196 320 Z" fill="#ffffff"/>
+      <path d="M256 320 L256 344" stroke="#1d4ed8" stroke-width="5"/>
+
+      <!-- 嘴（几何短线） -->
+      <path d="M232 366 L280 366" stroke="#ffffff" stroke-width="10" stroke-linecap="round"/>
+    </g>
+
+    <!-- 解构装饰：错位几何碎片（立体主义感），蓝色小三角/圆点 -->
+    <g fill="url(#b2)" opacity="0.9">
+      <path d="M366 300 L392 280 L392 320 Z"/>
+      <path d="M120 300 L146 280 L146 320 Z"/>
+    </g>
+    <circle cx="360" cy="150" r="10" fill="#2563eb"/>
+    <circle cx="152" cy="360" r="8" fill="#3b82f6"/>
+   </g>
+  </g>
+</svg>

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>选择您的 Mutark — Mutark 技术文档</title>
+    <meta
+      name="description"
+      content="Mutark 官方技术文档：自研桌面端 AI Agent 工作台（Desktop + CLI + Mobile + IM），支持 Subagents、Swarm 蜂巢协作、手机端远程值守与细粒度安全规则。"
+    />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <script>
+      ;(function () {
+        try {
+          var t = localStorage.getItem('mutark.docs.theme')
+          if (t === 'dark' || (!t && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+            document.documentElement.setAttribute('data-theme', 'dark')
+          } else {
+            document.documentElement.setAttribute('data-theme', 'light')
+          }
+        } catch (e) {}
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -646,3 +646,12 @@ export const IconHeartPulse = ({ size = 15 }: { size?: number }) => (
     <path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27" />
   </Svg>
 )
+
+/** 关于 / 信息 */
+export const IconInfo = ({ size = 15 }: { size?: number }) => (
+  <Svg size={size}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 16v-4" />
+    <path d="M12 8h.01" />
+  </Svg>
+)

@@ -24,6 +24,7 @@ import { ImAdaptersTab } from './ImAdaptersTab'
 import { TerminalCliTab } from './TerminalCliTab'
 import { DiagnosticsTab } from './DiagnosticsTab'
 import { SecurityPermissionsTab } from './SecurityPermissionsTab'
+import { AboutTab } from './AboutTab'
 import { MarkdownContent } from '../chat/MarkdownContent'
 import { ProviderIcon } from '../../components/BrandIcon'
 
@@ -58,6 +59,7 @@ import {
   IconSmartphone,
   IconTerminal,
   IconHeartPulse,
+  IconInfo,
 } from '../../components/icons'
 
 export interface SettingsDialogProps {
@@ -125,6 +127,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
     { key: 'agents', label: 'Agents', icon: <IconUsers size={15} /> },
     { key: 'diagnostics', label: '诊断', icon: <IconHeartPulse size={15} /> },
     { key: 'session', label: '会话', icon: <IconChat size={15} /> },
+    { key: 'about', label: '关于', icon: <IconInfo size={15} /> },
   ]
   type TabKey = (typeof ALL_TABS)[number]['key']
   const [activeTab, setActiveTab] = useState<TabKey>('provider')
@@ -634,6 +637,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
             <SessionSettingsExtras baseUrl={props.baseUrl} />
           </section>
           )}
+
+          {activeTab === 'about' && <AboutTab />}
         </div>
       </div>
     </div>

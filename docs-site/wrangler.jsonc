@@ -1,0 +1,23 @@
+{
+  "name": "mutark-docs",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-30",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    {
+      "pattern": "mmluulmm.com/mutark/docs*",
+      "zone_name": "mmluulmm.com"
+    }
+  ]
+}
