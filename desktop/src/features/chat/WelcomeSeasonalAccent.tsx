@@ -263,25 +263,123 @@ function WinterRimScene({ isChristmas }: { isChristmas: boolean }) {
         </svg>
       </div>
 
-      {/* 打雪仗 */}
+      {/* 打雪仗：弯腰捡球（地面余量 3→2→1→0）→ 挥臂抛物线命中 → 空弹时双人蹲地堆雪球补弹 */}
       <div className="ws-snowfight">
-        <svg width="72" height="28" viewBox="0 0 72 30" fill="none">
-          <circle className="ws-snowball-a" cx="22" cy="15" r="2.2" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.9" />
-          <circle className="ws-snowball-b" cx="50" cy="15" r="2.2" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.9" />
-          <path d="M29 25c2.2-5 11.8-5 14 0z" fill="#eff6ff" stroke="#bfdbfe" strokeWidth="1" />
-          <g className="ws-thrower-left">
-            <path d="M11 19l-2 5.5M14 19l2 5.5" stroke="#334155" strokeWidth="1.7" strokeLinecap="round" />
-            <rect x="9.5" y="12.5" width="6.2" height="7" rx="2.5" fill="#7c9cf5" />
-            <path d="M15.5 14l4.5-2" stroke="#6366f1" strokeWidth="1.7" strokeLinecap="round" />
-            <circle cx="12.6" cy="9.2" r="2.9" fill="#fde6d2" />
-            <path d="M9.8 8.6c.4-2.2 5.2-2.2 5.6 0z" fill="#818cf8" />
+        <svg width="104" height="34" viewBox="0 0 104 34" fill="none">
+          <defs>
+            <linearGradient id="wsMoundGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="rgba(255,255,255,0.98)" />
+              <stop offset="100%" stopColor="rgba(219,234,254,0.38)" />
+            </linearGradient>
+            <radialGradient id="wsBallGrad" cx="35%" cy="32%" r="68%">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="68%" stopColor="#eff6ff" />
+              <stop offset="100%" stopColor="#bfdbfe" />
+            </radialGradient>
+          </defs>
+
+          {/* 中间柔和雪丘（无平底硬边，自然融入下方雪坡） */}
+          <path d="M40 33.5 C44.5 25.5, 59.5 25.5, 64 33.5 Z" fill="url(#wsMoundGrad)" />
+          <path
+            d="M41.5 32.4 C45.5 26.2, 58.5 26.2, 62.5 32.4"
+            stroke="rgba(147,197,253,0.78)"
+            strokeWidth="0.9"
+            strokeLinecap="round"
+          />
+
+          {/* 脚边备用雪球堆（每扔一次减少 1 颗：顶球 1 → 前底球 2 → 后底球 3；归零后堆雪球时按 3→2→1 逐颗堆回） */}
+          <g className="ws-snow-ammo">
+            <circle className="ws-ammo ws-ammo-l3" cx="24.5" cy="31.3" r="1.45" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
+            <circle className="ws-ammo ws-ammo-l2" cx="27.3" cy="31.3" r="1.45" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
+            <circle className="ws-ammo ws-ammo-l1" cx="25.9" cy="28.9" r="1.4" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
+            <circle className="ws-ammo ws-ammo-r3" cx="79.5" cy="31.3" r="1.45" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
+            <circle className="ws-ammo ws-ammo-r2" cx="76.7" cy="31.3" r="1.45" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
+            <circle className="ws-ammo ws-ammo-r1" cx="78.1" cy="28.9" r="1.4" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.55" />
           </g>
+
+          {/* 左侧小人（面向右） */}
+          <g className="ws-thrower-left">
+            {/* 副手：投掷时维持平衡，堆雪球时前伸与主手一起揉雪拍打 */}
+            <g className="ws-offarm-left">
+              <path d="M14.2 21.0 L11.4 23.8" stroke="#5b7bf0" strokeWidth="1.65" strokeLinecap="round" />
+              <circle cx="11.3" cy="23.9" r="0.8" fill="#a5b4fc" />
+            </g>
+            <path className="ws-leg" d="M14.6 25.6 L12.8 31.2 M17.4 25.6 L19.2 31.2" stroke="#52627a" strokeWidth="1.75" strokeLinecap="round" />
+            <path className="ws-boot" d="M12.2 31.3 h2.0 M18.6 31.3 h2.2" stroke="#334155" strokeWidth="1.5" strokeLinecap="round" />
+            <rect x="12.7" y="19.0" width="6.6" height="7.4" rx="2.9" fill="#6384f6" />
+            <path d="M13.1 19.3 h5.8" stroke="#a5b4fc" strokeWidth="2.0" strokeLinecap="round" />
+            <path d="M13.2 19.6 L10.2 21.2" stroke="#818cf8" strokeWidth="1.55" strokeLinecap="round" />
+            <circle cx="16.3" cy="15.4" r="3.1" fill="#fde6d2" />
+            <circle cx="17.8" cy="15.2" r="0.65" fill="#334155" />
+            <circle cx="17.3" cy="16.3" r="0.65" fill="#fda4af" opacity="0.8" />
+            <path d="M13.4 14.3 C13.5 11.2, 19.1 11.2, 19.2 14.3 Z" fill="#6366f1" />
+            <path d="M13.3 14.3 h6.0" stroke="#4f46e5" strokeWidth="1.2" strokeLinecap="round" />
+            <circle cx="16.3" cy="11.1" r="1.2" fill="#ffffff" stroke="#a5b4fc" strokeWidth="0.45" />
+            {/* 独立挥动的投掷手臂与手中待抛雪球 */}
+            <g className="ws-arm-left">
+              <path d="M17.0 20.6 L21.8 19.2" stroke="#4f46e5" strokeWidth="1.75" strokeLinecap="round" />
+              <circle cx="22.0" cy="19.1" r="0.9" fill="#a5b4fc" />
+              <circle className="ws-handball-left" cx="22.4" cy="18.9" r="2.15" fill="url(#wsBallGrad)" stroke="#60a5fa" strokeWidth="0.65" />
+            </g>
+          </g>
+
+          {/* 右侧小人（面向左） */}
           <g className="ws-thrower-right">
-            <path d="M58 19l-2 5.5M61 19l2 5.5" stroke="#334155" strokeWidth="1.7" strokeLinecap="round" />
-            <rect x="56.3" y="12.5" width="6.2" height="7" rx="2.5" fill="#38bdf8" />
-            <path d="M56.5 14l-4.5-2" stroke="#0284c7" strokeWidth="1.7" strokeLinecap="round" />
-            <circle cx="59.4" cy="9.2" r="2.9" fill="#fde6d2" />
-            <path d="M56.6 8.6c.4-2.2 5.2-2.2 5.6 0z" fill="#0ea5e9" />
+            <g className="ws-offarm-right">
+              <path d="M89.8 21.0 L92.6 23.8" stroke="#0ea5e9" strokeWidth="1.65" strokeLinecap="round" />
+              <circle cx="92.7" cy="23.9" r="0.8" fill="#bae6fd" />
+            </g>
+            <path className="ws-leg" d="M89.4 25.6 L91.2 31.2 M86.6 25.6 L84.8 31.2" stroke="#52627a" strokeWidth="1.75" strokeLinecap="round" />
+            <path className="ws-boot" d="M89.8 31.3 h2.0 M83.2 31.3 h2.2" stroke="#334155" strokeWidth="1.5" strokeLinecap="round" />
+            <rect x="84.7" y="19.0" width="6.6" height="7.4" rx="2.9" fill="#38bdf8" />
+            <path d="M85.1 19.3 h5.8" stroke={isChristmas ? '#fca5a5' : '#fda4af'} strokeWidth="2.0" strokeLinecap="round" />
+            <path d="M90.8 19.6 L93.8 21.2" stroke={isChristmas ? '#ef4444' : '#fb7185'} strokeWidth="1.55" strokeLinecap="round" />
+            <circle cx="87.7" cy="15.4" r="3.1" fill="#fde6d2" />
+            <circle cx="86.2" cy="15.2" r="0.65" fill="#334155" />
+            <circle cx="86.7" cy="16.3" r="0.65" fill="#fda4af" opacity="0.8" />
+            <path d="M90.6 14.3 C90.5 11.2, 84.9 11.2, 84.8 14.3 Z" fill={isChristmas ? '#ef4444' : '#0284c7'} />
+            <path d="M84.7 14.3 h6.0" stroke={isChristmas ? '#dc2626' : '#0369a1'} strokeWidth="1.2" strokeLinecap="round" />
+            <circle cx="87.7" cy="11.1" r="1.2" fill="#ffffff" stroke={isChristmas ? '#fca5a5' : '#7dd3fc'} strokeWidth="0.45" />
+            {/* 独立挥动的投掷手臂与手中待抛雪球 */}
+            <g className="ws-arm-right">
+              <path d="M87.0 20.6 L82.2 19.2" stroke="#0284c7" strokeWidth="1.75" strokeLinecap="round" />
+              <circle cx="82.0" cy="19.1" r="0.9" fill="#bae6fd" />
+              <circle className="ws-handball-right" cx="81.6" cy="18.9" r="2.15" fill="url(#wsBallGrad)" stroke="#60a5fa" strokeWidth="0.65" />
+            </g>
+          </g>
+
+          {/* 堆雪球揉雪微溅粒子（补弹阶段每次拍雪时轻扬） */}
+          <g className="ws-pack-left">
+            <circle cx="23.6" cy="27.2" r="0.85" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.4" />
+            <circle cx="26.1" cy="25.6" r="0.95" fill="#e0f2fe" stroke="#93c5fd" strokeWidth="0.4" />
+            <circle cx="28.3" cy="27.4" r="0.8" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.4" />
+          </g>
+          <g className="ws-pack-right">
+            <circle cx="80.4" cy="27.2" r="0.85" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.4" />
+            <circle cx="77.9" cy="25.6" r="0.95" fill="#e0f2fe" stroke="#93c5fd" strokeWidth="0.4" />
+            <circle cx="75.7" cy="27.4" r="0.8" fill="#ffffff" stroke="#93c5fd" strokeWidth="0.4" />
+          </g>
+
+          {/* 飞行雪球（精确衔接出手瞬间坐标，置于最上层防止被身体遮挡） */}
+          <circle className="ws-ball-lr" cx="24.3" cy="19.2" r="2.2" fill="url(#wsBallGrad)" stroke="#60a5fa" strokeWidth="0.65" />
+          <circle className="ws-ball-rl" cx="79.7" cy="19.2" r="2.2" fill="url(#wsBallGrad)" stroke="#60a5fa" strokeWidth="0.65" />
+
+          {/* 命中雪花炸开粒子（右侧受击 & 左侧受击） */}
+          <g className="ws-splat-right">
+            <circle cx="84.7" cy="19.2" r="2.6" fill="none" stroke="#93c5fd" strokeWidth="0.85" opacity="0.72" />
+            <circle cx="82.2" cy="16.4" r="1.2" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="87.4" cy="16.8" r="1.05" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="81.6" cy="20.4" r="1.0" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="86.9" cy="22.1" r="1.15" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="84.4" cy="15.3" r="0.9" fill="#e0f2fe" />
+          </g>
+          <g className="ws-splat-left">
+            <circle cx="19.3" cy="19.2" r="2.6" fill="none" stroke="#93c5fd" strokeWidth="0.85" opacity="0.72" />
+            <circle cx="21.8" cy="16.4" r="1.2" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="16.6" cy="16.8" r="1.05" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="22.4" cy="20.4" r="1.0" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="17.1" cy="22.1" r="1.15" fill="url(#wsBallGrad)" stroke="#93c5fd" strokeWidth="0.45" />
+            <circle cx="19.6" cy="15.3" r="0.9" fill="#e0f2fe" />
           </g>
         </svg>
       </div>

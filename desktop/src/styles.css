@@ -7538,27 +7538,103 @@ body.resizing-sidebar {
 }
 .ws-snowfight {
   position: absolute;
-  bottom: 2px;
-  right: 48px;
+  bottom: 3px;
+  right: 44px;
   filter: drop-shadow(0 2px 3px rgba(66, 133, 244, 0.16));
 }
-.ws-snowball-a {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: wsBallRight 2.6s ease-in-out infinite;
+.ws-snowfight svg {
+  display: block;
+  overflow: visible;
 }
-.ws-snowball-b {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: wsBallLeft 2.6s ease-in-out 1.3s infinite;
+[data-theme="dark"] .ws-snowfight .ws-leg {
+  stroke: #94a3b8;
+}
+[data-theme="dark"] .ws-snowfight .ws-boot {
+  stroke: #cbd5e1;
 }
 .ws-thrower-left {
-  transform-origin: 12px 24px;
-  animation: wsLeanLeft 2.6s ease-in-out infinite;
+  transform-box: view-box;
+  transform-origin: 16px 31.5px;
+  animation: wsThrowerLeft 16s ease-in-out infinite both;
 }
 .ws-thrower-right {
-  transform-origin: 60px 24px;
-  animation: wsLeanRight 2.6s ease-in-out 1.3s infinite;
+  transform-box: view-box;
+  transform-origin: 88px 31.5px;
+  animation: wsThrowerRight 16s ease-in-out infinite both;
+}
+.ws-arm-left {
+  transform-box: view-box;
+  transform-origin: 17px 20.6px;
+  animation: wsArmLeft 16s ease-in-out infinite both;
+}
+.ws-arm-right {
+  transform-box: view-box;
+  transform-origin: 87px 20.6px;
+  animation: wsArmRight 16s ease-in-out infinite both;
+}
+.ws-offarm-left {
+  transform-box: view-box;
+  transform-origin: 14.2px 21px;
+  animation: wsOffArmLeft 16s ease-in-out infinite both;
+}
+.ws-offarm-right {
+  transform-box: view-box;
+  transform-origin: 89.8px 21px;
+  animation: wsOffArmRight 16s ease-in-out infinite both;
+}
+.ws-handball-left {
+  opacity: 0;
+  animation: wsHandballLeft 16s linear infinite both;
+}
+.ws-handball-right {
+  opacity: 0;
+  animation: wsHandballRight 16s linear infinite both;
+}
+.ws-ammo {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ws-ammo-l1 { animation: wsAmmoL1 16s ease-out infinite both; }
+.ws-ammo-l2 { animation: wsAmmoL2 16s ease-out infinite both; }
+.ws-ammo-l3 { animation: wsAmmoL3 16s ease-out infinite both; }
+.ws-ammo-r1 { animation: wsAmmoR1 16s ease-out infinite both; }
+.ws-ammo-r2 { animation: wsAmmoR2 16s ease-out infinite both; }
+.ws-ammo-r3 { animation: wsAmmoR3 16s ease-out infinite both; }
+.ws-pack-left {
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 25.9px 28.5px;
+  animation: wsPackPuff 16s ease-out infinite both;
+}
+.ws-pack-right {
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 78.1px 28.5px;
+  animation: wsPackPuff 16s ease-out infinite both;
+}
+.ws-ball-lr {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wsBallLR 16s linear infinite both;
+}
+.ws-ball-rl {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wsBallRL 16s linear infinite both;
+}
+.ws-splat-right {
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 84.7px 19.2px;
+  animation: wsSplatRight 16s ease-out infinite both;
+}
+.ws-splat-left {
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 19.3px 19.2px;
+  animation: wsSplatLeft 16s ease-out infinite both;
 }
 .ws-blossom-accent {
   position: absolute;
@@ -7648,7 +7724,7 @@ body.resizing-sidebar {
 }
 .ws-bat-flutter {
   transform-origin: 33px 9px;
-  animation: wsBallRight 3.2s ease-in-out infinite;
+  animation: wsBatFlutter 3.2s ease-in-out infinite;
 }
 @keyframes wsTwinkle {
   0%, 100% { opacity: 0.45; }
@@ -7672,29 +7748,355 @@ body.resizing-sidebar {
   0%, 100% { transform: rotate(-1.5deg); }
   50%      { transform: rotate(1.8deg); }
 }
-@keyframes wsBallRight {
-  0%   { transform: translate(0, 0); opacity: 0; }
-  12%  { opacity: 1; }
-  48%  { transform: translate(15px, -11px); opacity: 1; }
-  88%  { transform: translate(31px, 1px); opacity: 1; }
-  100% { transform: translate(31px, 1px); opacity: 0; }
+@keyframes wsBatFlutter {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  25%      { transform: translate(4px, -3px) rotate(-6deg); }
+  50%      { transform: translate(8px, 0) rotate(4deg); }
+  75%      { transform: translate(4px, -2px) rotate(-4deg); }
 }
-@keyframes wsBallLeft {
-  0%   { transform: translate(0, 0); opacity: 0; }
-  12%  { opacity: 1; }
-  48%  { transform: translate(-15px, -11px); opacity: 1; }
-  88%  { transform: translate(-31px, 1px); opacity: 1; }
-  100% { transform: translate(-31px, 1px); opacity: 0; }
+
+/* 打雪仗完整 16s 三轮消耗 + 蹲地堆雪球补弹同步时序：
+ * Round 1 (0–25%): 左捡球#1→扔→中右 / 右捡球#1→扔→中左（地面余量 3→2）
+ * Round 2 (25–50%): 左捡球#2→扔→中右 / 右捡球#2→扔→中左（地面余量 2→1）
+ * Round 3 (50–75%): 左捡球#3→扔→中右 / 右捡球#3→扔→中左（地面余量 1→0）
+ * Reload  (75–100%): 双人蹲身双手揉雪 3 拍 → 新雪球按 3→2→1 依次弹起堆回金字塔 → 欢快起身
+ */
+@keyframes wsThrowerLeft {
+  0%, 100%    { transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 1: 捡球 → 蓄力 → 出手 → 复位 → 受击 */
+  1.4%        { transform: translate(1.2px, 1.5px) rotate(17deg); }
+  3.4%        { transform: translate(0px, 0.5px) rotate(-10deg); }
+  4.8%        { transform: translate(0px, 0px) rotate(10deg); }
+  6.0%        { transform: translate(0px, 0.2px) rotate(12deg); }
+  8.8%, 22.0% { transform: translate(0px, 0px) rotate(0deg); }
+  22.8%       { transform: translate(-0.4px, 0.9px) rotate(-12deg); }
+  24.7%       { transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 2 */
+  26.4%       { transform: translate(1.2px, 1.5px) rotate(17deg); }
+  28.4%       { transform: translate(0px, 0.5px) rotate(-10deg); }
+  29.8%       { transform: translate(0px, 0px) rotate(10deg); }
+  31.0%       { transform: translate(0px, 0.2px) rotate(12deg); }
+  33.8%, 47.0%{ transform: translate(0px, 0px) rotate(0deg); }
+  47.8%       { transform: translate(-0.4px, 0.9px) rotate(-12deg); }
+  49.7%       { transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 3 */
+  51.4%       { transform: translate(1.2px, 1.5px) rotate(17deg); }
+  53.4%       { transform: translate(0px, 0.5px) rotate(-10deg); }
+  54.8%       { transform: translate(0px, 0px) rotate(10deg); }
+  56.0%       { transform: translate(0px, 0.2px) rotate(12deg); }
+  58.8%, 72.0%{ transform: translate(0px, 0px) rotate(0deg); }
+  72.8%       { transform: translate(-0.4px, 0.9px) rotate(-12deg); }
+  74.7%       { transform: translate(0px, 0px) rotate(0deg); }
+  /* Reload: 蹲身堆雪球 3 拍 + 欢快起身小跳 */
+  77.5%       { transform: translate(1.5px, 1.6px) rotate(22deg); }
+  79.8%       { transform: translate(1.7px, 2.0px) rotate(26deg); }
+  81.6%       { transform: translate(1.4px, 1.4px) rotate(19deg); }
+  84.8%       { transform: translate(1.7px, 2.0px) rotate(26deg); }
+  86.6%       { transform: translate(1.4px, 1.4px) rotate(19deg); }
+  89.8%       { transform: translate(1.7px, 1.9px) rotate(25deg); }
+  91.8%       { transform: translate(1.3px, 1.3px) rotate(17deg); }
+  95.4%       { transform: translate(0px, -1.3px) rotate(-3deg); }
+  97.6%       { transform: translate(0px, 0px) rotate(0deg); }
 }
-@keyframes wsLeanLeft {
-  0%, 100% { transform: rotate(0deg); }
-  18%      { transform: rotate(5deg); }
-  36%      { transform: rotate(0deg); }
+@keyframes wsThrowerRight {
+  0%, 9.5%    { transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 1: 受击 → 捡球 → 蓄力 → 出手 */
+  10.3%       { transform: translate(0.4px, 0.9px) rotate(12deg); }
+  12.2%       { transform: translate(0px, 0px) rotate(0deg); }
+  13.9%       { transform: translate(-1.2px, 1.5px) rotate(-17deg); }
+  15.9%       { transform: translate(0px, 0.5px) rotate(10deg); }
+  17.3%       { transform: translate(0px, 0px) rotate(-10deg); }
+  18.5%       { transform: translate(0px, 0.2px) rotate(-12deg); }
+  21.3%, 34.5%{ transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 2 */
+  35.3%       { transform: translate(0.4px, 0.9px) rotate(12deg); }
+  37.2%       { transform: translate(0px, 0px) rotate(0deg); }
+  38.9%       { transform: translate(-1.2px, 1.5px) rotate(-17deg); }
+  40.9%       { transform: translate(0px, 0.5px) rotate(10deg); }
+  42.3%       { transform: translate(0px, 0px) rotate(-10deg); }
+  43.5%       { transform: translate(0px, 0.2px) rotate(-12deg); }
+  46.3%, 59.5%{ transform: translate(0px, 0px) rotate(0deg); }
+  /* Round 3 */
+  60.3%       { transform: translate(0.4px, 0.9px) rotate(12deg); }
+  62.2%       { transform: translate(0px, 0px) rotate(0deg); }
+  63.9%       { transform: translate(-1.2px, 1.5px) rotate(-17deg); }
+  65.9%       { transform: translate(0px, 0.5px) rotate(10deg); }
+  67.3%       { transform: translate(0px, 0px) rotate(-10deg); }
+  68.5%       { transform: translate(0px, 0.2px) rotate(-12deg); }
+  71.3%, 74.8%{ transform: translate(0px, 0px) rotate(0deg); }
+  /* Reload: 蹲身堆雪球 3 拍 + 欢快起身小跳 */
+  77.5%       { transform: translate(-1.5px, 1.6px) rotate(-22deg); }
+  79.8%       { transform: translate(-1.7px, 2.0px) rotate(-26deg); }
+  81.6%       { transform: translate(-1.4px, 1.4px) rotate(-19deg); }
+  84.8%       { transform: translate(-1.7px, 2.0px) rotate(-26deg); }
+  86.6%       { transform: translate(-1.4px, 1.4px) rotate(-19deg); }
+  89.8%       { transform: translate(-1.7px, 1.9px) rotate(-25deg); }
+  91.8%       { transform: translate(-1.3px, 1.3px) rotate(-17deg); }
+  95.4%       { transform: translate(0px, -1.3px) rotate(3deg); }
+  97.6%, 100% { transform: translate(0px, 0px) rotate(0deg); }
 }
-@keyframes wsLeanRight {
-  0%, 100% { transform: rotate(0deg); }
-  18%      { transform: rotate(-5deg); }
-  36%      { transform: rotate(0deg); }
+@keyframes wsArmLeft {
+  0%, 100%    { transform: rotate(22deg); }
+  /* Round 1 */
+  1.4%        { transform: rotate(56deg); }
+  3.4%        { transform: rotate(-126deg); }
+  4.8%        { transform: rotate(-10deg); }
+  6.0%        { transform: rotate(28deg); }
+  8.8%, 22.0% { transform: rotate(22deg); }
+  22.8%       { transform: rotate(-14deg); }
+  24.6%       { transform: rotate(22deg); }
+  /* Round 2 */
+  26.4%       { transform: rotate(56deg); }
+  28.4%       { transform: rotate(-126deg); }
+  29.8%       { transform: rotate(-10deg); }
+  31.0%       { transform: rotate(28deg); }
+  33.8%, 47.0%{ transform: rotate(22deg); }
+  47.8%       { transform: rotate(-14deg); }
+  49.6%       { transform: rotate(22deg); }
+  /* Round 3 */
+  51.4%       { transform: rotate(56deg); }
+  53.4%       { transform: rotate(-126deg); }
+  54.8%       { transform: rotate(-10deg); }
+  56.0%       { transform: rotate(28deg); }
+  58.8%, 72.0%{ transform: rotate(22deg); }
+  72.8%       { transform: rotate(-14deg); }
+  74.6%       { transform: rotate(22deg); }
+  /* Reload: 拍打揉雪节奏（主手上下搓揉） */
+  77.5%       { transform: rotate(42deg); }
+  79.6%       { transform: rotate(62deg); }
+  81.2%       { transform: rotate(36deg); }
+  83.0%       { transform: rotate(58deg); }
+  84.8%       { transform: rotate(64deg); }
+  86.4%       { transform: rotate(36deg); }
+  88.2%       { transform: rotate(56deg); }
+  89.8%       { transform: rotate(60deg); }
+  91.6%       { transform: rotate(32deg); }
+  95.4%       { transform: rotate(-36deg); }
+  97.6%       { transform: rotate(22deg); }
+}
+@keyframes wsArmRight {
+  0%, 9.5%    { transform: rotate(-22deg); }
+  /* Round 1 */
+  10.3%       { transform: rotate(14deg); }
+  12.1%       { transform: rotate(-22deg); }
+  13.9%       { transform: rotate(-56deg); }
+  15.9%       { transform: rotate(126deg); }
+  17.3%       { transform: rotate(10deg); }
+  18.5%       { transform: rotate(-28deg); }
+  21.3%, 34.5%{ transform: rotate(-22deg); }
+  /* Round 2 */
+  35.3%       { transform: rotate(14deg); }
+  37.1%       { transform: rotate(-22deg); }
+  38.9%       { transform: rotate(-56deg); }
+  40.9%       { transform: rotate(126deg); }
+  42.3%       { transform: rotate(10deg); }
+  43.5%       { transform: rotate(-28deg); }
+  46.3%, 59.5%{ transform: rotate(-22deg); }
+  /* Round 3 */
+  60.3%       { transform: rotate(14deg); }
+  62.1%       { transform: rotate(-22deg); }
+  63.9%       { transform: rotate(-56deg); }
+  65.9%       { transform: rotate(126deg); }
+  67.3%       { transform: rotate(10deg); }
+  68.5%       { transform: rotate(-28deg); }
+  71.3%, 74.8%{ transform: rotate(-22deg); }
+  /* Reload: 拍打揉雪节奏 */
+  77.5%       { transform: rotate(-42deg); }
+  79.6%       { transform: rotate(-62deg); }
+  81.2%       { transform: rotate(-36deg); }
+  83.0%       { transform: rotate(-58deg); }
+  84.8%       { transform: rotate(-64deg); }
+  86.4%       { transform: rotate(-36deg); }
+  88.2%       { transform: rotate(-56deg); }
+  89.8%       { transform: rotate(-60deg); }
+  91.6%       { transform: rotate(-32deg); }
+  95.4%       { transform: rotate(36deg); }
+  97.6%, 100% { transform: rotate(-22deg); }
+}
+@keyframes wsOffArmLeft {
+  0%, 74.8%, 97.6%, 100% { transform: rotate(0deg); }
+  77.5%  { transform: rotate(-92deg); }
+  79.6%  { transform: rotate(-76deg); }
+  81.4%  { transform: rotate(-102deg); }
+  84.8%  { transform: rotate(-76deg); }
+  86.4%  { transform: rotate(-102deg); }
+  89.8%  { transform: rotate(-78deg); }
+  91.8%  { transform: rotate(-98deg); }
+  95.4%  { transform: rotate(52deg); }
+}
+@keyframes wsOffArmRight {
+  0%, 74.8%, 97.6%, 100% { transform: rotate(0deg); }
+  77.5%  { transform: rotate(92deg); }
+  79.6%  { transform: rotate(76deg); }
+  81.4%  { transform: rotate(102deg); }
+  84.8%  { transform: rotate(76deg); }
+  86.4%  { transform: rotate(102deg); }
+  89.8%  { transform: rotate(78deg); }
+  91.8%  { transform: rotate(98deg); }
+  95.4%  { transform: rotate(-52deg); }
+}
+@keyframes wsHandballLeft {
+  0%, 1.25%    { opacity: 0; }
+  1.45%, 4.7%  { opacity: 1; }
+  4.85%, 26.25%{ opacity: 0; }
+  26.45%, 29.7%{ opacity: 1; }
+  29.85%, 51.25%{ opacity: 0; }
+  51.45%, 54.7%{ opacity: 1; }
+  54.85%, 100% { opacity: 0; }
+}
+@keyframes wsHandballRight {
+  0%, 13.75%    { opacity: 0; }
+  13.95%, 17.2% { opacity: 1; }
+  17.35%, 38.75%{ opacity: 0; }
+  38.95%, 42.2% { opacity: 1; }
+  42.35%, 63.75%{ opacity: 0; }
+  63.95%, 67.2% { opacity: 1; }
+  67.35%, 100%  { opacity: 0; }
+}
+
+/* 地面备用雪球逐颗减少（3→2→1→0）并在补弹时按底座→顶球逐颗弹回（0→1→2→3） */
+@keyframes wsAmmoL1 {
+  0%, 1.2%    { opacity: 1; transform: scale(1); }
+  1.5%, 90.8% { opacity: 0; transform: scale(0.25); }
+  92.2%       { opacity: 1; transform: scale(1.25); }
+  93.4%, 100% { opacity: 1; transform: scale(1); }
+}
+@keyframes wsAmmoL2 {
+  0%, 26.2%    { opacity: 1; transform: scale(1); }
+  26.5%, 85.8% { opacity: 0; transform: scale(0.25); }
+  87.2%        { opacity: 1; transform: scale(1.25); }
+  88.4%, 100%  { opacity: 1; transform: scale(1); }
+}
+@keyframes wsAmmoL3 {
+  0%, 51.2%    { opacity: 1; transform: scale(1); }
+  51.5%, 80.8% { opacity: 0; transform: scale(0.25); }
+  82.2%        { opacity: 1; transform: scale(1.25); }
+  83.4%, 100%  { opacity: 1; transform: scale(1); }
+}
+@keyframes wsAmmoR1 {
+  0%, 13.7%    { opacity: 1; transform: scale(1); }
+  14.0%, 90.8% { opacity: 0; transform: scale(0.25); }
+  92.2%        { opacity: 1; transform: scale(1.25); }
+  93.4%, 100%  { opacity: 1; transform: scale(1); }
+}
+@keyframes wsAmmoR2 {
+  0%, 38.7%    { opacity: 1; transform: scale(1); }
+  39.0%, 85.8% { opacity: 0; transform: scale(0.25); }
+  87.2%        { opacity: 1; transform: scale(1.25); }
+  88.4%, 100%  { opacity: 1; transform: scale(1); }
+}
+@keyframes wsAmmoR3 {
+  0%, 63.7%    { opacity: 1; transform: scale(1); }
+  64.0%, 80.8% { opacity: 0; transform: scale(0.25); }
+  82.2%        { opacity: 1; transform: scale(1.25); }
+  83.4%, 100%  { opacity: 1; transform: scale(1); }
+}
+
+/* 堆雪球拍雪时的雪屑轻扬（3 拍各扬起一次） */
+@keyframes wsPackPuff {
+  0%, 79.0%   { opacity: 0; transform: translateY(1.2px) scale(0.4); }
+  80.2%       { opacity: 0.95; transform: translateY(-0.8px) scale(1.05); }
+  82.4%       { opacity: 0; transform: translateY(-2.4px) scale(1.2); }
+  84.0%       { opacity: 0; transform: translateY(1.2px) scale(0.4); }
+  85.2%       { opacity: 0.95; transform: translateY(-0.8px) scale(1.05); }
+  87.4%       { opacity: 0; transform: translateY(-2.4px) scale(1.2); }
+  89.0%       { opacity: 0; transform: translateY(1.2px) scale(0.4); }
+  90.2%       { opacity: 0.95; transform: translateY(-0.8px) scale(1.05); }
+  92.4%, 100% { opacity: 0; transform: translateY(-2.4px) scale(1.2); }
+}
+
+/* 飞行雪球（7 点等水平速二次重力抛物线，覆盖 Round 1/2/3 三次投掷） */
+@keyframes wsBallLR {
+  /* Round 1: 4.8% -> 9.8% */
+  0%, 4.65%    { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  4.8%         { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  5.63%        { transform: translate(10.07px, -7.33px) scale(1); opacity: 1; }
+  6.47%        { transform: translate(20.13px, -11.73px) scale(1.03); opacity: 1; }
+  7.3%         { transform: translate(30.2px, -13.2px) scale(1.04); opacity: 1; }
+  8.13%        { transform: translate(40.27px, -11.73px) scale(1.03); opacity: 1; }
+  8.97%        { transform: translate(50.33px, -7.33px) scale(1); opacity: 1; }
+  9.8%         { transform: translate(60.4px, 0px) scale(1.12); opacity: 1; }
+  10.0%        { transform: translate(60.4px, 0px) scale(0.4); opacity: 0; }
+  /* Round 2: 29.8% -> 34.8% */
+  29.65%       { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  29.8%        { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  30.63%       { transform: translate(10.07px, -7.33px) scale(1); opacity: 1; }
+  31.47%       { transform: translate(20.13px, -11.73px) scale(1.03); opacity: 1; }
+  32.3%        { transform: translate(30.2px, -13.2px) scale(1.04); opacity: 1; }
+  33.13%       { transform: translate(40.27px, -11.73px) scale(1.03); opacity: 1; }
+  33.97%       { transform: translate(50.33px, -7.33px) scale(1); opacity: 1; }
+  34.8%        { transform: translate(60.4px, 0px) scale(1.12); opacity: 1; }
+  35.0%        { transform: translate(60.4px, 0px) scale(0.4); opacity: 0; }
+  /* Round 3: 54.8% -> 59.8% */
+  54.65%       { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  54.8%        { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  55.63%       { transform: translate(10.07px, -7.33px) scale(1); opacity: 1; }
+  56.47%       { transform: translate(20.13px, -11.73px) scale(1.03); opacity: 1; }
+  57.3%        { transform: translate(30.2px, -13.2px) scale(1.04); opacity: 1; }
+  58.13%       { transform: translate(40.27px, -11.73px) scale(1.03); opacity: 1; }
+  58.97%       { transform: translate(50.33px, -7.33px) scale(1); opacity: 1; }
+  59.8%        { transform: translate(60.4px, 0px) scale(1.12); opacity: 1; }
+  60.0%, 100%  { transform: translate(60.4px, 0px) scale(0.4); opacity: 0; }
+}
+@keyframes wsBallRL {
+  /* Round 1: 17.3% -> 22.3% */
+  0%, 17.15%   { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  17.3%        { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  18.13%       { transform: translate(-10.07px, -7.33px) scale(1); opacity: 1; }
+  18.97%       { transform: translate(-20.13px, -11.73px) scale(1.03); opacity: 1; }
+  19.8%        { transform: translate(-30.2px, -13.2px) scale(1.04); opacity: 1; }
+  20.63%       { transform: translate(-40.27px, -11.73px) scale(1.03); opacity: 1; }
+  21.47%       { transform: translate(-50.33px, -7.33px) scale(1); opacity: 1; }
+  22.3%        { transform: translate(-60.4px, 0px) scale(1.12); opacity: 1; }
+  22.5%        { transform: translate(-60.4px, 0px) scale(0.4); opacity: 0; }
+  /* Round 2: 42.3% -> 47.3% */
+  42.15%       { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  42.3%        { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  43.13%       { transform: translate(-10.07px, -7.33px) scale(1); opacity: 1; }
+  43.97%       { transform: translate(-20.13px, -11.73px) scale(1.03); opacity: 1; }
+  44.8%        { transform: translate(-30.2px, -13.2px) scale(1.04); opacity: 1; }
+  45.63%       { transform: translate(-40.27px, -11.73px) scale(1.03); opacity: 1; }
+  46.47%       { transform: translate(-50.33px, -7.33px) scale(1); opacity: 1; }
+  47.3%        { transform: translate(-60.4px, 0px) scale(1.12); opacity: 1; }
+  47.5%        { transform: translate(-60.4px, 0px) scale(0.4); opacity: 0; }
+  /* Round 3: 67.3% -> 72.3% */
+  67.15%       { transform: translate(0px, 0px) scale(0.92); opacity: 0; }
+  67.3%        { transform: translate(0px, 0px) scale(0.96); opacity: 1; }
+  68.13%       { transform: translate(-10.07px, -7.33px) scale(1); opacity: 1; }
+  68.97%       { transform: translate(-20.13px, -11.73px) scale(1.03); opacity: 1; }
+  69.8%        { transform: translate(-30.2px, -13.2px) scale(1.04); opacity: 1; }
+  70.63%       { transform: translate(-40.27px, -11.73px) scale(1.03); opacity: 1; }
+  71.47%       { transform: translate(-50.33px, -7.33px) scale(1); opacity: 1; }
+  72.3%        { transform: translate(-60.4px, 0px) scale(1.12); opacity: 1; }
+  72.5%, 100%  { transform: translate(-60.4px, 0px) scale(0.4); opacity: 0; }
+}
+@keyframes wsSplatRight {
+  0%, 9.65%    { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  10.1%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  11.3%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  12.4%        { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
+  34.65%       { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  35.1%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  36.3%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  37.4%        { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
+  59.65%       { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  60.1%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  61.3%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  62.4%, 100%  { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
+}
+@keyframes wsSplatLeft {
+  0%, 22.15%   { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  22.6%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  23.8%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  24.9%        { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
+  47.15%       { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  47.6%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  48.8%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  49.9%        { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
+  72.15%       { opacity: 0; transform: translate(0, 0) scale(0.25); }
+  72.6%        { opacity: 1; transform: translate(0, 0) scale(0.95); }
+  73.8%        { opacity: 0.72; transform: translate(0, 1.3px) scale(1.25); }
+  74.9%, 100%  { opacity: 0; transform: translate(0, 3.2px) scale(1.4); }
 }
 
 /* Gemini 风格柔光顶缘与粒子层 */
@@ -7826,11 +8228,36 @@ body.resizing-sidebar {
   .welcome-season-particle,
   .ws-skater,
   .ws-snowman,
-  .ws-snowball-a,
-  .ws-snowball-b,
   .ws-thrower-left,
-  .ws-thrower-right {
+  .ws-thrower-right,
+  .ws-arm-left,
+  .ws-arm-right,
+  .ws-offarm-left,
+  .ws-offarm-right,
+  .ws-handball-left,
+  .ws-handball-right,
+  .ws-ammo,
+  .ws-pack-left,
+  .ws-pack-right,
+  .ws-ball-lr,
+  .ws-ball-rl,
+  .ws-splat-left,
+  .ws-splat-right {
     animation: none;
+  }
+  .ws-ammo,
+  .ws-handball-left,
+  .ws-handball-right {
+    opacity: 1;
+    transform: none;
+  }
+  .ws-pack-left,
+  .ws-pack-right,
+  .ws-ball-lr,
+  .ws-ball-rl,
+  .ws-splat-left,
+  .ws-splat-right {
+    opacity: 0;
   }
   .welcome-season-particle {
     display: none;
