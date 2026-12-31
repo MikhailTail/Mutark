@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import type { DocBlock, DocPageData, Lang, TocItem } from '../types'
 import { t } from '../data/nav'
 import { CodeBlock } from './CodeBlock'
+import { ArchDiagram } from './ArchDiagrams'
 import { IconArrowRight, IconExternal } from './Icons'
 
 /** Render inline **bold** and `code` spans cleanly without raw HTML injection */
@@ -33,6 +34,8 @@ export function docPageToMarkdown(page: DocPageData, lang: Lang): string {
         lines.push(`> **${t(block.title, lang)}**: ${t(block.text, lang)}`, '')
       } else if (block.type === 'code') {
         lines.push(`\`\`\`${block.lang || ''}`, block.code, '```', '')
+      } else if (block.type === 'diagram') {
+        lines.push(`### ${t(block.title, lang)}`, '', '```mermaid', block.mermaid, '```', '', `_${t(block.caption, lang)}_`, '')
       } else if (block.type === 'list') {
         block.items.forEach((item, idx) => {
           lines.push(`${block.ordered ? `${idx + 1}.` : '-'} ${t(item, lang)}`)
@@ -82,6 +85,19 @@ export function DocArticle({ page, lang, onNavigate }: DocArticleProps) {
         )
       case 'code':
         return <CodeBlock key={idx} code={block.code} lang={block.lang} filename={block.filename} uiLang={lang} />
+      case 'diagram':
+        return (
+          <figure key={idx} className="docs-diagram-card">
+            <div className="docs-diagram-head">
+              <span>{t(block.title, lang)}</span>
+              <span className="docs-diagram-badge">{block.id === 'agent-loop' ? 'Flowchart' : 'Architecture'}</span>
+            </div>
+            <div className="docs-diagram-scroll">
+              <ArchDiagram id={block.id} lang={lang} />
+            </div>
+            <figcaption className="docs-diagram-caption">{t(block.caption, lang)}</figcaption>
+          </figure>
+        )
       case 'list': {
         const Tag = block.ordered ? 'ol' : 'ul'
         return (

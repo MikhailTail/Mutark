@@ -108,6 +108,20 @@ export const DOC_PAGES: Record<string, DocPageData> = {
             code: `# 1. 安装根目录与桌面前端依赖\nbun install\ncd desktop && bun install && cd ..\n\n# 2. 全量 TypeScript 类型检查\nbun run typecheck\n\n# 3. 运行单元与集成测试（Mock 模型，零额度消耗）\nbun test\n\n# 4. 构建并启动桌面应用\nbun run start`,
           },
           {
+            type: 'diagram',
+            id: 'im-muse',
+            title: { zh: 'IM 独立子进程守护与 Meta Muse Remote MCP 架构', en: 'Isolated IM Workers & Meta Muse Remote MCP Architecture' },
+            caption: {
+              zh: '7 大主流 IM 通过官方长连接免公网 IP 接入；Meta Muse 通过独立回环端口 17464 与随包 cloudflared 提供标准 Streamable HTTP MCP，崩溃彼此隔离。',
+              en: '7 mainstream IM channels use official long-lived connections (no public IP). Meta Muse runs an isolated Streamable HTTP MCP worker on 127.0.0.1:17464 via bundled cloudflared.',
+            },
+            mermaid: `flowchart LR
+  IM[QQ/WeChat/WeCom/DingTalk/Feishu/TG/Slack] <-->|Official Stream| Common[ImChatRuntime Worker]
+  Muse[Meta Muse Cloud VM] <-->|HTTPS MCP + Bearer/OAuth 2.1| MuseW[IM Worker: muse :17464]
+  Common <--> Sup[ImAdapterSupervisor & Session Core]
+  MuseW <--> Sup`,
+          },
+          {
             type: 'callout',
             tone: 'tip',
             title: { zh: '增量调试技巧', en: 'Fast Incremental Rebuilds' },
@@ -204,8 +218,8 @@ export const DOC_PAGES: Record<string, DocPageData> = {
     breadcrumb: { zh: '核心功能', en: 'Features' },
     title: { zh: '桌面端工作台核心特性', en: 'Desktop Workbench Capabilities' },
     lead: {
-      zh: '围绕高频工程开发打磨的桌面端交互：轮次快照一键回退、对话/轨迹双视图、文件预览、定时任务、持久记忆与桌面自动化。',
-      en: 'Built for daily software engineering: per-turn Undo to Here checkpoints, Chat/Trajectory dual view, rich workspace preview, scheduled tasks, memory, and automation.',
+      zh: '围绕高频工程开发打磨的桌面端交互：轮次快照一键回退、对话/轨迹双视图、文件预览、内置多标签浏览器、Browser Use、定时任务、持久记忆与桌面自动化。',
+      en: 'Built for daily software engineering: per-turn Undo to Here checkpoints, Chat/Trajectory dual view, workspace preview, built-in multi-tab browser, Browser Use, scheduled tasks, memory, and automation.',
     },
     sections: [
       {
@@ -229,6 +243,53 @@ export const DOC_PAGES: Record<string, DocPageData> = {
         ],
       },
       {
+        id: 'builtin-browser',
+        title: { zh: '工作区内置浏览器与 Browser Use 操控', en: 'Built-in Workspace Browser & Browser Use' },
+        blocks: [
+          {
+            type: 'p',
+            text: {
+              zh: 'Mutark 右侧工作区面板内置了**「文件 / 预览 / 浏览器 / 终端 / 请求」**五大视图，同时提供面向人工查阅的**内置多标签浏览器**与面向 Agent 自动化的**零依赖 CDP Browser Use** 两套能力：',
+              en: 'Mutark’s right-hand workspace dock provides five views (**Files / Preview / Browser / Terminal / Requests**), pairing a human-facing **built-in multi-tab browser** with a zero-dependency native CDP **Browser Use** engine for AI automation:',
+            },
+          },
+          {
+            type: 'table',
+            headers: [
+              { zh: '能力模块', en: 'Module' },
+              { zh: '技术实现', en: 'Implementation' },
+              { zh: '核心特性与隔离', en: 'Capabilities & Isolation' },
+            ],
+            rows: [
+              [
+                { code: '内置浏览器' },
+                { zh: 'Electron `<webview>` 独立渲染进程（`BrowserPreview.tsx`）', en: 'Electron `<webview>` process (`BrowserPreview.tsx`)' },
+                { zh: '突破 `X-Frame-Options` / CSP 限制正常加载 GitHub 与外部文档站；支持多标签页、地址栏、刷新与独立会话分区 `persist:mutark-browser`，点击对话链接自动直达且切换右侧面板不销毁标签状态。', en: 'Loads real sites (GitHub, docs) past `X-Frame-Options`; multi-tab bar, address bar, `persist:mutark-browser` partition, click-from-chat opening, and preserved state across tab switches.' },
+              ],
+              [
+                { code: 'HTML 安全预览' },
+                { zh: '沙箱 `srcDoc` + 严格 CSP（`FilePreview.tsx`、`htmlPreviewSecurity.ts`）', en: 'Sandboxed `srcDoc` + strict CSP (`htmlPreviewSecurity.ts`)' },
+                { zh: '支持工作区 `.html` 与 Markdown 预览/源码一键切换；同目录相对 CSS/JS/图片经受限单会话只读 `previewToken` 加载，绝不暴露主 `MUTARK_TOKEN`。', en: 'Preview/source toggle for local `.html` and Markdown; relative assets load via scoped read-only `previewToken`—never exposing the main `MUTARK_TOKEN`.' },
+              ],
+              [
+                { code: 'Browser Use' },
+                { zh: '零依赖原生 CDP（`src/runtime/browser/controller.ts`）', en: 'Zero-dependency native CDP (`src/runtime/browser/controller.ts`)' },
+                { zh: '自动探测本机 Edge / Chrome / Chromium / Brave，使用独立 `~/.mutark/browser-profile`（支持可见/无头模式），提供导航、读正文、发现元素、点击、输入、JS 求值、多模态截屏等 9 项原子操作；默认关闭且每步需人工审批。', en: 'Auto-detects Edge/Chrome/Chromium/Brave with an isolated `~/.mutark/browser-profile` (headed/headless) and 9 atomic CDP actions including multimodal screenshots; disabled by default with per-action approval.' },
+              ],
+            ],
+          },
+          {
+            type: 'callout',
+            tone: 'info',
+            title: { zh: '安全加固详情', en: 'Browser Security Hardening' },
+            text: {
+              zh: '关于 `<webview>` 权限拦截、HTML 预览 CSP 隔离、重定向 SSRF 复核与可执行文件路径校验等安全细节，请参阅「安全与权限规则 → 内置浏览器与网页安全加固」。',
+              en: 'See Security & Permissions → Built-in Browser & Web Security Hardening for full details on `<webview>` locks, HTML preview CSP, redirect SSRF checks, and executable allowlisting.',
+            },
+          },
+        ],
+      },
+      {
         id: 'builtin-automation',
         title: { zh: '全栈增强模块', en: 'Built-in Power Modules' },
         blocks: [
@@ -236,8 +297,8 @@ export const DOC_PAGES: Record<string, DocPageData> = {
             type: 'cards',
             columns: 2,
             items: [
-              { title: { zh: '工作区多格式预览', en: 'Multi-Format Preview' }, desc: { zh: '内置文件树与代码高亮、Markdown、HTML、图片、PDF 预览与 Diff 审查。', en: 'Built-in file tree with syntax-highlighted code, Markdown, HTML, image, PDF preview, and diffs.' } },
-              { title: { zh: 'Browser Use & Computer Use', en: 'Browser & Computer Use' }, desc: { zh: '支持受控浏览器自动化与桌面端操控，配合域名边界与敏感应用拦截。', en: 'Permission-gated browser automation and desktop interaction with sensitive-app safeguards.' } },
+              { title: { zh: '工作区多格式预览与内置浏览器', en: 'Workspace Preview & Built-in Browser' }, desc: { zh: '内置文件树、代码高亮、Markdown、CSP 隔离 HTML 预览、PDF/图片查看与右侧多标签 `<webview>` 浏览器。', en: 'Built-in file tree, syntax highlighting, Markdown, CSP-isolated HTML preview, PDF/images, and multi-tab `<webview>` browser.' } },
+              { title: { zh: 'Browser Use & Computer Use', en: 'Browser & Computer Use' }, desc: { zh: '原生 CDP 浏览器操控与桌面端自动化，配备域名黑白名单、重定向 SSRF 阻断、窗口黑名单与人工审批门控。', en: 'Native CDP browser control & desktop automation with domain allow/block lists, post-redirect SSRF guards, app blocklists, and approval gates.' } },
               { title: { zh: '定时任务与持久记忆', en: 'Scheduled Tasks & Memory' }, desc: { zh: '通过 Cron 定时触发自主 Agent 任务，跨会话沉淀用户偏好与项目经验。', en: 'Run recurring Agent jobs on Cron schedules and persist cross-session project memory.' } },
               { title: { zh: '本地语音输入与提示词优化', en: 'Local Voice & Prompt Polish' }, desc: { zh: '离线语音模型本地转写输入，并支持一键优化提示词与悬浮撤回。', en: 'On-device speech-to-text transcription and one-click prompt enhancement with revert.' } },
             ],
@@ -356,8 +417,21 @@ export const DOC_PAGES: Record<string, DocPageData> = {
     sections: [
       {
         id: 'embedded-pty',
-        title: { zh: '宿主机交互终端', en: 'Embedded Host PTY Terminal' },
+        title: { zh: '宿主机交互终端与整体架构', en: 'Embedded PTY Terminal & Architecture' },
         blocks: [
+          {
+            type: 'diagram',
+            id: 'terminal-cli',
+            title: { zh: '内嵌 PTY 终端与单一二进制 CLI 架构', en: 'Embedded PTY Terminal & Unified Binary CLI Architecture' },
+            caption: {
+              zh: 'Desktop Server 模式与 CLI（--cli）共用同一个 mutark-runtime.exe 可执行文件，与桌面端直接共享 ~/.mutark/ 会话、加密供应商配置与权限规则。',
+              en: 'Desktop Server and CLI (--cli) share one unified mutark-runtime.exe binary and the same ~/.mutark/ sessions, encrypted providers, and permission rules.',
+            },
+            mermaid: `flowchart LR
+  UI[Desktop Renderer: xterm.js Dock + Settings] <-->|IPC| Main[Electron Main: node-pty ConPTY + CliShimService]
+  Main -->|~/.mutark/bin| RT[mutark-runtime.exe: Server + --cli]
+  RT <--> Disk[~/.mutark/: events.jsonl + sessions.db + provider-catalog + rules]`,
+          },
           {
             type: 'list',
             items: [
@@ -467,6 +541,20 @@ export const DOC_PAGES: Record<string, DocPageData> = {
               },
             ],
           },
+          {
+            type: 'diagram',
+            id: 'mobile-connect',
+            title: { zh: '手机浏览器双通道远程连接与受限网关架构', en: 'Mobile Browser Dual-Channel & Restricted Gateway Architecture' },
+            caption: {
+              zh: '手机与平板通过系统浏览器扫码接入（免装 App）；公网隧道仅映射独立回环端口 17463 受限网关，永不暴露主服务端口或底层 API Key。',
+              en: 'Phones and tablets connect via mobile browsers (no app install). Public tunnels forward strictly to the isolated 17463 restricted gateway—never exposing the main port or API keys.',
+            },
+            mermaid: `flowchart LR
+  Phone[Mobile Browser: LAN QR / Remote /remote] -->|Wi-Fi| LAN[Restricted LAN Web Listener]
+  Phone -->|HTTPS/WSS| CF[Cloudflare Edge Tunnel] -->|bundled cloudflared + proxy bridge| GW[Restricted Public GW :17463]
+  LAN --> WS[Resumable WS Stream: 3min buffer + cseq]
+  GW --> WS --> SM[SessionManager 127.0.0.1]`,
+          },
         ],
       },
       {
@@ -517,6 +605,20 @@ export const DOC_PAGES: Record<string, DocPageData> = {
             ],
           },
           {
+            type: 'diagram',
+            id: 'im-muse',
+            title: { zh: 'IM 独立子进程守护与 Meta Muse Remote MCP 架构', en: 'Isolated IM Workers & Meta Muse Remote MCP Architecture' },
+            caption: {
+              zh: '7 大主流 IM 通过官方长连接免公网 IP 接入；Meta Muse 通过独立回环端口 17464 与随包 cloudflared 提供标准 Streamable HTTP MCP，崩溃彼此隔离。',
+              en: '7 mainstream IM channels use official long-lived connections (no public IP). Meta Muse runs an isolated Streamable HTTP MCP worker on 127.0.0.1:17464 via bundled cloudflared.',
+            },
+            mermaid: `flowchart LR
+  IM[QQ/WeChat/WeCom/DingTalk/Feishu/TG/Slack] <-->|Official Stream| Common[ImChatRuntime Worker]
+  Muse[Meta Muse Cloud VM] <-->|HTTPS MCP + Bearer/OAuth 2.1| MuseW[IM Worker: muse :17464]
+  Common <--> Sup[ImAdapterSupervisor & Session Core]
+  MuseW <--> Sup`,
+          },
+          {
             type: 'callout',
             tone: 'tip',
             title: { zh: '未配对拦截机制', en: 'Unpaired Sender Protection' },
@@ -557,6 +659,56 @@ export const DOC_PAGES: Record<string, DocPageData> = {
         ],
       },
       {
+        id: 'browser-security',
+        title: { zh: '内置浏览器、HTML 预览与网页安全加固', en: 'Built-in Browser, HTML Preview & Web Hardening' },
+        blocks: [
+          {
+            type: 'p',
+            text: {
+              zh: '针对桌面端嵌入式浏览器、工作区本地 HTML 预览、Markdown 渲染与 AI 浏览器操控，Mutark 逐项完成了源码级安全审计与漏洞闭环修复：',
+              en: 'Mutark enforces defense-in-depth hardening across the embedded workspace browser, local HTML preview, Markdown rendering, and AI CDP browser control—closing all web/Electron attack paths found during full codebase security review:',
+            },
+          },
+          {
+            type: 'table',
+            headers: [
+              { zh: '攻击面 / 模块', en: 'Surface / Module' },
+              { zh: '已落地的安全加固机制', en: 'Implemented Hardening Controls' },
+            ],
+            rows: [
+              [
+                { code: '内置 <webview>' },
+                {
+                  zh: '`electron/main.ts` 全局拦截 `will-attach-webview`（仅主窗口可挂载、强制删除 `preload`、关闭 `nodeIntegration`、开启 `contextIsolation` + `sandbox` + `webSecurity`、禁用不安全混合内容）；`will-navigate` 严格限制 `<webview>` 仅跳转 `http:`/`https:`/`about:blank`；`setWindowOpenHandler` 全局拒绝不受控弹窗；`persist:mutark-browser` 分区默认拒绝一切摄像头/麦克风/定位/通知权限。',
+                  en: '`electron/main.ts` enforces `will-attach-webview` (main window only, strips `preload`, disables `nodeIntegration`, forces `contextIsolation` + `sandbox` + `webSecurity`), locks `will-navigate` to `http:`/`https:`/`about:blank`, denies `window.open`, and denies all permissions on `persist:mutark-browser`.',
+                },
+              ],
+              [
+                { code: 'HTML 预览隔离' },
+                {
+                  zh: '彻底移除不可信 `srcDoc` 中的主 `MUTARK_TOKEN`，改签单会话只读 `previewToken` 访问 `/api/fs/raw`；`injectHtmlPreviewCsp()` 将严格 `<meta CSP>` 置顶（`connect-src \'none\'`、`frame-src \'none\'`、`object-src \'none\'`、`base-uri \'none\'`、`form-action \'none\'`），防止注释绕过与脚本外泄；打包态前端改用受信任 `mutark://app` 自定义协议，彻底消除 `Origin: null` 跨源风险。',
+                  en: 'Never injects `MUTARK_TOKEN` into untrusted `srcDoc`—uses a scoped single-session read-only `previewToken` for `/api/fs/raw`; prepends strict `<meta CSP>` (`connect-src \'none\'`, `frame-src \'none\'`, `form-action \'none\'`); serves packaged UI via `mutark://app` instead of `Origin: null`.',
+                },
+              ],
+              [
+                { code: 'Browser Use (CDP)' },
+                {
+                  zh: '跳转前与跳转后（`getActiveTab` / `verifyFinalUrlOrReset`）双重校验域名黑白名单，拦截 302 / meta / JS 重定向越权并立即重置为 `about:blank`；默认阻断 `localhost`、私网、云元数据及 IPv6 映射地址（`::ffff:7f00:1`）防 SSRF；`validateBrowserExecutablePath()` 拒绝 UNC 与非白名单可执行文件防任意程序执行；子进程经 `sanitizedChildEnv()` 剥离密钥，并加 single-flight 并发锁与 10 秒超时孤儿进程回收。',
+                  en: 'Enforces domain allow/block lists both pre-navigation and post-redirect (resetting violations to `about:blank`); blocks loopback, private, cloud metadata, and hex IPv6-mapped (`::ffff:7f00:1`) SSRF by default; restricts `executablePath` to known Chromium binaries (no UNC); strips secrets via `sanitizedChildEnv()` with single-flight launch & orphan cleanup.',
+                },
+              ],
+              [
+                { code: 'Markdown & WebFetch' },
+                {
+                  zh: '`MarkdownContent` 的 DOMPurify 禁用 `<style>` / `style` / `<form>` / `<svg>` / `<iframe>` 等标签属性，防止全局 CSS 注入与权限审批栏点击劫持；`WebFetch` 完整解析 8 段 IPv6 防止十六进制映射 SSRF 绕过，并强制超时与响应体积上限；`mutark:open-dir` / `open-external` 校验调用源、本地真实目录与安全 HTTP/HTTPS 协议。',
+                  en: '`MarkdownContent` forbids `<style>`, `style`, `<form>`, `<svg>`, and `<iframe>` in DOMPurify to prevent CSS injection and approval clickjacking; `WebFetch` parses full IPv6 segments with timeout & byte limits; IPC `open-dir` / `open-external` validate sender frame, real local directories, and HTTP/HTTPS schemes.',
+                },
+              ],
+            ],
+          },
+        ],
+      },
+      {
         id: 'sandbox-boundary',
         title: { zh: '安全边界声明（不做 OS 级沙箱隔离）', en: 'Security Scope (No OS-Level Sandbox)' },
         blocks: [
@@ -580,10 +732,133 @@ export const DOC_PAGES: Record<string, DocPageData> = {
     breadcrumb: { zh: '安全与架构', en: 'Security & Arch' },
     title: { zh: '技术架构与目录结构', en: 'Architecture & Directory Layout' },
     lead: {
-      zh: 'Electron 42 + Bun + React 19 + TypeScript + Zustand + Vite：前后端与宿主进程职责清晰解耦，一套前端同时驱动桌面端与移动端 H5。',
-      en: 'Electron 42 + Bun + React 19 + TypeScript + Zustand + Vite: clean separation across Electron Host, standalone Agent Runtime, and unified Desktop/Mobile UI.',
+      zh: 'Electron 42 + Bun + React 19 + TypeScript + Zustand + Vite：前后端与宿主进程职责清晰解耦，一套前端同时驱动桌面端与手机浏览器远程网页端。',
+      en: 'Electron 42 + Bun + React 19 + TypeScript + Zustand + Vite: clean separation across Electron Host, standalone Agent Runtime, and unified Desktop/Mobile-Web UI.',
     },
     sections: [
+      {
+        id: 'system-diagram',
+        title: { zh: '系统全景架构图', en: 'System Overview Architecture' },
+        blocks: [
+          {
+            type: 'diagram',
+            id: 'system-overview',
+            title: { zh: 'Mutark 四层全景架构（Desktop · CLI · 手机网页 · IM）', en: 'Mutark Four-Layer Architecture (Desktop · CLI · Mobile Web · IM)' },
+            caption: {
+              zh: '四种入口统一汇聚到单文件独立 Agent Runtime，各远程与 IM 入口通过独立受限网关及子进程隔离，所有凭据与会话加密落盘在 ~/.mutark/。',
+              en: 'All four surfaces converge onto one standalone Agent Runtime with isolated restricted gateways and child workers; credentials and sessions stay encrypted in ~/.mutark/.',
+            },
+            mermaid: `flowchart TB
+  Surfaces[Desktop App | CLI mutark/mtk | Mobile Browser Web | IM & Meta Muse]
+  Host[Electron 42 Host: safeStorage · node-pty · bundled cloudflared · CLI Shim]
+  Runtime[Standalone mutark-runtime.exe: Main GW · Restricted Web GW :17463 · IM Supervisor :17464 · Agent Loop · Swarm · 5-Layer Security]
+  Disk[~/.mutark/: events.jsonl + SQLite · AES-256-GCM secret.key · permission-rules.json · Skills/MCP]
+  Surfaces --> Host --> Runtime --> Disk`,
+          },
+        ],
+      },
+      {
+        id: 'agent-loop',
+        title: { zh: 'Agent Loop 完整执行流程图', en: 'Complete Agent Loop Flowchart' },
+        blocks: [
+          {
+            type: 'p',
+            text: {
+              zh: 'Mutark 自研 Agent Loop 由 `SessionRunner`（排队、事件串行落盘、挂起审批与队列泵）、`AgentStateMachine`（`runAgentTurn` 迭代状态机）与 `orchestrateTools`（只读并发 / 写入栅栏编排器）协同驱动。完整单回合生命周期核对源码实现如下：',
+              en: 'Mutark’s self-built Agent Loop is driven by `SessionRunner` (queuing, ordered JSONL event logging, human approval waits, and queue pumping), `AgentStateMachine` (`runAgentTurn` step state machine), and `orchestrateTools` (parallel read batches + serial write/shell barriers):',
+            },
+          },
+          {
+            type: 'diagram',
+            id: 'agent-loop',
+            title: { zh: 'Mutark Agent Loop 完整状态机与工具编排流程', en: 'Mutark Agent Loop State Machine & Tool Orchestration' },
+            caption: {
+              zh: '状态流转严格对应 src/runtime/loop/（SessionRunner.ts、AgentStateMachine.ts、UserInputQueue.ts）、context/compact.ts、permissions/mode.ts 与 tools/orchestrator.ts：每步动态解析模型配置实现对话热切换，并由 7 级权限门控与写前快照兜底。',
+              en: 'Verified directly against src/runtime/loop/ (SessionRunner.ts, AgentStateMachine.ts, UserInputQueue.ts), context/compact.ts, permissions/mode.ts, and tools/orchestrator.ts—supporting mid-turn model hot-switching, 7-level permission gating, and pre-write Undo checkpoints.',
+            },
+            mermaid: `flowchart TD
+  Start[User Input / Swarm Board Wake] --> Queue{Idle & Unpaused?}
+  Queue -- Yes --> Direct[consumeDirect fast-path]
+  Queue -- No --> PersistQ[UserInputQueue pending-inputs.json]
+  Direct --> BuildUser[buildUserContentBlocks + log user_message]
+  PersistQ --> BuildUser
+  BuildUser --> LoopStart[status: building_context · for step = 0 .. maxSteps]
+  LoopStart --> AbortCheck{signal.aborted?}
+  AbortCheck -- Yes --> Interrupted[status: interrupted]
+  AbortCheck -- No --> Steer[beforeModelRequest: drain steering queue]
+  Steer --> CompactCheck{usedTokens > 0.8x Window & 4-step cooldown?}
+  CompactCheck -- Yes --> Compact[status: compacting · L1 8K Trunc + L2 Summary]
+  CompactCheck -- No --> HotResolve[Resolve getModel/Client/System + sanitizeToolPairs]
+  Compact --> HotResolve
+  HotResolve --> Stream[status: model_streaming · activeModelClient.stream]
+  Stream -- Error --> Failed[status: failed]
+  Stream -- OK --> LogAsst[Persist assistant_message + usage]
+  LogAsst --> HasTools{toolCalls.length > 0?}
+  HasTools -- No --> Done[status: done]
+  HasTools -- Yes --> Validate[Schema/Zod + shellAnalyzer + sensitivePaths]
+  Validate --> PermGate[decidePermission: HardDeny > deny > risky > ask > RO/allow > mode]
+  PermGate -- deny/invalid --> ErrRes[Append error tool_result]
+  PermGate -- ask --> WaitPerm[status: awaiting_permission · 5m timeout · Desktop/Mobile/IM]
+  WaitPerm -- Denied --> ErrRes
+  WaitPerm -- Approved --> Exec[status: dispatching_tools · orchestrateTools]
+  PermGate -- allow --> Exec
+  Exec --> Stages[read_batch parallel max 8 / serial fence + pre-write checkpoints + childEnv strip]
+  Stages --> Feedback[Sort tool_results + append user msg & screenshots]
+  ErrRes --> Feedback
+  Feedback --> TermCheck{result.terminal e.g. swarm_wait?}
+  TermCheck -- Yes --> Parked[status: idle/done · immediate park]
+  TermCheck -- No --> LoopStart
+  Done --> Finally[SessionRunner.finally: flush emitChain + turnEndHooks + pumpQueue + auto-memory]
+  Failed --> Finally
+  Interrupted --> Finally
+  Parked --> Finally`,
+          },
+          {
+            type: 'table',
+            headers: [
+              { zh: '机制 / 源码模块', en: 'Mechanism / Module' },
+              { zh: '核心实现细节（已核对源码）', en: 'Verified Implementation Details' },
+            ],
+            rows: [
+              [
+                { code: 'RunStatus' },
+                {
+                  zh: '共 9 态：`idle`、`building_context`、`compacting`、`model_streaming`、`awaiting_permission`、`dispatching_tools`、`done`、`failed`、`interrupted`，状态变更均落盘到 `events.jsonl` 并实时推送 WS。',
+                  en: '9 states: `idle`, `building_context`, `compacting`, `model_streaming`, `awaiting_permission`, `dispatching_tools`, `done`, `failed`, `interrupted`; all transitions persist to `events.jsonl` and broadcast over WS.',
+                },
+              ],
+              [
+                { code: 'UserInputQueue' },
+                {
+                  zh: '空闲且未暂停时走 `consumeDirect()` 零多余 `fsync`；运行中收到的新消息原子落盘至 `pending-inputs.json`，支持编辑、删除与 `steer`（在下一步 `beforeModelRequest()` 中直接注入当前回合）。',
+                  en: 'Uses `consumeDirect()` fast-path when idle; queues mid-run messages atomically in `pending-inputs.json` with edit/delete/`steer` injection before the next model step.',
+                },
+              ],
+              [
+                { code: 'compact.ts' },
+                {
+                  zh: '当真实输入 token 叠加增量超过窗口 `80%` 且距上次成功压缩满 `4` 步时触发：先 L1 头尾截断超过 `8,000` 字符的工具输出，再 L2 摘要早期轮次（严守边界不拆开 `tool_use` / `tool_result` 对）。',
+                  en: 'Triggers at `80%` context window with a `4`-step cooldown after success: L1 head/tail truncates tool outputs over `8,000` chars, then L2 summarizes earlier turns without splitting `tool_use`/`tool_result` pairs.',
+                },
+              ],
+              [
+                { code: 'mode.ts' },
+                {
+                  zh: '严格按优先级裁定：`硬拒绝（敏感路径/越界）` > `显式 deny 规则` > `risky 高危 Shell（永不被 allow / bypassPermissions 穿透）` > `显式 ask 规则` > `只读工具 / 安全只读 Bash / allow 规则` > `5 种 PermissionMode 回落`。',
+                  en: 'Strict precedence: `HardDeny (sensitive paths)` > `deny rules` > `risky shell (never bypassed)` > `ask rules` > `read-only / safe Bash / allow rules` > `PermissionMode` fallback.',
+                },
+              ],
+              [
+                { code: 'orchestrator.ts' },
+                {
+                  zh: '`planStages()` 保持模型调用顺序，将相邻只读并发安全工具合并为 `read_batch`（默认最大并发 `8`），而 `Write` / `Edit` / `Bash` / `AskUserQuestion` / `ExitPlanMode` / 终局工具作为 `serial` 栅栏独占执行；写盘前自动调用 `FileCheckpointStore` 记录 SHA-256 快照支撑「撤销到此处」。',
+                  en: '`planStages()` batches adjacent read-only concurrency-safe tools into `read_batch` (max `8` parallel) while running `Write`/`Edit`/`Bash`/`AskUserQuestion`/`ExitPlanMode` as `serial` fences; pre-write SHA-256 snapshots power Undo to Here.',
+                },
+              ],
+            ],
+          },
+        ],
+      },
       {
         id: 'three-processes',
         title: { zh: '三层进程架构', en: 'Three-Layer Process Architecture' },
@@ -612,7 +887,9 @@ export const DOC_PAGES: Record<string, DocPageData> = {
             type: 'code',
             lang: 'text',
             filename: 'src/runtime/',
-            code: `src/runtime/\n├── loop/          # AgentStateMachine、SessionRunner、排队输入\n├── proxy/         # Anthropic/OpenAI 统一 IR、预设与上下文窗口探测\n├── tools/         # Read/Write/Edit/Glob/Grep/Bash/WebSearch/WebFetch/Todo\n├── permissions/   # rulesStore、sensitivePaths、shellAnalyzer\n├── orchestrator/  # Subagents 派发、mailbox、共享任务板、Git worktree\n├── swarm/         # Swarm 留言板、像素蜜蜂角色状态与蜂巢关系图\n├── server/        # 主网关、局域网/公网受限移动网关、ws-ticket、REST API\n├── im/            # QQ/微信/企微/钉钉/飞书/TG/Slack/Meta Muse MCP\n├── mcp/           # MCP 客户端运行时与 MCP Apps 桥接\n├── persist/       # JSONL 真相源、SQLite 索引、轮次文件快照、AES-256-GCM\n└── diagnostics/   # 系统诊断与 mutark doctor 探测服务`,
+            code: `src/runtime/\n├── loop/          # AgentStateMachine、SessionRunner、排队输入\n├── proxy/         # Anthropic/OpenAI 统一 IR、预设与上下文窗口探测\n├── tools/         # Read/Write/Edit/Glob/Grep/Bash/WebSearch/WebFetch/BrowserUse/Todo
+├── browser/       # 零依赖原生 CDP 浏览器控制器、域名/SSRF 策略与托管生命周期
+├── computer/      # 受控桌面端视觉与键鼠自动化（窗口黑名单与 UTF-8 校验）\n├── permissions/   # rulesStore、sensitivePaths、shellAnalyzer\n├── orchestrator/  # Subagents 派发、mailbox、共享任务板、Git worktree\n├── swarm/         # Swarm 留言板、像素蜜蜂角色状态与蜂巢关系图\n├── server/        # 主网关、局域网/公网受限移动网关、ws-ticket、REST API\n├── im/            # QQ/微信/企微/钉钉/飞书/TG/Slack/Meta Muse MCP\n├── mcp/           # MCP 客户端运行时与 MCP Apps 桥接\n├── persist/       # JSONL 真相源、SQLite 索引、轮次文件快照、AES-256-GCM\n└── diagnostics/   # 系统诊断与 mutark doctor 探测服务`,
           },
         ],
       },
@@ -686,6 +963,7 @@ export const DOC_PAGES: Record<string, DocPageData> = {
           {
             type: 'list',
             items: [
+              { zh: '**全仓安全审计与内置浏览器安全加固**：完成内置 `<webview>` 沙箱/协议/权限锁、工作区 HTML 预览 CSP + 只读 `previewToken` 隔离、`mutark://app` 受信任协议、`BrowserUse` 重定向 SSRF 复核与可执行文件白名单、Markdown 防点击劫持及 `WebFetch` IPv6 SSRF 修复。', en: '**Codebase Security Audit & Browser Hardening**: Hardened built-in `<webview>` sandbox/navigation/permissions, workspace HTML preview CSP + scoped `previewToken`, trusted `mutark://app` origin, `BrowserUse` post-redirect SSRF & binary allowlisting, Markdown clickjacking defense, and `WebFetch` IPv6 SSRF checks.' },
               { zh: '**细粒度权限规则与本地安全升级**：新增持久化 `allow`/`ask`/`deny` 规则库、敏感路径硬保护、PowerShell 安全解析、子进程 AI/搜索密钥环境变量清洗，并在设置页上线「安全与权限」独立选项卡。', en: '**Fine-Grained Security & Permissions**: Added persistent `allow`/`ask`/`deny` rules, sensitive path hard guards, PowerShell risk analyzer, child env secret stripping, and Security & Permissions settings tab.' },
               { zh: '**Meta Muse Remote MCP 与 1M 模型预设**：IM 接入新增 Meta Muse Remote Streamable HTTP MCP（支持 Bearer 与 OAuth 2.1 PKCE），模型预设新增 Meta Muse 1M 上下文卡片。', en: '**Meta Muse Remote MCP & 1M Preset**: Added Meta Muse Remote Streamable HTTP MCP channel (Bearer + OAuth 2.1 PKCE) and 1M-context preset.' },
               { zh: '**移动端外出连接与无痕浏览修复**：加固 Cloudflare Tunnel 探活与 WebSocket 心跳保活，新增 30 秒单次 `ws-ticket` 认证以完整支持 iOS 无痕浏览，并上线手机/平板明暗主题跟随与设备名称/IP/OS 展示。', en: '**Mobile Remote Stability & Private Browsing**: Hardened tunnel health probes & WS keepalive, added single-use `ws-ticket` for iOS Private Browsing, plus adaptive theme sync and live device metadata.' },

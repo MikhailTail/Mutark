@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Lang, TocItem } from '../types'
 import { CodeBlock } from './CodeBlock'
+import { ArchDiagram } from './ArchDiagrams'
 import {
   IconArrowRight,
   IconChat,
@@ -22,7 +23,7 @@ type DesktopSubTab = 'workspace' | 'subagents' | 'swarm' | 'terminal'
 
 interface OverviewPageProps {
   lang: Lang
-  onNavigate: (pageId: string) => void
+  onNavigate: (pageId: string, sectionId?: string) => void
 }
 
 export function getOverviewToc(lang: Lang): TocItem[] {
@@ -30,6 +31,7 @@ export function getOverviewToc(lang: Lang): TocItem[] {
     ? [
         { id: 'choose-mutark', label: '选择您的 Mutark' },
         { id: 'capabilities', label: 'Agent 核心能力' },
+        { id: 'architecture-overview', label: '系统全景架构' },
         { id: 'models', label: '多模型与统一 IR 协议' },
         { id: 'compare', label: '多端能力对比' },
         { id: 'explore', label: '按使用场景探索' },
@@ -37,6 +39,7 @@ export function getOverviewToc(lang: Lang): TocItem[] {
     : [
         { id: 'choose-mutark', label: 'Choose your Mutark' },
         { id: 'capabilities', label: 'Core Agent Capabilities' },
+        { id: 'architecture-overview', label: 'System Architecture' },
         { id: 'models', label: 'Models & Unified IR' },
         { id: 'compare', label: 'Surface Comparison' },
         { id: 'explore', label: 'Explore by Scenario' },
@@ -231,12 +234,12 @@ export function OverviewPage({ lang, onNavigate }: OverviewPageProps) {
     },
     {
       id: 'right-pane',
-      title: zh ? '文件预览、轨迹与 PTY 终端' : 'Preview, Trajectory & PTY Terminal',
+      title: zh ? '预览、内置浏览器与 PTY 终端' : 'Preview, Built-in Browser & PTY',
       desc: zh
-        ? '右侧或底部停靠真实宿主机 xterm.js 终端，并排浏览代码差异、多格式预览与搜索轨迹。'
-        : 'Dock a real node-pty xterm.js terminal on bottom or right alongside diffs, previews, and trajectory.',
-      linkText: zh ? '终端与 CLI 文档' : 'Terminal docs',
-      to: 'cli-terminal',
+        ? '右侧面板集成文件、CSP 隔离预览、多标签内置浏览器、宿主机 PTY 终端与请求追踪，底部亦可随时停靠终端。'
+        : 'Right dock combines Files, CSP-isolated Preview, multi-tab Built-in Browser, node-pty Terminal, and Request Trace.',
+      linkText: zh ? '内置浏览器与工作台' : 'Browser & Workbench',
+      to: 'features',
       icon: <IconTerminal size={15} />,
     },
   ]
@@ -340,30 +343,51 @@ export function OverviewPage({ lang, onNavigate }: OverviewPageProps) {
           {/* Surface 1: Desktop */}
           {surface === 'desktop' && desktopTab === 'workspace' && (
             <div className="mock-desktop-grid">
-              <div className={`mock-pane${spotlight === 'sidebar' ? ' hl' : ''}`}>
-                {spotlight === 'sidebar' && <span className="mock-hl-badge">{zh ? '侧边栏' : 'Sidebar'}</span>}
-                <div className="mock-label">{zh ? '工作区与会话' : 'Projects'}</div>
+              <div className={`mock-pane mock-sidebar${spotlight === 'sidebar' ? ' hl' : ''}`}>
+                <div className="mock-pane-head">
+                  <div className="mock-label">{zh ? '项目' : 'Projects'}</div>
+                  {spotlight === 'sidebar' && <span className="mock-hl-badge">{zh ? '侧边栏' : 'Sidebar'}</span>}
+                </div>
+                <div className="mock-sidebar-nav">
+                  <div className="mock-item">
+                    <span className="mock-item-text">🕒 {zh ? '定时任务' : 'Scheduled'}</span>
+                    <span className="mock-pill-blue">2</span>
+                  </div>
+                  <div className="mock-item">
+                    <span className="mock-item-text">📱 {zh ? '手机连接' : 'Mobile Connect'}</span>
+                    <span className="mock-nav-dot online" />
+                  </div>
+                  <div className="mock-item">
+                    <span className="mock-item-text">💬 {zh ? 'IM 接入' : 'IM Integration'}</span>
+                    <span className="mock-nav-dot online" />
+                  </div>
+                </div>
+                <div className="mock-sidebar-divider" />
                 <div className="mock-item active">
-                  <span>📁 Mutark</span>
+                  <span className="mock-item-text">📁 Mutark</span>
                   <span className="mock-pill-blue">3</span>
                 </div>
                 <div className="mock-item">
-                  <span>• {zh ? '安全权限规则重构' : 'Security rules refactor'}</span>
+                  <span className="mock-item-text">• {zh ? '安全权限规则重构' : 'Security rules refactor'}</span>
                 </div>
                 <div className="mock-item">
-                  <span>• {zh ? '移动端 ws-ticket 修复' : 'Mobile ws-ticket fix'}</span>
+                  <span className="mock-item-text">• {zh ? '移动端 ws-ticket 修复' : 'Mobile ws-ticket fix'}</span>
                 </div>
                 <div className="mock-item">
-                  <span>• {zh ? 'Swarm 蜂巢图升级' : 'Swarm Hive graph'}</span>
+                  <span className="mock-item-text">• {zh ? 'Swarm 蜂巢图升级' : 'Swarm Hive graph'}</span>
                 </div>
-                <div className="mock-label" style={{ marginTop: 14 }}>{zh ? '快捷入口' : 'Quick'}</div>
-                <div className="mock-item"><span>🐝 Swarm 看板</span></div>
-                <div className="mock-item"><span>📱 {zh ? '手机连接 (1)' : 'Mobile (1)'}</span></div>
-                <div className="mock-item"><span>🛡️ {zh ? '安全与权限' : 'Permissions'}</span></div>
+                <div className="mock-sidebar-foot">
+                  <span>⚙ {zh ? '设置' : 'Settings'}</span>
+                  <span className="mock-sidebar-ver">v0.1.0</span>
+                </div>
               </div>
 
               <div className={`mock-pane${spotlight === 'stream' ? ' hl' : ''}`}>
-                {spotlight === 'stream' && <span className="mock-hl-badge">{zh ? '对话流与输入' : 'Stream'}</span>}
+                {spotlight === 'stream' && (
+                  <div className="mock-pane-head" style={{ justifyContent: 'flex-end' }}>
+                    <span className="mock-hl-badge">{zh ? '对话流与输入' : 'Stream'}</span>
+                  </div>
+                )}
                 <div className="mock-chat-msg mock-chat-user">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <span>{zh ? '/swarm 重构权限规则引擎并补齐 430 项单测' : '/swarm Refactor permission engine and verify 430 tests'}</span>
@@ -397,15 +421,27 @@ export function OverviewPage({ lang, onNavigate }: OverviewPageProps) {
               </div>
 
               <div className={`mock-pane${spotlight === 'right-pane' ? ' hl' : ''}`}>
-                {spotlight === 'right-pane' && <span className="mock-hl-badge">{zh ? '工作区 / 终端' : 'Panel'}</span>}
-                <div className="mock-label">{zh ? '文件 · 轨迹 · 终端' : 'Files · Trace · Term'}</div>
+                <div className="mock-pane-head">
+                  <div className="mock-label">{zh ? '右侧工作区' : 'Right Dock'}</div>
+                  {spotlight === 'right-pane' && <span className="mock-hl-badge">{zh ? '浏览器 / 终端' : 'Browser / Term'}</span>}
+                </div>
+                <div className="mock-dock-tabs">
+                  <span className="active">{zh ? '文件' : 'Files'}</span>
+                  <span>{zh ? '预览' : 'Prev'}</span>
+                  <span>{zh ? '浏览器' : 'Web'}</span>
+                  <span>{zh ? '终端' : 'Term'}</span>
+                  <span>{zh ? '请求' : 'Req'}</span>
+                </div>
                 <div className="mock-box" style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)' }}>
                   <div style={{ color: '#4ade80' }}>+ sensitivePaths.ts</div>
                   <div style={{ color: '#4ade80' }}>+ shellAnalyzer.ts</div>
-                  <div style={{ color: '#4ade80' }}>+ rulesStore.ts</div>
-                  <div style={{ color: '#93c5fd' }}>M childEnv.ts</div>
+                  <div style={{ color: '#93c5fd' }}>M BrowserPreview.tsx</div>
                 </div>
-                <div className="mock-box" style={{ fontSize: 11, fontFamily: 'var(--font-mono)', background: '#0c0f15' }}>
+                <div className="mock-box" style={{ fontSize: 11, background: '#121620', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="mock-item-text" style={{ color: '#cbd5e1' }}>🌐 {zh ? '内置浏览器 · 独立分区' : 'Built-in Webview'}</span>
+                  <span className="mock-pill-green">CSP</span>
+                </div>
+                <div className="mock-box" style={{ fontSize: 11, fontFamily: 'var(--font-mono)', background: '#0c0f15', marginBottom: 0 }}>
                   <div style={{ color: '#60a5fa' }}>PS .\my-project&gt; bun test</div>
                   <div style={{ color: '#4ade80' }}>430 pass · 0 fail</div>
                   <div style={{ color: '#8b93a5' }}>PTY · PowerShell 7</div>
@@ -605,8 +641,8 @@ export function OverviewPage({ lang, onNavigate }: OverviewPageProps) {
       <p className="stage-caption">
         {surface === 'desktop' &&
           (zh
-            ? '主工作区：左侧为项目与历史会话栏，中间为支持 / @ 补全与轮次撤销的对话流，右侧与底部支持并排文件预览、Swarm 蜂巢图与宿主机 PTY 终端。'
-            : 'Main workbench: project/session sidebar on left, rich chat stream with / & @ completion and Undo to Here in center, workspace preview / Swarm Hive / PTY terminal docked right or bottom.')}
+            ? '主工作区：左侧为定时任务/手机连接/IM 接入与项目会话栏，中间为支持 / @ 补全与轮次撤销的对话流，右侧集成文件、安全预览、多标签内置浏览器、宿主机 PTY 终端与请求追踪。'
+            : 'Main workbench: Scheduled/Mobile/IM nav and project sidebar on left, rich chat stream with / & @ completion and Undo to Here in center, and Files / Preview / Built-in Browser / PTY Terminal / Requests docked on right.')}
         {surface === 'cli' &&
           (zh
             ? '命令行工具：mutark 与短别名 mtk 直接读取桌面端加密凭据与会话，支持交互 REPL、-p 管道模式与 doctor 环境自检。'
@@ -821,6 +857,48 @@ export function OverviewPage({ lang, onNavigate }: OverviewPageProps) {
             </div>
           </div>
         </div>
+      </section>
+
+      {/* ── Section 2.5: System Architecture Overview ── */}
+      <section className="docs-section">
+        <h2 id="architecture-overview" className="docs-h2">
+          {zh ? '系统全景架构' : 'System Architecture'}
+        </h2>
+        <p className="docs-sublead">
+          {zh
+            ? '桌面应用、CLI、手机浏览器网页与 IM 通道共享同一套独立本地 Agent Runtime 与加密存储，各远程入口按受限网关与独立子进程严格隔离：'
+            : 'Desktop, CLI, mobile browsers, and IM bridges converge onto one standalone local Agent Runtime with isolated restricted gateways and child workers:'}
+        </p>
+        <figure className="docs-diagram-card">
+          <div className="docs-diagram-head">
+            <span>{zh ? 'Mutark 四层全景架构（Desktop · CLI · 手机网页 · IM）' : 'Mutark Four-Layer Architecture (Desktop · CLI · Mobile Web · IM)'}</span>
+            <span className="docs-diagram-badge">Architecture</span>
+          </div>
+          <div className="docs-diagram-scroll">
+            <ArchDiagram id="system-overview" lang={lang} />
+          </div>
+          <figcaption className="docs-diagram-caption">
+            {zh ? (
+              <>
+                查看各子系统详细图表：
+                <a href="#agent-loop" onClick={(e) => { e.preventDefault(); onNavigate('architecture', 'agent-loop') }}>Agent Loop 完整流程</a> ·{' '}
+                <a href="#architecture" onClick={(e) => { e.preventDefault(); onNavigate('architecture') }}>目录与模块划分</a> ·{' '}
+                <a href="#cli-terminal" onClick={(e) => { e.preventDefault(); onNavigate('cli-terminal') }}>PTY 终端与 CLI</a> ·{' '}
+                <a href="#mobile" onClick={(e) => { e.preventDefault(); onNavigate('mobile') }}>手机网页双通道</a> ·{' '}
+                <a href="#im" onClick={(e) => { e.preventDefault(); onNavigate('im') }}>IM 与 Meta Muse MCP</a>
+              </>
+            ) : (
+              <>
+                Deep-dive subsystem diagrams:{' '}
+                <a href="#agent-loop" onClick={(e) => { e.preventDefault(); onNavigate('architecture', 'agent-loop') }}>Agent Loop Flowchart</a> ·{' '}
+                <a href="#architecture" onClick={(e) => { e.preventDefault(); onNavigate('architecture') }}>Architecture & Layout</a> ·{' '}
+                <a href="#cli-terminal" onClick={(e) => { e.preventDefault(); onNavigate('cli-terminal') }}>PTY Terminal & CLI</a> ·{' '}
+                <a href="#mobile" onClick={(e) => { e.preventDefault(); onNavigate('mobile') }}>Mobile Web Remote</a> ·{' '}
+                <a href="#im" onClick={(e) => { e.preventDefault(); onNavigate('im') }}>IM & Meta Muse MCP</a>
+              </>
+            )}
+          </figcaption>
+        </figure>
       </section>
 
       {/* ── Section 3: Interactive Model Preset Picker ── */}

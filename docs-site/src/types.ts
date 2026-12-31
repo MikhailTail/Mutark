@@ -25,10 +25,13 @@ export interface TocItem {
   level?: 2 | 3
 }
 
+export type DiagramId = 'system-overview' | 'agent-loop' | 'terminal-cli' | 'mobile-connect' | 'im-muse'
+
 export type DocBlock =
   | { type: 'p'; text: LocalizedText }
   | { type: 'callout'; tone: 'info' | 'warn' | 'tip'; title: LocalizedText; text: LocalizedText }
   | { type: 'code'; lang?: string; filename?: string; code: string }
+  | { type: 'diagram'; id: DiagramId; title: LocalizedText; caption: LocalizedText; mermaid: string }
   | { type: 'list'; ordered?: boolean; items: LocalizedText[] }
   | {
       type: 'table'
