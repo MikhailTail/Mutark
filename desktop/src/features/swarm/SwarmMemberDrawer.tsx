@@ -9,6 +9,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { fetchSwarmMemberTranscript } from '../../api/client'
+import { appConfirm } from '../../lib/appDialog'
 import {
   useSwarmBucket,
   useSwarmMemberLive,
@@ -193,7 +194,9 @@ export function SwarmMemberDrawer({
                   const msg = hasIsolatedWorkspace
                     ? `确认永久移除 @${member.name}？如该工作区有未合并提交，请先点击「合并分支」。`
                     : `确认永久移除 @${member.name}？（不可恢复）`
-                  if (window.confirm(msg)) onAction('kill')
+                  void appConfirm(msg, { title: '移除成员', confirmText: '移除', danger: true }).then(ok => {
+                    if (ok) onAction('kill')
+                  })
                 }}
               >
                 移除

@@ -107,6 +107,13 @@ function isSafeExternalHttpUrl(raw: unknown): raw is string {
   }
 }
 
+/** 强制把 Win32/OS 键盘焦点归还给主窗口 WebContents（修复原生对话框/托盘还原/<webview> 后点击输入框无法打字） */
+function focusMainWebContents(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (!mainWindow.isFocused()) mainWindow.focus()
+  mainWindow.webContents.focus()
+}
+
 /** 显示并聚焦主窗口（若无窗口则新建）；托盘点击与二次启动共用 */
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -114,14 +121,14 @@ function showMainWindow(): void {
     void createWindow().then(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.show()
-        mainWindow.focus()
+        focusMainWebContents()
       }
     })
     return
   }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
-  mainWindow.focus()
+  focusMainWebContents()
 }
 
 // 单实例：再次启动时（如双击桌面快捷方式）聚焦已有窗口，而不是新开一个进程
@@ -486,6 +493,7 @@ async function createWindow(): Promise<void> {
 
   // 恢复最大化状态
   if (state.maximized) mainWindow.maximize()
+  mainWindow.on('show', () => focusMainWebContents())
 
   // 最大化/还原状态变化 → 通知渲染层切换窗口按钮图标
   mainWindow.on('maximize', () => mainWindow?.webContents.send('mutark:win-maximized-changed', true))
@@ -721,11 +729,20 @@ app.whenReady().then(async () => {
   ipcMain.handle('mutark:runtime-token', e => (isTrustedSenderFrame(e.senderFrame) ? runtimeToken : ''))
   // 主目录（默认工作目录）
   ipcMain.handle('mutark:home', e => (isTrustedSenderFrame(e.senderFrame) ? homedir() : ''))
-  // 弹出目录选择对话框，返回选中的绝对路径
+  // 弹出目录选择对话框，返回选中的绝对路径（关闭原生对话框后主动归还主帧键盘焦点）
   ipcMain.handle('mutark:pick-dir', async e => {
     if (!isTrustedSenderFrame(e.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return null
-    const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] })
-    return r.canceled ? null : (r.filePaths[0] ?? null)
+    try {
+      const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] })
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    } finally {
+      focusMainWebContents()
+    }
+  })
+  // 主动把键盘焦点归还给主窗口 WebContents（从隐藏/失焦的 <webview> 或 <iframe> 切回输入框时调用）
+  ipcMain.handle('mutark:focus-webcontents', e => {
+    if (!isTrustedSenderFrame(e.senderFrame)) return
+    focusMainWebContents()
   })
   // 在系统文件管理器中打开目录（强校验仅允许本机真实目录，防止 Windows 下执行任意文件或 UNC）
   ipcMain.handle('mutark:open-dir', async (e, dir: unknown) => {
@@ -750,20 +767,24 @@ app.whenReady().then(async () => {
     if (!isTrustedSenderFrame(e.senderFrame)) return ''
     return clipboard.readText()
   })
-  // 选择 Shell / Bash 可执行文件（供终端设置浏览按钮使用）
+  // 选择 Shell / Bash 可执行文件（供终端设置浏览按钮使用；关闭原生对话框后归还主帧焦点）
   ipcMain.handle('mutark:pick-shell-file', async (e, title?: unknown) => {
     if (!isTrustedSenderFrame(e.senderFrame) || !mainWindow || mainWindow.isDestroyed()) return null
-    const r = await dialog.showOpenDialog(mainWindow, {
-      title: typeof title === 'string' && title.trim() ? title.trim() : '选择 Shell 可执行文件',
-      properties: ['openFile'],
-      filters: process.platform === 'win32'
-        ? [
-            { name: '可执行文件', extensions: ['exe', 'cmd', 'bat', 'ps1'] },
-            { name: '所有文件', extensions: ['*'] },
-          ]
-        : undefined,
-    })
-    return r.canceled ? null : (r.filePaths[0] ?? null)
+    try {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: typeof title === 'string' && title.trim() ? title.trim() : '选择 Shell 可执行文件',
+        properties: ['openFile'],
+        filters: process.platform === 'win32'
+          ? [
+              { name: '可执行文件', extensions: ['exe', 'cmd', 'bat', 'ps1'] },
+              { name: '所有文件', extensions: ['*'] },
+            ]
+          : undefined,
+      })
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    } finally {
+      focusMainWebContents()
+    }
   })
   // 内置交互式终端（PTY）IPC
   ipcMain.handle('mutark:terminal-spawn', async (e, payload: unknown) => {

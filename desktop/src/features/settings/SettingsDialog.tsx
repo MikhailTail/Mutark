@@ -10,6 +10,7 @@ import { fetchModels, fetchSkillDetail, type ProviderInput, type ProviderPreset 
 import { RichSelect } from '../chat/RichSelect'
 import type { SavedProvider } from '../../hooks/useMutarkSettings'
 import { useSkillStore } from '../../stores/skillStore'
+import { appAlert, appConfirm } from '../../lib/appDialog'
 import { PluginsTab } from './PluginsTab'
 import { AgentsTab } from './AgentsTab'
 import { ComputerUseTab } from './ComputerUseTab'
@@ -705,7 +706,7 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
       const d = await fetchSkillDetail(baseUrl, cwd, name)
       setDetail({ name, body: d.body })
     } catch (e) {
-      window.alert((e as Error).message)
+      appAlert((e as Error).message)
     }
   }
 
@@ -714,7 +715,7 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
     try {
       await toggle(name, enabled)
     } catch (e) {
-      window.alert((e as Error).message)
+      appAlert((e as Error).message)
     } finally {
       setBusy(null)
     }
@@ -722,13 +723,13 @@ function SkillsTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
 
   const doDelete = async (s: (typeof skills)[number]) => {
     const targetHint = s.dir ? `\n\n将永久删除以下文件夹及其中的所有文件（无法恢复）：\n${s.dir}` : '\n\n将永久删除对应的技能文件夹与文件（无法恢复）。'
-    if (!window.confirm(`确定删除技能「${s.name}」吗？${targetHint}`)) return
+    if (!(await appConfirm(`确定删除技能「${s.name}」吗？${targetHint}`, { title: '删除技能', confirmText: '删除', danger: true }))) return
     setBusy(s.name)
     try {
       await remove(s.name)
       if (detail?.name === s.name) setDetail(null)
     } catch (e) {
-      window.alert((e as Error).message)
+      appAlert((e as Error).message)
     } finally {
       setBusy(null)
     }

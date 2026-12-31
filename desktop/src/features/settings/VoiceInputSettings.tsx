@@ -9,6 +9,7 @@ import { startRecording, type ActiveRecording } from '../voiceInput/recorder'
 import { voiceApi } from '../../api/voice'
 import { VoiceTrail } from '../voiceInput/VoiceTrail'
 import { RichSelect } from '../chat/RichSelect'
+import { appConfirm } from '../../lib/appDialog'
 
 const LANG_LABEL: Record<VoiceLanguage, string> = {
   auto: '自动检测（推荐）',
@@ -294,9 +295,9 @@ export function VoiceInputSettings({ baseUrl }: { baseUrl: string }) {
                 <button
                   className="settings-btn danger"
                   onClick={() => {
-                    if (window.confirm('确定删除本地下载的语音模型与运行时吗？删除后需重新下载才能使用语音输入。')) {
-                      void removeAssets(provider.info.id)
-                    }
+                    void appConfirm('确定删除本地下载的语音模型与运行时吗？删除后需重新下载才能使用语音输入。', { title: '删除语音模型', confirmText: '删除', danger: true }).then(ok => {
+                      if (ok) void removeAssets(provider.info.id)
+                    })
                   }}
                 >
                   删除模型

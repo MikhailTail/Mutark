@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react'
 import type { MemoryItem, MemoryScope } from '../../api/client'
 import { useMemoryStore } from '../../stores/memoryStore'
+import { appConfirm } from '../../lib/appDialog'
 
 export function MemoryTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
   const { items, settings, loading, error, load, reload, setAutoSave, add, patch, remove } = useMemoryStore()
@@ -258,9 +259,9 @@ export function MemoryTab({ baseUrl, cwd }: { baseUrl: string; cwd: string }) {
                         type="button"
                         className="skill-act"
                         onClick={() => {
-                          if (window.confirm('确定删除这条记忆吗？')) {
-                            void remove(m.id, baseUrl).catch(() => {})
-                          }
+                          void appConfirm('确定删除这条记忆吗？', { title: '删除记忆', confirmText: '删除', danger: true }).then(ok => {
+                            if (ok) void remove(m.id, baseUrl).catch(() => {})
+                          })
                         }}
                       >
                         删除

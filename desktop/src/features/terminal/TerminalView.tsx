@@ -363,7 +363,13 @@ export function TerminalView({
           status: exitedDuringStart ? 'exited' : 'running',
         })
         resizeSession()
-        if (active) activeTerminal.focus()
+        // 仅当用户未在对话/设置输入框打字时自动聚焦终端，避免异步 spawn 完成后抢走输入框焦点
+        const ae = document.activeElement
+        const editingInput =
+          ae instanceof HTMLTextAreaElement ||
+          ae instanceof HTMLInputElement ||
+          (ae instanceof HTMLElement && ae.isContentEditable)
+        if (active && !editingInput) activeTerminal.focus()
       } catch (err) {
         outputUnlisten?.()
         exitUnlisten?.()
@@ -391,7 +397,12 @@ export function TerminalView({
     const restart = () => {
       void startTerminal().then(() => {
         const host = hostRef.current
-        if (host && host.clientWidth > 0 && host.clientHeight > 0) runtime.terminal?.focus()
+        const ae = document.activeElement
+        const editingInput =
+          ae instanceof HTMLTextAreaElement ||
+          ae instanceof HTMLInputElement ||
+          (ae instanceof HTMLElement && ae.isContentEditable)
+        if (host && host.clientWidth > 0 && host.clientHeight > 0 && !editingInput) runtime.terminal?.focus()
       })
     }
     updateTerminalRuntime(runtime, { restart })

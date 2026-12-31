@@ -10,6 +10,7 @@ import '../../swarm-page.css'
 import { fetchSwarmSnapshot } from '../../api/client'
 import { useSwarmBucket, useSwarmStore, type SwarmTab } from '../../stores/swarmStore'
 import { mergeAttention } from './swarmView'
+import { appConfirm } from '../../lib/appDialog'
 import { SwarmOverview } from './SwarmOverview'
 import { SwarmBoard } from './SwarmBoard'
 import { SwarmMembers } from './SwarmMembers'
@@ -167,10 +168,12 @@ export function SwarmPage({ sessionId, baseUrl, modelChoices = [], onBack, send 
             type="button"
             className="swarm-btn ghost"
             onClick={() => {
-              if (window.confirm('退出 swarm 模式？板与花名册会保留，可再次用 /swarm 恢复。')) {
-                send({ type: 'swarm_exit' })
-                onBack()
-              }
+              void appConfirm('退出 swarm 模式？板与花名册会保留，可再次用 /swarm 恢复。', { title: '退出 Swarm', confirmText: '退出' }).then(ok => {
+                if (ok) {
+                  send({ type: 'swarm_exit' })
+                  onBack()
+                }
+              })
             }}
           >
             退出

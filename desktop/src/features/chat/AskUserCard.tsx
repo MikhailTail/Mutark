@@ -7,6 +7,7 @@
  *   - 「下一题」只在当前题已答时可用；全部答完才可提交
  */
 
+import { appAlert } from '../../lib/appDialog'
 import {
   useEffect,
   useRef,
@@ -107,17 +108,17 @@ export function AskUserCard({
     if (!fileList) return
     const incoming = Array.from(fileList).filter(f => f.type.startsWith('image/'))
     if (incoming.length === 0) {
-      window.alert('只能上传图片文件')
+      appAlert('只能上传图片文件')
       return
     }
     const room = MAX_IMAGES - images.length
     if (room <= 0) {
-      window.alert(`最多上传 ${MAX_IMAGES} 张图片`)
+      appAlert(`最多上传 ${MAX_IMAGES} 张图片`)
       return
     }
     const accepted = incoming.slice(0, room).filter(f => {
       if (f.size > MAX_IMAGE_BYTES) {
-        window.alert(`图片「${f.name}」超过 5MB，已跳过`)
+        appAlert(`图片「${f.name}」超过 5MB，已跳过`)
         return false
       }
       return true

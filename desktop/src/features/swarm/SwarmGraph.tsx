@@ -8,6 +8,7 @@ import { activeNodeNames, buildGraphFrames, graphNames, postTargets } from './sw
 import { HiveGraphView, hiveColorFor, type HiveEdge, type HiveNode, type HiveNodeState } from './HiveGraph'
 import { exportSwarmGif } from './gifExport'
 import { formatClock, recipientsOf } from './swarmBoardFormat'
+import { appAlert } from '../../lib/appDialog'
 
 export function SwarmGraph({
   members,
@@ -210,7 +211,7 @@ export function SwarmGraph({
                 filename: 'swarm-graph.gif',
               })
             } catch (err) {
-              window.alert((err as Error).message)
+              appAlert((err as Error).message)
             } finally {
               setExporting(false)
             }

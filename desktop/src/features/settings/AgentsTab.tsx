@@ -10,6 +10,7 @@ import { RichSelect, type RichOption } from '../chat/RichSelect'
 import { useAgentStore } from '../../stores/agentStore'
 import { IconChip } from '../../components/icons'
 import type { SavedProvider } from '../../hooks/useMutarkSettings'
+import { appAlert } from '../../lib/appDialog'
 
 export function AgentsTab({
   baseUrl,
@@ -60,7 +61,7 @@ export function AgentsTab({
     try {
       await setModel(agentType, model)
     } catch (e) {
-      window.alert((e as Error).message)
+      appAlert((e as Error).message)
     } finally {
       setBusy(null)
     }

@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import type { ProviderInput, ScheduledTaskItem } from '../../api/client'
+import { appConfirm } from '../../lib/appDialog'
 import { useScheduledStore } from '../../stores/scheduledStore'
 import { IconClock, IconEditPencil, IconFolder, IconPlay, IconPlus, IconTrash } from '../../components/icons'
 import {
@@ -125,7 +126,7 @@ export function ScheduledTasksPage({
   }
 
   const handleDelete = async (t: ScheduledTaskItem) => {
-    if (!window.confirm(`确定删除定时任务「${t.name}」及其执行记录吗？`)) return
+    if (!(await appConfirm(`确定删除定时任务「${t.name}」及其执行记录吗？`, { title: '删除定时任务', confirmText: '删除', danger: true }))) return
     try {
       await remove(t.id)
       setNotice({ tone: 'ok', text: `已删除「${t.name}」` })

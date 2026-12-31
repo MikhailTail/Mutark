@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react'
 import type { ConnectorItem, PluginItem } from '../../api/client'
 import { copyText } from '../../utils/clipboard'
+import { appConfirm } from '../../lib/appDialog'
 
 const CATEGORY_LABEL: Record<string, string> = {
   office: '办公协作',
@@ -137,7 +138,7 @@ export function ConnectorDetailModal({
 
   const handleRemove = async () => {
     if (!connector) return
-    if (!window.confirm(`确定移除连接器「${connector.name}」吗？其技能与 MCP 配置将一并清理。`)) return
+    if (!(await appConfirm(`确定移除连接器「${connector.name}」吗？其技能与 MCP 配置将一并清理。`, { title: '移除连接器', confirmText: '移除', danger: true }))) return
     setErr(null)
     try {
       await onRemoveConnector(connector.id)

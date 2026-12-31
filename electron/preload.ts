@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld('mutarkHost', {
   winToggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('mutark:win-toggle-maximize'),
   winClose: (): Promise<void> => ipcRenderer.invoke('mutark:win-close'),
   winIsMaximized: (): Promise<boolean> => ipcRenderer.invoke('mutark:win-is-maximized'),
+  focusWebContents: (): Promise<void> => ipcRenderer.invoke('mutark:focus-webcontents'),
   onMaximizeChange: (cb: (maximized: boolean) => void): (() => void) => {
     const listener = (_e: unknown, maximized: boolean) => cb(maximized)
     ipcRenderer.on('mutark:win-maximized-changed', listener)

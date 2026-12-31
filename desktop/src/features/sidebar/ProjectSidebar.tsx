@@ -32,6 +32,7 @@ import {
   updateSessionMeta,
 } from '../../api/client'
 import { copyText } from '../../utils/clipboard'
+import { appAlert, appConfirm } from '../../lib/appDialog'
 
 interface Props {
   sessions: SessionRow[]
@@ -328,7 +329,7 @@ export function ProjectSidebar({
       if (!(await copyText(md))) throw new Error('剪贴板不可用')
       flash('已复制 Markdown 到剪贴板')
     } catch (err) {
-      alert('复制失败: ' + (err as Error).message)
+      appAlert('复制失败: ' + (err as Error).message)
     }
   }
 
@@ -346,19 +347,19 @@ export function ProjectSidebar({
       a.click()
       URL.revokeObjectURL(url)
     } catch (err) {
-      alert('导出失败: ' + (err as Error).message)
+      appAlert('导出失败: ' + (err as Error).message)
     }
   }
 
   const removeSession = async (sessionId: string) => {
     setSessMenu(null)
-    if (!confirm('删除该会话？此操作不可恢复（会删除本地事件记录）。')) return
+    if (!(await appConfirm('删除该会话？此操作不可恢复（会删除本地事件记录）。', { title: '删除会话', confirmText: '删除', danger: true }))) return
     try {
       await deleteSession(baseUrl, sessionId)
       onSessionDeleted(sessionId)
       onSessionsChanged()
     } catch (err) {
-      alert('删除失败: ' + (err as Error).message)
+      appAlert('删除失败: ' + (err as Error).message)
     }
   }
 

@@ -68,6 +68,8 @@ import { VoiceRecordingBar } from './features/voiceInput/VoiceRecordingBar'
 import { PromptOptimizeButton } from './features/chat/PromptOptimizeButton'
 import { IconShield, IconBolt, IconPlay, IconBan, IconPick, IconSwarm, IconList, IconPanelLeft, IconPanelRight, IconChat, IconTrajectory, IconSun, IconMoon, IconMonitor, IconArrowUp, IconFork, IconCopy, IconClock, IconSmartphone, IconUndo, IconTerminal, FileIcon } from './components/icons'
 import { ImageLightbox, openImageLightbox } from './components/ImageLightbox'
+import { AppDialogHost } from './components/AppDialogHost'
+import { appAlert, appPrompt } from './lib/appDialog'
 import { copyText } from './utils/clipboard'
 import { ModelIcon } from './components/BrandIcon'
 import { SplitPane } from './components/SplitPane'
@@ -156,6 +158,7 @@ declare global {
       winToggleMaximize?: () => Promise<boolean>
       winClose?: () => Promise<void>
       winIsMaximized?: () => Promise<boolean>
+      focusWebContents?: () => Promise<void>
       onMaximizeChange?: (cb: (maximized: boolean) => void) => () => void
       onRuntimeRestarted?: (cb: (baseUrl: string) => void) => () => void
       onRuntimeDown?: (cb: () => void) => () => void
@@ -481,6 +484,40 @@ export function App() {
   useEffect(() => {
     if (rightTab === 'browser' || browserUrl) setBrowserMounted(true)
   }, [rightTab, browserUrl])
+  // 切离内置浏览器或收起右侧栏时，主动让隐藏的 <webview> 失焦并归还主帧键盘焦点，防 Windows Electron 焦点滞留
+  useEffect(() => {
+    if (!isElectron || !browserMounted) return
+    if (rightTab === 'browser' && !rightCollapsed) return
+    const activeEl = document.activeElement
+    if (activeEl instanceof HTMLElement && activeEl.tagName === 'WEBVIEW') {
+      activeEl.blur()
+    }
+    void window.mutarkHost?.focusWebContents?.().catch(() => {})
+  }, [isElectron, browserMounted, rightTab, rightCollapsed])
+  // 防御 Windows Electron 失焦：点击主窗口内任意输入框时，若当前文档失焦或焦点仍停留在 <webview>/<iframe>，
+  // 主动把 OS 级 WebContents 焦点归还给主帧并重聚焦目标输入框
+  useEffect(() => {
+    if (!isElectron) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      if (!target || target.closest('[data-terminal-focus-zone="true"]')) return
+      const editable = target.closest('textarea, input, [contenteditable=""], [contenteditable="true"]')
+      if (!(editable instanceof HTMLElement)) return
+      if ((editable as HTMLInputElement | HTMLTextAreaElement).disabled) return
+      const activeTag = document.activeElement?.tagName
+      const trappedInGuest = activeTag === 'WEBVIEW' || activeTag === 'IFRAME'
+      if (!document.hasFocus() || trappedInGuest) {
+        if (trappedInGuest && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur()
+        }
+        void window.mutarkHost?.focusWebContents?.().then(() => {
+          if (editable.isConnected) editable.focus()
+        }).catch(() => {})
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [isElectron])
   const openInBrowser = (url: string) => {
     setBrowserUrl(url)
     setBrowserMounted(true)
@@ -885,7 +922,7 @@ export function App() {
       setScheduledActive(false)
       void refreshSessions()
     } catch (err) {
-      alert('创建会话失败: ' + (err as Error).message)
+      appAlert('创建会话失败: ' + (err as Error).message)
     }
   }
 
@@ -910,8 +947,8 @@ export function App() {
     if (window.mutarkHost?.pickDir) {
       dir = await window.mutarkHost.pickDir()
     } else {
-      // 浏览器模式退化为输入路径
-      dir = window.prompt('输入项目文件夹路径', cwd) || null
+      // 浏览器模式退化为应用内输入路径弹窗
+      dir = (await appPrompt('输入项目文件夹路径', cwd, { title: '新建项目', placeholder: '输入本地文件夹绝对路径' })) || null
     }
     if (!dir) return
     if (dir !== cwd) setCwd(dir)
@@ -936,7 +973,7 @@ export function App() {
       setSettingsActive(false)
       setScheduledActive(false)
     } catch (err) {
-      if (!silent) alert('恢复会话失败: ' + (err as Error).message)
+      if (!silent) appAlert('恢复会话失败: ' + (err as Error).message)
     }
   }
 
@@ -2958,6 +2995,7 @@ export function App() {
         />
       )}
       <ImageLightbox />
+      <AppDialogHost />
     </div>
   )
 }

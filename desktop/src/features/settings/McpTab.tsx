@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react'
 import type { McpServerConfig, McpTransport } from '../../api/client'
 import { useMcpStore } from '../../stores/mcpStore'
+import { appConfirm } from '../../lib/appDialog'
 
 interface DraftServer {
   id: string
@@ -338,9 +339,9 @@ export function McpTab({ baseUrl }: { baseUrl: string }) {
                           type="button"
                           className="skill-act"
                           onClick={() => {
-                            if (window.confirm(`确定删除 MCP 服务器「${s.name}」吗？`)) {
-                              void remove(s.id, baseUrl).catch(() => {})
-                            }
+                            void appConfirm(`确定删除 MCP 服务器「${s.name}」吗？`, { title: '删除 MCP 服务器', confirmText: '删除', danger: true }).then(ok => {
+                              if (ok) void remove(s.id, baseUrl).catch(() => {})
+                            })
                           }}
                         >
                           删除
